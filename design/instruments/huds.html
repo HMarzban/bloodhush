@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>six huds, one set of dots</title>
+<link rel="stylesheet" href="kit/ink.css">
+<style>
+  .ink canvas.huds{image-rendering:auto;touch-action:pan-y}
+  .acts [aria-pressed=true]{color:var(--ink);text-decoration:none;cursor:default}
+  .cap{margin-block:14px 18px}
+  .foot{display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px clamp(28px,5vw,72px);align-items:start;margin-top:30px}
+  .tally{display:flex;gap:20px;align-items:center;min-width:25.5em}
+  .tally .big{min-width:1.52em}
+  .tally p{color:var(--soft);line-height:1.62}
+  .say p{max-width:74ch;text-wrap:pretty}
+  .say p+p{color:var(--soft)}
+  .say .stamp{margin-inline-end:.7em}
+  @media(max-width:860px){.tally{min-width:0}.foot{grid-template-columns:minmax(0,1fr)}}
+  .lite .foot{display:none}
+</style>
+</head>
+<body>
+<main class="ink">
+  <div class="top">
+    <div class="tabs" id="tabs" aria-label="hud"></div>
+    <div class="acts" id="acts">
+      <button class="act" type="button" data-on="1">speak</button>
+      <button class="act" type="button" data-on="">quiet</button>
+    </div>
+  </div>
+  <p class="cap">a drawing of the hud in its place on the screen, larger than life. not a screenshot. <b>choose a hud, or push the dots.</b></p>
+  <div id="panel" role="tabpanel">
+    <div><canvas class="huds" id="pic" role="img" tabindex="0"></canvas></div>
+    <div class="foot">
+      <div class="tally"><span class="big" id="n"></span><p id="of"></p></div>
+      <div class="say"><p><span class="stamp" id="name"></span><span id="when"></span></p><p id="shows"></p></div>
+    </div>
+  </div>
+</main>
+<script src="kit/ink.js"></script>
+<script src="kit/speech.js"></script>
+<script src="huds.js"></script>
+</body>
+</html>

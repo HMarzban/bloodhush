@@ -1,0 +1,3967 @@
+/// LedeController: unified Blood application engine & JSON-RPC 2.0 controller for Bloodhush.
+/// Coordinates `core_protocol`, `core_shortcuts`, `core_context`, `core_models`, `core_store`,
+/// `AsrEngine`, and `DesktopHost` with zero `std.Unsafe`.
+namespace lede_core
+
+// -----------------------------------------------------------------------------
+// JSON-RPC 2.0 Push Event Payloads (verbatim match with ui/js/ipc.js)
+// -----------------------------------------------------------------------------
+
+@derive(std.Json, Eq, Show)
+pub struct SpectrumEvent {
+    @std.Json(rename_all: "camelCase") pub bands: Vec<u8>
+    pub rms: u8
+    pub vad: u8
+    pub clip: bool
+    pub elapsed_ms: u64 = 0u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DictationStateEvent {
+    @std.Json(rename_all: "camelCase") pub phase: core_protocol.DictationPhase
+    @std.Json(omit_empty: true) pub session_id: Option<str> = .None
+    pub elapsed_ms: u64 = 0u64
+    @std.Json(omit_empty: true) pub error: Option<core_protocol.DictationError> = .None
+    @std.Json(omit_empty: true) pub clipboard_only_notice: Option<str> = .None
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DictationPartialEvent {
+    @std.Json(rename_all: "camelCase") pub session_id: str
+    pub interim_text: str
+    pub stable_text: str
+    pub open_text: str = ""
+    pub tail_text: str = ""
+    @std.Json(omit_empty: true) pub eou_prob: Option<f32> = .None
+    pub words: Vec<core_protocol.WordTimestamp> = []
+    pub replaced: bool = false
+    pub rtl: bool
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DictationFinalEvent {
+    @std.Json(rename_all: "camelCase") pub session_id: str
+    pub transcript_id: str
+    pub raw_text: str
+    pub cleaned_text: str
+    pub lang: str
+    pub rtl: bool
+    pub word_count: u64
+    pub injected: bool
+    pub commit_latency_ms: u64 = 0u64
+    pub words: Vec<core_protocol.WordTimestamp> = []
+    @std.Json(omit_empty: true) pub notice: Option<str> = .None
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub struct MicConnectingEvent {
+    pub connecting: bool
+}
+
+@derive(std.Json, Eq, Show)
+pub struct LanguageDetectedEvent {
+    @std.Json(rename_all: "camelCase") pub lang: str
+    pub name_native: str
+    pub confidence: f32
+    pub rtl: bool
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ActiveAppChangedEvent {
+    @std.Json(rename_all: "camelCase") pub app_id: str
+    pub app_name: str
+    pub matched_profile_id: str
+    pub effective_profile_id: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ShortcutKeyEvent {
+    @std.Json(rename_all: "camelCase", rename: "type") pub event_type: str
+    pub key_code: str
+    pub glyph: str
+    pub active_keys: Vec<str>
+    pub elapsed_ms: u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct UiPrefsChangedEvent {
+    pub ui: core_protocol.UiPreferences
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub struct HudVisibilityEvent {
+    pub visible: bool
+    pub preset: core_protocol.HudPreset
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RewriteConfigChangedEvent {
+    @std.Json(rename_all: "camelCase") pub rewrite_config: core_protocol.RewriteConfig
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ModelDownloadProgressEvent {
+    @std.Json(rename_all: "camelCase") pub pack_id: str
+    pub status: core_protocol.ModelStatus
+    pub downloaded_bytes: u64
+    pub total_bytes: u64
+    pub speed_bps: u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct FileJobProgressEvent {
+    @std.Json(rename_all: "camelCase") pub job_id: str
+    pub filename: str = ""
+    pub status: str
+    pub progress: f32
+    pub position_sec: f32 = 0.0f32
+    pub rtf_speed: str
+    @std.Json(omit_empty: true) pub detected_lang: Option<str> = .None
+    @std.Json(omit_empty: true) pub transcript_id: Option<str> = .None
+    @std.Json(omit_empty: true) pub error: Option<str> = .None
+}
+
+// -----------------------------------------------------------------------------
+// Internal Tracking Types
+// -----------------------------------------------------------------------------
+
+@derive(Eq, Show)
+pub struct ActiveDownload {
+    pub job_id: str
+    pub pack_id: str
+    pub expected_sha256: str
+    pub unpacked_filename: str
+    pub catalog_size_bytes: u64 = 0u64
+    pub last_bytes: u64 = 0u64
+    pub last_progress_ms: u64 = 0u64
+    pub last_speed_bps: u64 = 0u64
+}
+
+@derive(Eq, Show)
+pub struct QueuedFileJob {
+    pub job_id: str
+    pub path: str
+    pub lang: str
+    pub profile_id: str
+    pub cancelled: bool = false
+    pub handle: Option<u64> = .None
+    pub started_ms: u64 = 0u64
+    pub words: Vec<core_protocol.WordTimestamp> = []
+    pub text: str = ""
+    pub detected_lang: Option<str> = .None
+    pub duration_sec: f32 = 0.0f32
+    pub position_sec: f32 = 0.0f32
+}
+
+@derive(Eq, Show)
+pub struct PendingRewrite {
+    pub job_id: u64
+    pub session_id: str
+    pub raw_text: str
+    pub cleaned_fallback: str
+    pub lang: str
+    pub rtl: bool
+    pub profile: core_protocol.ContextProfile
+    pub final_words: Vec<core_protocol.WordTimestamp>
+    pub elapsed_ms: u64
+    pub commit_started_ns: u64
+    pub send_return: bool
+    pub origin_app_id: str
+}
+
+/// Live Auto-LID gate: buffer up to 3 s of 16 kHz PCM, decide on `p >= 0.70` (or at the 3 s cap),
+/// then replay the buffered PCM into the freshly started TinyASR session.
+pub const LID_MAX_BUFFER_SAMPLES: u64 = 48_000u64
+pub const LID_MIN_SPEECH_SAMPLES: u64 = 16_000u64
+pub const LID_CONFIDENCE_THRESHOLD: f32 = 0.70f32
+pub const LID_FALLBACK_LANG: str = "en"
+pub const PERM_POLL_INTERVAL_MS: u64 = 1_000u64
+pub const PRELOAD_AFTER_FIRST_RPC_MS: u64 = 250u64
+pub const PRELOAD_LATEST_MS: u64 = 1_500u64
+/// Longest main-loop sleep while the preload is still outstanding.
+pub const PRELOAD_POLL_MS: u32 = 50u32
+pub const HUD_COMMIT_HIDE_DELAY_MS: u64 = 1_200u64
+pub const HUD_ANCHOR_BOTTOM_CENTER: i32 = 0i32
+pub const HUD_ANCHOR_MACBOOK_NOTCH: i32 = 1i32
+pub const HUD_ANCHOR_BOTTOM_END: i32 = 2i32
+pub const HUD_ANCHOR_SIDE_DOCK: i32 = 3i32
+pub const AUDIO_STATE_STOPPED: i32 = 0i32
+pub const AUDIO_STATE_CONNECTING: i32 = 1i32
+pub const AUDIO_STATE_LIVE: i32 = 2i32
+pub const AUDIO_STATE_STALLED: i32 = 3i32
+pub const EARCON_START: i32 = 1i32
+pub const EARCON_COMMIT: i32 = 2i32
+pub const EARCON_CANCEL: i32 = 3i32
+pub const EARCON_ERROR: i32 = 4i32
+pub const SNAPSHOT_HISTORY_CAP: u64 = 50u64
+
+/// Map `HudPreset` to the native OS HUD anchor mode (`lede_shim_hud_set_anchor`).
+pub fn hud_anchor_for_preset(preset: core_protocol.HudPreset) -> i32 {
+    match preset {
+        core_protocol.HudPreset.NotchIsland => HUD_ANCHOR_MACBOOK_NOTCH
+        core_protocol.HudPreset.KineticOrb => HUD_ANCHOR_BOTTOM_END
+        core_protocol.HudPreset.StudioDock => HUD_ANCHOR_SIDE_DOCK
+        core_protocol.HudPreset.GlassPill
+        | core_protocol.HudPreset.CaptionBar
+        | core_protocol.HudPreset.Stealth => HUD_ANCHOR_BOTTOM_CENTER
+    }
+}
+
+/// Native transparent HUD window canvas size for each preset (`NotchIsland` uses a generous
+/// `560x180` transparent frame so spring wings and the dropdown transcript tray animate smoothly
+/// with zero OS window-resize stutter).
+pub fn hud_geometry_for_preset(preset: core_protocol.HudPreset) -> HudGeometry {
+    match preset {
+        core_protocol.HudPreset.NotchIsland => HudGeometry { width: 560u32, height: 180u32 }
+        core_protocol.HudPreset.KineticOrb => HudGeometry { width: 140u32, height: 140u32 }
+        core_protocol.HudPreset.CaptionBar => HudGeometry { width: 740u32, height: 168u32 }
+        core_protocol.HudPreset.StudioDock => HudGeometry { width: 496u32, height: 248u32 }
+        core_protocol.HudPreset.GlassPill => HudGeometry { width: 560u32, height: 140u32 }
+        core_protocol.HudPreset.Stealth => HudGeometry { width: 368u32, height: 48u32 }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// JSON Param Extraction Helpers
+// -----------------------------------------------------------------------------
+
+priv fn j_str(v: std.json.Value, key: str) -> Option<str> {
+    if v.get_view(key) is .Some(val) {
+        return val.as_str()
+    }
+    .None
+}
+
+priv fn j_bool(v: std.json.Value, key: str) -> Option<bool> {
+    if v.get_view(key) is .Some(val) {
+        return val.as_bool()
+    }
+    .None
+}
+
+priv fn j_u64(v: std.json.Value, key: str) -> Option<u64> {
+    if v.get_view(key) is .Some(val) {
+        return val.as_u64()
+    }
+    .None
+}
+
+priv fn j_f64(v: std.json.Value, key: str) -> Option<f64> {
+    if v.get_view(key) is .Some(val) {
+        return val.as_f64()
+    }
+    .None
+}
+
+priv fn j_str_vec(v: std.json.Value, key: str) -> Option<Vec<str>> {
+    let .Some(arr) = v.get_view(key) else { return .None }
+    if !arr.is_array() { return .None }
+    let out: Vec<str> = []
+    for i in 0..arr.len() {
+        if arr.at_view(i) is .Some(item) {
+            if item.as_str() is .Some(s) {
+                out.push(s)
+            }
+        }
+    }
+    .Some(out)
+}
+
+/// Optional string param: omitted key keeps `fallback`; `""` or `null` clears it.
+priv fn opt_str_param(v: std.json.Value, key: str, fallback: Option<str>) -> Option<str> {
+    let .Some(raw) = v.get_view(key) else { return fallback.clone() }
+    match raw.as_str() {
+        .Some(s) => if s == "" { .None } else { .Some(s) }
+        .None => .None
+    }
+}
+
+priv fn new_obj() -> std.json.ObjectBuilder {
+    std.json.ObjectBuilder { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() }
+}
+
+priv fn j_ok_val() -> std.json.Value {
+    let ob = new_obj()
+    ob.push("ok", std.json.Value.Bool { value: true })
+    ob.finish()
+}
+
+priv fn strip_gz_suffix(filename: str) -> str {
+    if filename.ends_with(".gz") && filename.len() > 3u64 {
+        return filename[0u64..filename.len() - 3u64].clone()
+    }
+    filename.clone()
+}
+
+priv fn next_preset(cur: core_protocol.HudPreset) -> core_protocol.HudPreset {
+    match cur {
+        core_protocol.HudPreset.GlassPill => core_protocol.HudPreset.NotchIsland
+        core_protocol.HudPreset.NotchIsland => core_protocol.HudPreset.KineticOrb
+        core_protocol.HudPreset.KineticOrb => core_protocol.HudPreset.CaptionBar
+        core_protocol.HudPreset.CaptionBar => core_protocol.HudPreset.StudioDock
+        core_protocol.HudPreset.StudioDock => core_protocol.HudPreset.Stealth
+        core_protocol.HudPreset.Stealth => core_protocol.HudPreset.GlassPill
+    }
+}
+
+priv fn parse_preset(s: str) -> Option<core_protocol.HudPreset> {
+    match s {
+        "notch-island" => .Some(core_protocol.HudPreset.NotchIsland)
+        "glass-pill" => .Some(core_protocol.HudPreset.GlassPill)
+        "kinetic-orb" => .Some(core_protocol.HudPreset.KineticOrb)
+        "caption-bar" => .Some(core_protocol.HudPreset.CaptionBar)
+        "studio-dock" => .Some(core_protocol.HudPreset.StudioDock)
+        "stealth" => .Some(core_protocol.HudPreset.Stealth)
+        _ => .None
+    }
+}
+
+priv fn parse_theme(s: str) -> Option<core_protocol.ThemeMode> {
+    match s {
+        "system" => .Some(core_protocol.ThemeMode.System)
+        "light" => .Some(core_protocol.ThemeMode.Light)
+        "dark" => .Some(core_protocol.ThemeMode.Dark)
+        "oled" => .Some(core_protocol.ThemeMode.Oled)
+        "blood" => .Some(core_protocol.ThemeMode.Blood)
+        "cyberpunk" => .Some(core_protocol.ThemeMode.Cyberpunk)
+        _ => .None
+    }
+}
+
+priv fn parse_accent(s: str) -> Option<core_protocol.AccentPreset> {
+    match s {
+        "ember" => .Some(core_protocol.AccentPreset.Ember)
+        "cobalt" => .Some(core_protocol.AccentPreset.Cobalt)
+        "amber" => .Some(core_protocol.AccentPreset.Amber)
+        "emerald" => .Some(core_protocol.AccentPreset.Emerald)
+        "crimson" => .Some(core_protocol.AccentPreset.Crimson)
+        "violet" => .Some(core_protocol.AccentPreset.Violet)
+        "custom" => .Some(core_protocol.AccentPreset.Custom)
+        _ => .None
+    }
+}
+
+priv fn parse_density(s: str) -> Option<core_protocol.DensityMode> {
+    match s {
+        "compact" => .Some(core_protocol.DensityMode.Compact)
+        "comfortable" => .Some(core_protocol.DensityMode.Comfortable)
+        "spacious" => .Some(core_protocol.DensityMode.Spacious)
+        _ => .None
+    }
+}
+
+priv fn parse_motion(s: str) -> Option<core_protocol.MotionMode> {
+    match s {
+        "system" => .Some(core_protocol.MotionMode.System)
+        "full" => .Some(core_protocol.MotionMode.Full)
+        "reduced" => .Some(core_protocol.MotionMode.Reduced)
+        "none" => .Some(core_protocol.MotionMode.None)
+        _ => .None
+    }
+}
+
+priv fn parse_position_mode(s: str) -> Option<core_protocol.HudPositionMode> {
+    match s {
+        "auto_edge" => .Some(core_protocol.HudPositionMode.AutoEdge)
+        "near_cursor" => .Some(core_protocol.HudPositionMode.NearCursor)
+        "pinned_custom" => .Some(core_protocol.HudPositionMode.PinnedCustom)
+        _ => .None
+    }
+}
+
+priv fn parse_direction(s: str) -> Option<core_protocol.UiDirection> {
+    match s {
+        "ltr" => .Some(core_protocol.UiDirection.Ltr)
+        "rtl" => .Some(core_protocol.UiDirection.Rtl)
+        _ => .None
+    }
+}
+
+priv fn parse_mic_policy(s: str) -> Option<core_protocol.MicPolicy> {
+    match s {
+        "prefer_non_bluetooth" => .Some(core_protocol.MicPolicy.PreferNonBluetooth)
+        "system_default" => .Some(core_protocol.MicPolicy.SystemDefault)
+        "specific_device" => .Some(core_protocol.MicPolicy.SpecificDevice)
+        _ => .None
+    }
+}
+
+priv fn export_format_ext(fmt: core_context.ExportFormat) -> str {
+    match fmt {
+        core_context.ExportFormat.Md => "md"
+        core_context.ExportFormat.Srt => "srt"
+        core_context.ExportFormat.Vtt => "vtt"
+        core_context.ExportFormat.Json => "json"
+        core_context.ExportFormat.Txt => "txt"
+    }
+}
+
+priv fn parse_trigger_mode(s: str) -> core_protocol.TriggerMode {
+    match s {
+        "hybrid" => core_protocol.TriggerMode.Hybrid
+        "hold" => core_protocol.TriggerMode.Hold
+        "toggle" => core_protocol.TriggerMode.Toggle
+        "double_tap" => core_protocol.TriggerMode.DoubleTap
+        _ => core_protocol.TriggerMode.Chord
+    }
+}
+
+priv fn parse_injection_mode(s: str) -> core_protocol.InjectionMode {
+    match s {
+        "auto" => core_protocol.InjectionMode.Auto
+        "clipboard_paste" => core_protocol.InjectionMode.ClipboardPaste
+        "terminal_paste" => core_protocol.InjectionMode.TerminalPaste
+        "unicode_type" => core_protocol.InjectionMode.UnicodeType
+        "none" => core_protocol.InjectionMode.None
+        _ => core_protocol.InjectionMode.Auto
+    }
+}
+
+priv fn parse_export_format(s: str) -> core_context.ExportFormat {
+    match std.text.ascii_lower_str(s.trim()) {
+        "md" | "markdown" => core_context.ExportFormat.Md
+        "srt" => core_context.ExportFormat.Srt
+        "vtt" => core_context.ExportFormat.Vtt
+        "json" => core_context.ExportFormat.Json
+        _ => core_context.ExportFormat.Txt
+    }
+}
+
+priv fn glyph_for_key(code: str) -> str {
+    match code {
+        "AltRight" => "Right ⌥"
+        "AltLeft" => "⌥"
+        "MetaLeft" | "MetaRight" => "⌘"
+        "ControlLeft" | "ControlRight" => "⌃"
+        "ShiftLeft" | "ShiftRight" => "⇧"
+        "Space" => "Space"
+        "Escape" => "Esc"
+        "Enter" => "Return"
+        _ => code.clone()
+    }
+}
+
+// -----------------------------------------------------------------------------
+// LedeController
+// -----------------------------------------------------------------------------
+
+pub struct LedeController {
+    pub platform: core_protocol.Platform
+    pub store: core_store.LocalStore
+    pub fsm: core_shortcuts.ShortcutFsm
+    pub permissions: core_protocol.PermissionsSnapshot
+    pub dictation: core_protocol.DictationSnapshot
+    pub models: core_protocol.ModelsSnapshot
+    pub audio: core_protocol.AudioSnapshot
+    pub clipboard_only_notice: Option<str> = .None
+    pub meeting_mode: bool = false
+    pub hud_visible: bool = false
+    priv active_asr_handle: Option<u64> = .None
+    priv active_source: str = "mic"
+    priv session_start_ms: u64 = 0u64
+    priv next_session_seq: u64 = 1u64
+    priv next_transcript_seq: u64 = 1u64
+    priv next_job_seq: u64 = 1u64
+    priv next_item_seq: u64 = 1u64
+    priv last_spectrum_ms: u64 = 0u64
+    priv last_app_poll_ms: u64 = 0u64
+    priv last_perm_poll_ms: u64 = 0u64
+    priv hud_hide_at_ms: u64 = 0u64
+    priv hud_auto_shown: bool = false
+    priv hud_hidden_by_stealth: bool = false
+    priv last_visual_preset: core_protocol.HudPreset = core_protocol.HudPreset.GlassPill
+    priv capture_start_ms: u64 = 0u64
+    priv last_app_id: str = ""
+    priv last_window_title: str = ""
+    priv last_dl_tray_tooltip: str = ""
+    priv active_downloads: Vec<ActiveDownload> = []
+    priv file_jobs: Vec<QueuedFileJob> = []
+    priv pin_for_utterance_only: bool = false
+    priv rewrite_next_utterance: bool = false
+    pub language_options: Vec<core_protocol.LanguageOption> = []
+    priv dictating: bool = false
+    priv lid_pending: bool = false
+    priv lid_buffer: Vec<f32> = []
+    priv committed_words: Vec<core_protocol.WordTimestamp> = []
+    priv stable_text_cache: str = ""
+    priv lid_ready: bool = false
+    priv last_lid_attempt_ms: u64 = 0u64
+    priv models_preloaded: bool = false
+    priv last_asr_vad_prob: f32 = 0.0f32
+    priv has_asr_vad: bool = false
+    priv eou_commit_pending: bool = false
+    priv stall_recovery_attempted: bool = false
+    priv dictation_start_app_id: str = ""
+    priv pending_rewrite: Option<PendingRewrite> = .None
+    priv perm_unchanged_polls: u32 = 0u32
+    priv last_commit_latency_ms: u64 = 0u64
+    priv hydrated: bool = false
+}
+
+priv fn emit_notif<T: std.Json>(method: str, payload: T) needs { DesktopHost } {
+    let ok = try {
+        let wire = core_protocol.encode_rpc_notification<T>(method, payload)?
+        DesktopHost.webview_send(wire)
+        true
+    } catch {
+        std.json.Bad { .. } => false
+    }
+    let _ = ok
+}
+
+priv fn models_dir_of(data_dir: str) -> str {
+    std.path.join(data_dir, "models")
+}
+
+priv fn scan_models_snapshot(
+    data_dir: str,
+    pinned_ids: [str],
+) -> core_protocol.ModelsSnapshot needs { std.sys.Fs } {
+    let mdir = models_dir_of(data_dir)
+    let core_status = core_protocol.CoreModelsStatus {}
+    let total_disk: u64 = 0u64
+    let active_ram: u64 = 0u64
+
+    for aux in core_models.auxiliary_packs() {
+        let unpacked = std.path.join(mdir, strip_gz_suffix(aux.filename))
+        let installed = std.sys.Fs.exists(unpacked) ?? false
+        if installed {
+            total_disk += aux.size_bytes
+            match aux.id {
+                "silero_vad" => core_status.silero_vad = core_protocol.ModelStatus.Installed
+                "tinylid" => core_status.tiny_lid = core_protocol.ModelStatus.Installed
+                "tinypar" => core_status.tiny_par = core_protocol.ModelStatus.Installed
+                _ => {}
+            }
+        }
+    }
+
+    let packs: Vec<core_protocol.ModelPack> = []
+    for p in core_models.asr_packs() {
+        let unpacked = std.path.join(mdir, strip_gz_suffix(p.filename))
+        let installed = std.sys.Fs.exists(unpacked) ?? false
+        let pinned = for pid in pinned_ids {
+            if pid == p.id { break true }
+        } else {
+            false
+        }
+        let item = p.clone()
+        if installed {
+            item.status = core_protocol.ModelStatus.Installed
+            item.progress = 1.0f32
+            item.sha256_verified = true
+            item.pinned_in_ram = pinned
+            total_disk += item.size_bytes
+            if pinned {
+                active_ram += item.ram_bytes
+            }
+        }
+        packs.push(move item)
+    }
+
+    core_protocol.ModelsSnapshot {
+        core: core_status
+        packs
+        total_disk_bytes: total_disk
+        active_ram_bytes: active_ram
+    }
+}
+
+// -----------------------------------------------------------------------------
+// TinyASR v10 / TinyLID / TinyPAR Wiring Helpers
+// -----------------------------------------------------------------------------
+
+/// Absolute on-disk path of an unpacked catalog model (`silero_vad`, `tinylid`, `tinypar`, or an ASR pack).
+priv fn model_path_of(data_dir: str, pack_id: str) -> str {
+    let filename = match (try core_models.find_by_id(pack_id)).ok() {
+        .Some(p) => strip_gz_suffix(p.filename)
+        .None => pack_id.clone()
+    }
+    std.path.join(models_dir_of(data_dir), filename)
+}
+
+/// Owning `.tzf` pack for a language code (canonicalized for `tinyasr_session_new`).
+priv fn pack_id_for_lang(lang: str) -> str {
+    match (try core_models.find_for_language(lang)).ok() {
+        .Some(p) => p.id
+        .None => "en-ru-uk"
+    }
+}
+
+/// Comma-separated TinyLID candidates: the user's `lidCandidates`, else every language of an installed pack.
+priv fn lid_candidates_csv(ctrl: LedeController) -> str {
+    let out: Vec<str> = []
+    for c in ctrl.store.settings.asr.lid_candidates {
+        let canon = core_models.canonical_tinyasr_lang(c)
+        if canon != "" && !out.contains(canon) { out.push(canon) }
+    }
+    if out.len() > 0u64 { return std.text.join(out, ",") }
+    for p in ctrl.models.packs {
+        if !(p.status is core_protocol.ModelStatus.Installed) { continue }
+        for l in p.languages {
+            if !out.contains(l) { out.push(l.clone()) }
+        }
+    }
+    std.text.join(out, ",")
+}
+
+/// Load an ASR pack on demand (no-op when `models.inspectLoaded` already lists it).
+/// Returns `.None` on success, or `.Some(reason)` when native model loading fails.
+priv fn ensure_pack_loaded(ctrl: LedeController, pack_id: str) -> Option<str> needs { AsrEngine } {
+    for m in AsrEngine.inspect_loaded_models() {
+        if m.pack_id == pack_id { return .None }
+    }
+    let data_dir = ctrl.store.data_dir.clone()
+    let cfg = ctrl.store.settings.asr.clone()
+    let para: Option<str> = if cfg.enable_tinypar && ctrl.models.core.tiny_par is core_protocol.ModelStatus.Installed {
+        .Some(model_path_of(data_dir, "tinypar"))
+    } else {
+        .None
+    }
+    let _ = AsrEngine.load_model(
+        pack_id,
+        model_path_of(data_dir, pack_id),
+        model_path_of(data_dir, "silero_vad"),
+        para,
+        cfg.threads,
+    ) catch {
+        e => return .Some("$e")
+    }
+    .None
+}
+
+/// Load TinyLID (+ Silero VAD speech gate) when enabled and installed.
+priv fn try_load_lid(mut ctrl: LedeController) needs { AsrEngine } {
+    let cfg = ctrl.store.settings.asr.clone()
+    if !cfg.enable_tinylid || ctrl.lid_ready { return }
+    if !(ctrl.models.core.tiny_lid is core_protocol.ModelStatus.Installed) { return }
+    if !(ctrl.models.core.silero_vad is core_protocol.ModelStatus.Installed) { return }
+    let data_dir = ctrl.store.data_dir.clone()
+    let res = try AsrEngine.load_lid(model_path_of(data_dir, "tinylid"), model_path_of(data_dir, "silero_vad"), cfg.threads)
+    ctrl.lid_ready = res.is_ok()
+}
+
+/// Build the TinyASR v10 session config: canonical lang, `beam`, `low_cpu`, and the 3-slot
+/// Aho-Corasick context (`title` = dictionary phrases, `description`, `caption` = window title, `score`).
+priv fn build_session_cfg(ctrl: LedeController, lang: str) -> AsrSessionConfig {
+    let prof = resolve_effective_profile(ctrl)
+    let cfg = ctrl.store.settings.asr.clone()
+    let canon = core_models.canonical_tinyasr_lang(lang)
+    let phrases = core_context.build_tinyasr_context_phrases(
+        ctrl.store.settings.dictionary.view_of(),
+        prof.id,
+        64u64,
+    )
+    AsrSessionConfig {
+        pack_id: pack_id_for_lang(canon)
+        lang: canon
+        beam: std.num.clamp(cfg.beam, 1u32, 4u32)
+        low_cpu: cfg.low_cpu
+        ctx_title: std.text.join(phrases, "\n")
+        ctx_description: cfg.context_description.clone()
+        ctx_caption: ctrl.last_window_title.clone()
+        ctx_phrases: move phrases
+        ctx_score: cfg.context_score
+    }
+}
+
+/// Group word timestamps into sentence/paragraph segments for SRT/VTT/JSON export.
+pub fn segments_from_words(
+    words: [core_protocol.WordTimestamp],
+    fallback_text: str,
+    duration_ms: u64,
+) -> Vec<core_protocol.TranscriptSegment> {
+    let segs: Vec<core_protocol.TranscriptSegment> = []
+    let cur: Vec<core_protocol.WordTimestamp> = []
+    for w in words {
+        let is_break = w.text.starts_with("\n")
+        if !is_break { cur.push(w.clone()) }
+        let t = w.text.trim()
+        let ends = is_break || t.ends_with(".") || t.ends_with("?") || t.ends_with("!") || t.ends_with("。") || t.ends_with("؟")
+        if ends && cur.len() > 0u64 {
+            let first = cur[0u64].start_ms
+            let last = cur[cur.len() - 1u64].end_ms
+            segs.push(core_protocol.TranscriptSegment { start_ms: first, end_ms: last, text: join_word_timestamps(cur.view_of()).trim() })
+            cur.clear()
+        }
+    }
+    if cur.len() > 0u64 {
+        let first = cur[0u64].start_ms
+        let last = cur[cur.len() - 1u64].end_ms
+        segs.push(core_protocol.TranscriptSegment { start_ms: first, end_ms: last, text: join_word_timestamps(cur.view_of()).trim() })
+    }
+    if segs.len() == 0u64 && fallback_text != "" {
+        segs.push(core_protocol.TranscriptSegment { start_ms: 0u64, end_ms: duration_ms, text: fallback_text.clone() })
+    }
+    segs
+}
+
+/// Highest numeric suffix among ids shaped `<prefix><N>` (e.g. `tr-12`, `d-3`), so reopened stores
+/// never hand out an id that already exists.
+pub fn max_id_seq(ids: [str], prefix: str) -> u64 {
+    let best: u64 = 0u64
+    for id in ids {
+        if !id.starts_with(prefix) { continue }
+        let n = std.num.parse_u64(id[prefix.len()..id.len()]) ?? 0u64
+        if n > best { best = n }
+    }
+    best
+}
+
+/// Initialize the unified Bloodhush controller against `DesktopHost`, `AsrEngine`, and `std.sys.Fs`,
+/// with every system answer already in the snapshot.
+pub fn LedeController.init() -> LedeController needs { std.sys.Fs, DesktopHost, AsrEngine } fails { core_store.StoreError } {
+    let ctrl = LedeController.open()?
+    ctrl.hydrate()
+    try_load_lid(mut ctrl)
+    ctrl
+}
+
+/// Fast start for the app: opens the store and starts the shortcut listener, but leaves permissions,
+/// audio devices and the foreground app (each a wait for a system service) to `hydrate`, which the
+/// first RPC or tick runs.
+pub fn LedeController.open() -> LedeController needs { std.sys.Fs, DesktopHost } fails { core_store.StoreError } {
+    let platform = DesktopHost.platform()
+    let data_dir = DesktopHost.app_data_dir()
+    let store = core_store.LocalStore.open(data_dir, platform)?
+    if core_store.migrate_settings(mut store.settings, platform, DesktopHost.has_altgr_layout()) {
+        store.save_settings()?
+    }
+    let fsm = core_shortcuts.ShortcutFsm.new(store.settings.shortcuts.clone())
+    let _ = DesktopHost.register_hotkeys(store.settings.shortcuts.view_of())
+
+    let models = scan_models_snapshot(data_dir, store.settings.pinned_model_ids.view_of())
+
+    let dictation = core_protocol.DictationSnapshot {
+        active_lang_setting: store.settings.active_lang_setting.clone()
+    }
+
+    let audio = core_protocol.AudioSnapshot {
+        selected_mic_id: store.settings.selected_mic_id.clone()
+        effective_mic_id: store.settings.selected_mic_id.clone()
+        mic_policy: store.settings.ui.mic_policy
+        system_audio_enabled: false
+    }
+
+    DesktopHost.set_tray_status(TrayStatus.Idle)
+
+    let init_visual_preset = if store.settings.ui.preset is core_protocol.HudPreset.Stealth {
+        core_protocol.HudPreset.GlassPill
+    } else {
+        store.settings.ui.preset
+    }
+
+    let ctrl = LedeController {
+        platform
+        store: move store
+        fsm: move fsm
+        permissions: core_protocol.PermissionsSnapshot {}
+        dictation: move dictation
+        models: move models
+        audio: move audio
+        last_visual_preset: init_visual_preset
+        language_options: core_models.all_language_options()
+    }
+    let tr_ids: Vec<str> = []
+    for r in ctrl.store.history { tr_ids.push(r.id.clone()) }
+    let item_ids: Vec<str> = []
+    for t in ctrl.store.settings.dictionary { item_ids.push(t.id.clone()) }
+    for sn in ctrl.store.settings.snippets { item_ids.push(sn.id.clone()) }
+    ctrl.next_transcript_seq = max_id_seq(tr_ids.view_of(), "tr-") + 1u64
+    ctrl.next_item_seq = std.num.max(max_id_seq(item_ids.view_of(), "d-"), max_id_seq(item_ids.view_of(), "s-")) + 1u64
+    ctrl
+}
+
+/// Fill in what `open` left out. Runs once; `handle_rpc_json` and `tick` call it before anything else,
+/// so no caller ever sees the placeholder permissions.
+pub fn LedeController.hydrate(mut ctrl: LedeController) needs { DesktopHost } {
+    if ctrl.hydrated { return }
+    ctrl.hydrated = true
+    ctrl.permissions = DesktopHost.permissions_status()
+    ctrl.audio.system_audio_supported = !(ctrl.permissions.system_audio is core_protocol.PermissionState.Unsupported)
+    ctrl.audio.mic_devices = DesktopHost.list_audio_devices()
+
+    let fg = DesktopHost.active_app(false)
+    let matched = core_context.match_profile(
+        ctrl.store.settings.profiles.view_of(),
+        fg.app_id,
+        fg.process_name,
+        fg.window_title,
+        .None,
+    )
+    ctrl.dictation.active_profile_id = matched.id.clone()
+    if fg.app_id != "" || fg.app_name != "" {
+        ctrl.dictation.active_foreground_app = .Some(core_protocol.ForegroundApp { id: fg.app_id.clone(), name: fg.app_name.clone() })
+    }
+    ctrl.last_app_id = fg.app_id
+    ctrl.last_window_title = fg.window_title
+}
+
+/// Models load on the main thread (about 90 ms), so they wait until the window has asked for its first
+/// snapshot and had `PRELOAD_AFTER_FIRST_RPC_MS` to draw it, or until `PRELOAD_LATEST_MS` when no
+/// window asks. A dictation that starts earlier loads its pack itself, with the microphone already on.
+pub fn preload_due(now_ms: u64, started_ms: u64, first_rpc_ms: Option<u64>) -> bool {
+    if first_rpc_ms is .Some(rpc_ms) {
+        return now_ms >= rpc_ms + PRELOAD_AFTER_FIRST_RPC_MS
+    }
+    now_ms >= started_ms + PRELOAD_LATEST_MS
+}
+
+priv fn warm_load_lang_pack(ctrl: LedeController, lang: str) needs { AsrEngine } {
+    if lang == "" || lang == "auto" { return }
+    if !(ctrl.models.core.silero_vad is core_protocol.ModelStatus.Installed) { return }
+    let canon = core_models.canonical_tinyasr_lang(lang)
+    let pack_id = pack_id_for_lang(canon)
+    if pack_status_of(ctrl, pack_id) is core_protocol.ModelStatus.Installed {
+        let _ = ensure_pack_loaded(ctrl, pack_id)
+    }
+}
+
+/// Single idempotent model preload using already-loaded store/models state (zero extra disk reads).
+pub fn LedeController.preload_models(mut ctrl: LedeController) needs { AsrEngine } {
+    if ctrl.models_preloaded { return }
+    ctrl.models_preloaded = true
+    if !(ctrl.models.core.silero_vad is core_protocol.ModelStatus.Installed) { return }
+    // TinyLID takes 18 MB. With a fixed language only file jobs in "auto" need it, and they load it.
+    if ctrl.dictation.active_lang_setting == "auto" { try_load_lid(mut ctrl) }
+    for p in ctrl.models.packs {
+        if p.status is core_protocol.ModelStatus.Installed && p.pinned_in_ram {
+            let _ = ensure_pack_loaded(ctrl, p.id)
+        }
+    }
+    let active_lang = ctrl.dictation.active_lang_setting.clone()
+    if active_lang == "auto" {
+        if has_any_installed_asr_pack(ctrl) {
+            warm_load_lang_pack(ctrl, fallback_installed_lang(ctrl))
+        }
+    } else {
+        warm_load_lang_pack(ctrl, active_lang)
+    }
+    let secondary = ctrl.store.settings.ui.secondary_language.clone()
+    if secondary != "" {
+        warm_load_lang_pack(ctrl, secondary)
+    }
+}
+
+/// Adaptive main-loop sleep timeout in ms:
+/// - `1` when active file jobs or model downloads are running (and not paused by live dictation)
+/// - `16` during active dictation, non-blocking rewrite (`Cleaning`), mic connecting, or shortcut capture
+/// - `100` for short UI/shortcut debounces (post-commit HUD hide or active key session)
+/// - `30000` when fully idle (or bounded by the next permission backoff poll if unresolved)
+pub fn LedeController.next_poll_timeout_ms(ctrl: LedeController, now_ms: u64) -> u32 {
+    if ctrl.dictating || ctrl.pending_rewrite is .Some(_) || ctrl.dictation.mic_connecting || ctrl.fsm.capturing {
+        return 16u32
+    }
+    if ctrl.file_jobs.len() > 0u64 || ctrl.active_downloads.len() > 0u64 {
+        return 1u32
+    }
+    if ctrl.hud_hide_at_ms != 0u64
+        || !(ctrl.fsm.session is core_shortcuts.ActiveSessionState.Idle)
+        || ctrl.fsm.active_keys.len() > 0u64 {
+        return 100u32
+    }
+    if !(perm_is_resolved(ctrl.permissions.microphone)
+        && perm_is_resolved(ctrl.permissions.accessibility)
+        && perm_is_resolved(ctrl.permissions.input_monitoring)) {
+        if ctrl.last_perm_poll_ms == 0u64 {
+            return 100u32
+        }
+        let interval = perm_poll_interval_ms(ctrl.perm_unchanged_polls)
+        let due = ctrl.last_perm_poll_ms + interval
+        if now_ms >= due {
+            return 100u32
+        }
+        return std.num.min(due - now_ms, 30_000u64).to_u32()
+    }
+    30_000u32
+}
+
+/// Clean deterministic controller shutdown: stops audio, cancels active sessions/rewrites/downloads/files,
+/// cleans temp uploads, clears hotkeys, and invokes `AsrEngine.shutdown_all()`.
+pub fn LedeController.shutdown(mut ctrl: LedeController) needs { DesktopHost, AsrEngine } {
+    if ctrl.dictating {
+        DesktopHost.audio_stop()
+        ctrl.dictating = false
+    }
+    ctrl.meeting_mode = false
+    ctrl.dictation.mic_connecting = false
+    if ctrl.active_asr_handle is .Some(h) {
+        AsrEngine.session_cancel(h)
+        ctrl.active_asr_handle = .None
+    }
+    ctrl.lid_pending = false
+    ctrl.lid_buffer.clear()
+    ctrl.committed_words.clear()
+    ctrl.stable_text_cache = ""
+    ctrl.pending_rewrite = .None
+    ctrl.rewrite_next_utterance = false
+    ctrl.eou_commit_pending = false
+    for dl in ctrl.active_downloads {
+        DesktopHost.https_download_cancel(dl.job_id)
+    }
+    ctrl.active_downloads.clear()
+    for j in ctrl.file_jobs {
+        if j.handle is .Some(h) { AsrEngine.file_cancel(h) }
+        DesktopHost.cleanup_upload(j.path)
+    }
+    ctrl.file_jobs.clear()
+    DesktopHost.clear_hotkeys()
+    AsrEngine.shutdown_all()
+    ctrl.lid_ready = false
+    ctrl.models_preloaded = false
+    ctrl.fsm.reset_session()
+}
+
+pub fn LedeController.snapshot(ctrl: LedeController) -> core_protocol.AppStateSnapshot {
+    core_protocol.AppStateSnapshot {
+        schema_version: core_protocol.SCHEMA_VERSION
+        platform: ctrl.platform
+        onboarding_completed: ctrl.store.settings.onboarding_completed
+        permissions: ctrl.permissions
+        ui: ctrl.store.settings.ui.clone()
+        asr: ctrl.store.settings.asr.clone()
+        dictation: ctrl.dictation.clone()
+        shortcuts: ctrl.store.settings.shortcuts.clone()
+        profiles: ctrl.store.settings.profiles.clone()
+        models: ctrl.models.clone()
+        language_options: ctrl.language_options.clone()
+        audio: ctrl.audio.clone()
+        supported_media_extensions: core_protocol.supported_media_extensions_for_platform(ctrl.platform)
+        native_earcons: ctrl.platform is core_protocol.Platform.Macos
+    }
+}
+
+priv fn build_snapshot_value(ctrl: LedeController) -> std.json.Value fails { std.json.Bad } {
+    let base = core_protocol.to_json_value<core_protocol.AppStateSnapshot>(ctrl.snapshot())?
+    // Attach store collections (`history` capped to 50, `dictionary`, `snippets`) so Studio boots in one RPC.
+    match move base {
+        std.json.Value.Object { keys, values } => {
+            let ob = std.json.ObjectBuilder { keys: move keys, values: move values }
+            let hist_cap: Vec<core_protocol.TranscriptRecord> = if ctrl.store.history.len() > SNAPSHOT_HISTORY_CAP {
+                ctrl.store.history.slice(0u64, SNAPSHOT_HISTORY_CAP)
+            } else {
+                ctrl.store.history.clone()
+            }
+            ob.push("hudVisible", std.json.Value.Bool { value: ctrl.hud_visible })
+            ob.push("customHud", core_protocol.to_json_value<core_protocol.CustomHudState>(ctrl.store.settings.custom_hud)?)
+            ob.push("rewriteConfig", core_protocol.to_json_value<core_protocol.RewriteConfig>(ctrl.store.settings.rewrite_config)?)
+            ob.push("history", core_protocol.to_json_value<Vec<core_protocol.TranscriptRecord>>(hist_cap)?)
+            ob.push("dictionary", core_protocol.to_json_value<Vec<core_protocol.DictionaryTerm>>(ctrl.store.settings.dictionary)?)
+            ob.push("snippets", core_protocol.to_json_value<Vec<core_protocol.VoiceSnippet>>(ctrl.store.settings.snippets)?)
+            ob.finish()
+        }
+        other => other
+    }
+}
+
+priv fn resolve_effective_profile(ctrl: LedeController) -> core_protocol.ContextProfile {
+    let target_id = match ctrl.dictation.pinned_profile_id {
+        .Some(p) => p.clone()
+        .None => ctrl.dictation.active_profile_id.clone()
+    }
+    core_context.match_profile(ctrl.store.settings.profiles.view_of(), "", "", "", .Some(target_id))
+}
+
+priv fn maybe_play_earcon(ctrl: LedeController, kind: i32) needs { DesktopHost } {
+    if ctrl.store.settings.ui.earcons_enabled {
+        let _ = DesktopHost.play_earcon(kind, ctrl.store.settings.ui.earcons_volume)
+    }
+}
+
+priv fn set_mic_connecting(mut ctrl: LedeController, connecting: bool) needs { DesktopHost } {
+    if ctrl.dictation.mic_connecting == connecting { return }
+    ctrl.dictation.mic_connecting = connecting
+    emit_notif<MicConnectingEvent>("audio.mic_connecting", MicConnectingEvent { connecting })
+}
+
+priv fn refresh_active_app_internal(mut ctrl: LedeController, force_refresh: bool) needs { DesktopHost } {
+    let fg = DesktopHost.active_app(force_refresh)
+    if fg.app_id == ctrl.last_app_id && fg.window_title == ctrl.last_window_title {
+        return
+    }
+    ctrl.last_app_id = fg.app_id.clone()
+    ctrl.last_window_title = fg.window_title.clone()
+
+    let matched = core_context.match_profile(
+        ctrl.store.settings.profiles.view_of(),
+        fg.app_id,
+        fg.process_name,
+        fg.window_title,
+        .None,
+    )
+    ctrl.dictation.active_foreground_app = .Some(core_protocol.ForegroundApp {
+        id: fg.app_id.clone()
+        name: fg.app_name.clone()
+    })
+    ctrl.dictation.active_profile_id = matched.id.clone()
+    let eff = resolve_effective_profile(ctrl)
+    emit_notif<ActiveAppChangedEvent>("context.active_app_changed", ActiveAppChangedEvent {
+        app_id: fg.app_id
+        app_name: fg.app_name
+        matched_profile_id: matched.id
+        effective_profile_id: eff.id
+    })
+}
+
+priv fn recheck_permissions_now(mut ctrl: LedeController) needs { DesktopHost } {
+    let next = DesktopHost.permissions_status()
+    if next == ctrl.permissions {
+        return
+    }
+    let ax_newly_granted = !(ctrl.permissions.accessibility is core_protocol.PermissionState.Granted)
+        && (next.accessibility is core_protocol.PermissionState.Granted)
+    let im_newly_granted = !(ctrl.permissions.input_monitoring is core_protocol.PermissionState.Granted)
+        && (next.input_monitoring is core_protocol.PermissionState.Granted)
+    ctrl.permissions = next
+    ctrl.perm_unchanged_polls = 0u32
+    emit_notif<core_protocol.PermissionsSnapshot>("permissions.changed", ctrl.permissions)
+    if ax_newly_granted || im_newly_granted {
+        let _ = DesktopHost.register_hotkeys(ctrl.store.settings.shortcuts.view_of())
+    }
+}
+
+priv fn emit_dictation_error(
+    mut ctrl: LedeController,
+    code: str,
+    message: str,
+    action: Option<str>,
+) needs { DesktopHost } {
+    ctrl.dictation.phase = core_protocol.DictationPhase.Error
+    ctrl.dictation.last_error = .Some(core_protocol.DictationError {
+        code: code.clone()
+        message: message.clone()
+        action: action.clone()
+    })
+    DesktopHost.set_tray_status(TrayStatus.Error)
+    maybe_play_earcon(ctrl, EARCON_ERROR)
+    emit_notif<DictationStateEvent>("dictation.state", DictationStateEvent {
+        phase: ctrl.dictation.phase
+        session_id: ctrl.dictation.session_id.clone()
+        elapsed_ms: 0u64
+        error: ctrl.dictation.last_error.clone()
+        clipboard_only_notice: .None
+    })
+}
+
+priv fn clear_stale_error_if_idle(mut ctrl: LedeController) needs { DesktopHost } {
+    if ctrl.dictating { return }
+    if !(ctrl.dictation.phase is core_protocol.DictationPhase.Error) { return }
+    ctrl.dictation.phase = core_protocol.DictationPhase.Idle
+    ctrl.dictation.last_error = .None
+    DesktopHost.set_tray_status(TrayStatus.Idle)
+    emit_notif<DictationStateEvent>("dictation.state", DictationStateEvent {
+        phase: core_protocol.DictationPhase.Idle
+        session_id: .None
+        elapsed_ms: 0u64
+        error: .None
+        clipboard_only_notice: .None
+    })
+}
+
+/// Open a TinyASR v10 session for `lang` (loading its pack on demand); on failure records
+/// `ASR_SESSION_FAILED`, emits `dictation.state` Error and returns `false`.
+priv fn begin_asr_session(mut ctrl: LedeController, lang: str) -> bool needs { DesktopHost, AsrEngine } {
+    let cfg = build_session_cfg(ctrl, lang)
+    if ensure_pack_loaded(ctrl, cfg.pack_id) is .Some(load_err) {
+        emit_dictation_error(
+            mut ctrl,
+            "ASR_MODEL_LOAD_FAILED",
+            "Could not load '${cfg.pack_id}' model: ${load_err}",
+            .Some("open_models"),
+        )
+        return false
+    }
+    let handle = AsrEngine.session_start(cfg) catch {
+        e => {
+            emit_dictation_error(
+                mut ctrl,
+                "ASR_SESSION_FAILED",
+                "Could not start recognition for '${cfg.lang}': $e",
+                .Some("open_models"),
+            )
+            return false
+        }
+    }
+    ctrl.active_asr_handle = .Some(handle)
+    true
+}
+
+priv fn native_name_for_lang(ctrl: LedeController, lang: str) -> str {
+    for opt in ctrl.language_options {
+        if opt.code == lang { return opt.label_native.clone() }
+    }
+    lang.clone()
+}
+
+/// Resolve TinyLID over the buffered PCM: returns the language to start in once `p >= 0.70`
+/// on enough speech, or unconditionally (best guess / fallback) when `force` or the 3 s cap is hit.
+/// Also surfaces out-of-pack / higher-confidence language suggestions via `dictation.lid_suggestion`.
+priv fn resolve_lid(mut ctrl: LedeController, force: bool) -> Option<str> needs { DesktopHost, AsrEngine } {
+    let full = ctrl.lid_buffer.len() >= LID_MAX_BUFFER_SAMPLES
+    let voiced = AsrEngine.lid_speech_samples(ctrl.lid_buffer.view_of())
+    if voiced < LID_MIN_SPEECH_SAMPLES && !full && !force { return .None }
+    let csv = lid_candidates_csv(ctrl)
+    let det = if voiced > 0u64 {
+        AsrEngine.detect_language_detailed(ctrl.lid_buffer.view_of(), csv)
+    } else {
+        LidDetailedResult {}
+    }
+
+    if det.unrestricted_lang is .Some(raw_u) {
+        if det.unrestricted_prob >= LID_CONFIDENCE_THRESHOLD {
+            let u_lang = core_models.canonical_tinyasr_lang(raw_u)
+            let restricted_canon = match det.restricted_lang {
+                .Some(rl) => core_models.canonical_tinyasr_lang(rl)
+                .None => ""
+            }
+            if u_lang != "" && u_lang != restricted_canon {
+                let sug = core_protocol.LidSuggestion {
+                    lang: u_lang.clone()
+                    name_native: native_name_for_lang(ctrl, u_lang)
+                    prob: det.unrestricted_prob
+                    pack_id: pack_id_for_lang(u_lang)
+                }
+                if ctrl.dictation.lid_suggestion != .Some(sug.clone()) {
+                    ctrl.dictation.lid_suggestion = .Some(sug.clone())
+                    emit_notif<core_protocol.LidSuggestion>("dictation.lid_suggestion", sug)
+                }
+            }
+        }
+    }
+
+    let .Some(raw_lang) = det.restricted_lang else {
+        return if full || force { .Some(LID_FALLBACK_LANG) } else { .None }
+    }
+    let conf = det.restricted_prob
+    let lang = core_models.canonical_tinyasr_lang(raw_lang)
+    if conf < LID_CONFIDENCE_THRESHOLD && !full && !force { return .None }
+    let rtl = core_models.is_rtl_language(lang)
+    ctrl.dictation.detected_lang = .Some(lang.clone())
+    ctrl.dictation.detected_lang_rtl = rtl
+    emit_notif<LanguageDetectedEvent>("dictation.language_detected", LanguageDetectedEvent {
+        lang: lang.clone()
+        name_native: native_name_for_lang(ctrl, lang)
+        confidence: conf
+        rtl
+    })
+    .Some(lang)
+}
+
+/// Clear an utterance-scoped profile override (`profileId` passed to `dictation.start` or
+/// `profile.pin` with `scope: "utterance"`).
+priv fn clear_utterance_pin(mut ctrl: LedeController) {
+    if ctrl.pin_for_utterance_only {
+        ctrl.dictation.pinned_profile_id = .None
+        ctrl.pin_for_utterance_only = false
+    }
+}
+
+/// Tear down a dictation whose ASR session could not start (error state already emitted).
+priv fn abort_dictation(mut ctrl: LedeController) needs { DesktopHost } {
+    DesktopHost.audio_stop()
+    ctrl.dictating = false
+    ctrl.meeting_mode = false
+    ctrl.lid_pending = false
+    ctrl.lid_buffer.clear()
+    ctrl.committed_words.clear()
+    ctrl.stable_text_cache = ""
+    ctrl.eou_commit_pending = false
+    ctrl.active_asr_handle = .None
+    ctrl.dictation.session_id = .None
+    set_mic_connecting(mut ctrl, false)
+    ctrl.rewrite_next_utterance = false
+    clear_utterance_pin(mut ctrl)
+    ctrl.fsm.reset_session()
+}
+
+/// Finish the Auto-LID gate: start the session in the decided language and replay the buffered PCM.
+priv fn flush_lid_buffer(mut ctrl: LedeController, lang: str, sid: str) -> bool needs { DesktopHost, AsrEngine } {
+    ctrl.lid_pending = false
+    let replay = std.mem.replace(mut ctrl.lid_buffer, [])
+    if !begin_asr_session(mut ctrl, lang) { return false }
+    let .Some(handle) = ctrl.active_asr_handle else { return false }
+    if replay.len() > 0u64 {
+        push_pcm_to_session(mut ctrl, handle, replay.view_of(), sid)
+    }
+    true
+}
+
+priv fn append_word_to_text(mut out: str, w: core_protocol.WordTimestamp) {
+    if w.text == "" { return }
+    if out.len() > 0u64
+        && !w.join
+        && !w.text.starts_with("\n")
+        && !out.ends_with("\n")
+        && !out.ends_with(" ") {
+        out.push(" ")
+    }
+    out.push(w.text)
+}
+
+/// Push PCM into the live session and fold the TinyASR v10 events into the dictation snapshot:
+/// two-pass `open`/`tail` partials, O(1) incremental `stable_text`, TinyPAR `replace`, real `vad_prob`,
+/// and `eou` auto-commit detection.
+priv fn push_pcm_to_session(mut ctrl: LedeController, handle: u64, pcm: [f32], sid: str) needs { DesktopHost, AsrEngine } {
+    let step = AsrEngine.session_push(handle, pcm) catch {
+        e => {
+            ctrl.dictation.last_error = .Some(core_protocol.DictationError {
+                code: "ASR_PUSH_FAILED"
+                message: "$e"
+            })
+            return
+        }
+    }
+    if step.vad_prob is .Some(p) {
+        ctrl.has_asr_vad = true
+        ctrl.last_asr_vad_prob = std.num.clamp(p.to_f64(), 0.0, 1.0).to_f32()
+    }
+    if step.detected_lang is .Some(dl) {
+        ctrl.dictation.detected_lang = .Some(dl.clone())
+        ctrl.dictation.detected_lang_rtl = core_models.is_rtl_language(dl)
+    }
+    if step.replaced {
+        ctrl.committed_words = step.words.clone()
+        ctrl.stable_text_cache = join_word_timestamps(ctrl.committed_words.view_of())
+    } else if step.words.len() > 0u64 {
+        for w in step.words {
+            append_word_to_text(mut ctrl.stable_text_cache, w)
+            ctrl.committed_words.push(w.clone())
+        }
+    } else if ctrl.committed_words.len() == 0u64 && step.stable_text != "" {
+        ctrl.stable_text_cache = step.stable_text.clone()
+    }
+    let stable = if ctrl.stable_text_cache != "" {
+        ctrl.stable_text_cache.clone()
+    } else {
+        ctrl.dictation.final_text.clone()
+    }
+    let has_new_partial = step.has_partial
+        || step.open_text != ""
+        || step.tail_text != ""
+        || step.interim_text != ""
+        || step.words.len() > 0u64
+        || step.replaced
+    let next_open = if has_new_partial { step.open_text.clone() } else { ctrl.dictation.open_text.clone() }
+    let next_tail = if has_new_partial { step.tail_text.clone() } else { ctrl.dictation.tail_text.clone() }
+    let interim = if !has_new_partial {
+        ctrl.dictation.interim_text.clone()
+    } else if next_open != "" && next_tail != "" {
+        "${next_open} ${next_tail}"
+    } else if next_open != "" || next_tail != "" {
+        "${next_open}${next_tail}"
+    } else {
+        step.interim_text.clone()
+    }
+    if step.eou_prob is .Some(p) {
+        ctrl.dictation.eou_prob = .Some(p)
+        if ctrl.store.settings.asr.eou_auto_commit
+            && !ctrl.meeting_mode
+            && p >= ctrl.store.settings.asr.eou_threshold {
+            ctrl.eou_commit_pending = true
+        }
+    }
+    let changed = interim != ctrl.dictation.interim_text || stable != ctrl.dictation.final_text
+        || next_open != ctrl.dictation.open_text || next_tail != ctrl.dictation.tail_text
+    ctrl.dictation.open_text = next_open.clone()
+    ctrl.dictation.tail_text = next_tail.clone()
+    ctrl.dictation.interim_text = interim.clone()
+    ctrl.dictation.final_text = stable.clone()
+    if changed || step.eou_prob is .Some(_) || step.words.len() > 0u64 || step.replaced {
+        emit_notif<DictationPartialEvent>("dictation.partial", DictationPartialEvent {
+            session_id: sid.clone()
+            interim_text: interim
+            stable_text: stable
+            open_text: next_open
+            tail_text: next_tail
+            eou_prob: step.eou_prob
+            words: step.words.clone()
+            replaced: step.replaced
+            rtl: ctrl.dictation.detected_lang_rtl
+        })
+    }
+}
+
+priv fn sync_hud_preset_layout(preset: core_protocol.HudPreset) needs { DesktopHost } {
+    // Always update anchor BEFORE geometry so the OS computes the frame using the NEW anchor!
+    DesktopHost.set_hud_anchor(hud_anchor_for_preset(preset))
+    DesktopHost.set_hud_geometry(hud_geometry_for_preset(preset))
+}
+
+priv fn set_hud_visible_internal(mut ctrl: LedeController, visible: bool) needs { DesktopHost } {
+    ctrl.hud_visible = visible
+    DesktopHost.set_hud_visible(visible)
+    emit_notif<HudVisibilityEvent>("ui.hud_visibility_changed", HudVisibilityEvent {
+        visible
+        preset: ctrl.store.settings.ui.preset
+    })
+}
+
+priv fn apply_hud_preset_transition(mut ctrl: LedeController, next_preset: core_protocol.HudPreset) needs { DesktopHost } {
+    if next_preset is core_protocol.HudPreset.Stealth {
+        if ctrl.hud_visible {
+            ctrl.hud_hidden_by_stealth = true
+        }
+        ctrl.hud_hide_at_ms = 0u64
+        ctrl.hud_auto_shown = false
+        sync_hud_preset_layout(next_preset)
+        set_hud_visible_internal(mut ctrl, false)
+    } else {
+        ctrl.last_visual_preset = next_preset
+        let should_show = ctrl.hud_visible
+            || ctrl.hud_hidden_by_stealth
+            || (next_preset is core_protocol.HudPreset.NotchIsland)
+        ctrl.hud_hidden_by_stealth = false
+        sync_hud_preset_layout(next_preset)
+        if should_show {
+            // Keep HUD visible while user is actively switching presets (cancel pending post-commit auto-hide).
+            ctrl.hud_hide_at_ms = 0u64
+            ctrl.hud_auto_shown = false
+            set_hud_visible_internal(mut ctrl, true)
+        }
+    }
+}
+
+priv fn has_any_installed_asr_pack(ctrl: LedeController) -> bool {
+    for p in ctrl.models.packs {
+        if p.status is core_protocol.ModelStatus.Installed {
+            return true
+        }
+    }
+    false
+}
+
+priv fn fallback_installed_lang(ctrl: LedeController) -> str {
+    for p in ctrl.models.packs {
+        if !(p.status is core_protocol.ModelStatus.Installed) { continue }
+        for l in p.languages {
+            if l == LID_FALLBACK_LANG { return LID_FALLBACK_LANG }
+        }
+    }
+    for p in ctrl.models.packs {
+        if !(p.status is core_protocol.ModelStatus.Installed) { continue }
+        if p.languages.len() > 0u64 { return p.languages[0u64].clone() }
+    }
+    LID_FALLBACK_LANG
+}
+
+priv fn enqueue_file_paths(
+    mut ctrl: LedeController,
+    paths: [str],
+    lang: str,
+    prof_id: str,
+) -> Vec<str> {
+    let ids: Vec<str> = []
+    for path in paths {
+        let jid = "job-${ctrl.next_job_seq}"
+        ctrl.next_job_seq += 1u64
+        ids.push(jid.clone())
+        ctrl.file_jobs.push(QueuedFileJob {
+            job_id: jid
+            path: path.clone()
+            lang: lang.clone()
+            profile_id: prof_id.clone()
+        })
+    }
+    ids
+}
+
+priv fn pack_status_of(ctrl: LedeController, pack_id: str) -> core_protocol.ModelStatus {
+    match pack_id {
+        "silero_vad" => return ctrl.models.core.silero_vad
+        "tinylid" => return ctrl.models.core.tiny_lid
+        "tinypar" => return ctrl.models.core.tiny_par
+        _ => {}
+    }
+    for p in ctrl.models.packs {
+        if p.id == pack_id { return p.status }
+    }
+    core_protocol.ModelStatus.Available
+}
+
+priv fn auto_enqueue_aux_pack(mut ctrl: LedeController, pack_id: str) -> Option<str> needs { DesktopHost } {
+    for dl in ctrl.active_downloads {
+        if dl.pack_id == pack_id { return .Some(dl.job_id.clone()) }
+    }
+    let .Some(pack) = (try core_models.find_by_id(pack_id)).ok() else { return .None }
+    let .Some(jid) = (try DesktopHost.https_download_start(pack.url, pack.id)).ok() else { return .None }
+    update_pack_status(mut ctrl, pack.id, core_protocol.ModelStatus.Downloading, 0.0f32, 0u64, false)
+    ctrl.active_downloads.push(ActiveDownload {
+        job_id: jid.clone()
+        pack_id: pack.id.clone()
+        expected_sha256: pack.sha256.clone()
+        unpacked_filename: strip_gz_suffix(pack.filename)
+        catalog_size_bytes: pack.size_bytes
+    })
+    emit_notif<ModelDownloadProgressEvent>("model.download_progress", ModelDownloadProgressEvent {
+        pack_id: pack.id.clone()
+        status: core_protocol.ModelStatus.Downloading
+        downloaded_bytes: 0u64
+        total_bytes: pack.size_bytes
+        speed_bps: 0u64
+    })
+    .Some(jid)
+}
+
+priv fn start_dictation_internal(
+    mut ctrl: LedeController,
+    source: str,
+    profile_override: Option<str>,
+    now_ms: u64,
+) -> str needs { DesktopHost, AsrEngine } {
+    // Already active? Return current session ID without restarting audio.
+    if ctrl.dictating {
+        if ctrl.dictation.session_id is .Some(sid) {
+            return sid.clone()
+        }
+    }
+
+    // Friendly 0-model error so the UI renders a 1-click "Install Starter Pack" CTA.
+    if !has_any_installed_asr_pack(ctrl) {
+        clear_utterance_pin(mut ctrl)
+        ctrl.fsm.reset_session()
+        emit_dictation_error(
+            mut ctrl,
+            "NO_MODEL_INSTALLED",
+            "Download a language pack (~31 MiB) to start offline dictation.",
+            .Some("open_models"),
+        )
+        return ""
+    }
+
+    // Silero VAD is required by TinyASR v10 for every language pack; auto-download if absent.
+    if !(ctrl.models.core.silero_vad is core_protocol.ModelStatus.Installed) {
+        clear_utterance_pin(mut ctrl)
+        ctrl.fsm.reset_session()
+        let in_flight = ctrl.models.core.silero_vad is core_protocol.ModelStatus.Downloading
+            || ctrl.models.core.silero_vad is core_protocol.ModelStatus.Verifying
+        if in_flight {
+            emit_dictation_error(
+                mut ctrl,
+                "SILERO_VAD_DOWNLOADING",
+                "Finishing required Silero VAD download (~2 MiB) — try again in a few seconds.",
+                .Some("open_models"),
+            )
+        } else {
+            let _ = auto_enqueue_aux_pack(mut ctrl, "silero_vad")
+            emit_dictation_error(
+                mut ctrl,
+                "SILERO_VAD_MISSING",
+                "Downloading required Silero VAD engine (~2 MiB) — ready in a few seconds.",
+                .Some("open_models"),
+            )
+        }
+        return ""
+    }
+
+    let lang_setting = ctrl.dictation.active_lang_setting.clone()
+    if lang_setting != "auto" {
+        let canon = core_models.canonical_tinyasr_lang(lang_setting)
+        let want_pack = pack_id_for_lang(canon)
+        let pst = pack_status_of(ctrl, want_pack)
+        if !(pst is core_protocol.ModelStatus.Installed) {
+            clear_utterance_pin(mut ctrl)
+            ctrl.fsm.reset_session()
+            if pst is core_protocol.ModelStatus.Downloading || pst is core_protocol.ModelStatus.Verifying {
+                emit_dictation_error(
+                    mut ctrl,
+                    "LANG_PACK_DOWNLOADING",
+                    "Still downloading '${want_pack}' — ready in a moment.",
+                    .Some("open_models"),
+                )
+            } else {
+                emit_dictation_error(
+                    mut ctrl,
+                    "LANG_PACK_NOT_INSTALLED",
+                    "Language pack '${want_pack}' is not installed. Download it in Models or switch language.",
+                    .Some("open_models"),
+                )
+            }
+            return ""
+        }
+    }
+
+    if profile_override is .Some(pid) {
+        if pid != "" {
+            ctrl.dictation.pinned_profile_id = .Some(pid.clone())
+            ctrl.pin_for_utterance_only = true
+        }
+    }
+
+    if ctrl.pending_rewrite is .Some(_) {
+        cancel_pending_rewrite(mut ctrl)
+    }
+    let is_meeting = source == "meeting"
+    ctrl.meeting_mode = is_meeting
+    ctrl.active_source = source.clone()
+    ctrl.committed_words.clear()
+    ctrl.stable_text_cache = ""
+    ctrl.lid_buffer.clear()
+    ctrl.has_asr_vad = false
+    ctrl.last_asr_vad_prob = 0.0f32
+    ctrl.eou_commit_pending = false
+    ctrl.stall_recovery_attempted = false
+    ctrl.dictation.lid_suggestion = .None
+    ctrl.dictation.detected_lang = if lang_setting == "auto" { .None } else { .Some(lang_setting.clone()) }
+
+    let started_audio = try {
+        let eff_mic = DesktopHost.audio_start(ctrl.audio.selected_mic_id, ctrl.store.settings.ui.mic_policy, is_meeting)?
+        ctrl.audio.effective_mic_id = eff_mic
+        ctrl.audio.mic_policy = ctrl.store.settings.ui.mic_policy
+        true
+    } catch {
+        HostError.PermissionDenied
+        | HostError.DownloadFailed { .. }
+        | HostError.IoError { .. }
+        | HostError.Unsupported => false
+    }
+    if !started_audio {
+        clear_utterance_pin(mut ctrl)
+        ctrl.meeting_mode = false
+        ctrl.fsm.reset_session()
+        recheck_permissions_now(mut ctrl)
+        emit_dictation_error(
+            mut ctrl,
+            "MIC_START_FAILED",
+            "Could not open microphone — check Microphone permission and input device in Settings.",
+            .Some("open_settings"),
+        )
+        return ""
+    }
+    // The microphone comes first: a hung foreground app can hold the window-title query for 100 ms.
+    refresh_active_app_internal(mut ctrl, true)
+    ctrl.dictation_start_app_id = ctrl.last_app_id.clone()
+    let cap_state = DesktopHost.audio_capture_state()
+    set_mic_connecting(mut ctrl, cap_state == AUDIO_STATE_CONNECTING)
+    if lang_setting == "auto" { try_load_lid(mut ctrl) }
+    ctrl.last_lid_attempt_ms = 0u64
+    let auto_lid = lang_setting == "auto" && ctrl.store.settings.asr.enable_tinylid && ctrl.lid_ready
+    if auto_lid {
+        // Defer `tinyasr_session_new` until TinyLID decides (<= 3 s buffered PCM is replayed).
+        ctrl.lid_pending = true
+    } else {
+        let lang = if lang_setting == "auto" { fallback_installed_lang(ctrl) } else { lang_setting.clone() }
+        if !begin_asr_session(mut ctrl, lang) {
+            DesktopHost.audio_stop()
+            set_mic_connecting(mut ctrl, false)
+            ctrl.meeting_mode = false
+            clear_utterance_pin(mut ctrl)
+            ctrl.fsm.reset_session()
+            return ""
+        }
+    }
+
+    let sid = "sess-${ctrl.next_session_seq}"
+    ctrl.next_session_seq += 1u64
+    ctrl.dictating = true
+    if ctrl.fsm.session is core_shortcuts.ActiveSessionState.Idle {
+        ctrl.fsm.session = core_shortcuts.ActiveSessionState.HandsFreeListening
+    }
+    ctrl.session_start_ms = now_ms
+    ctrl.clipboard_only_notice = .None
+    ctrl.dictation.phase = core_protocol.DictationPhase.ListeningSpeech
+    ctrl.dictation.session_id = .Some(sid.clone())
+    ctrl.dictation.elapsed_ms = 0u64
+    ctrl.dictation.interim_text = ""
+    ctrl.dictation.final_text = ""
+    ctrl.dictation.open_text = ""
+    ctrl.dictation.tail_text = ""
+    ctrl.dictation.eou_prob = .None
+    ctrl.dictation.last_error = .None
+
+    DesktopHost.set_tray_status(if is_meeting { TrayStatus.Meeting } else { TrayStatus.Listening })
+    maybe_play_earcon(ctrl, EARCON_START)
+    ctrl.hud_hide_at_ms = 0u64
+    if !(ctrl.store.settings.ui.preset is core_protocol.HudPreset.Stealth) {
+        if !ctrl.hud_visible {
+            ctrl.hud_auto_shown = true
+        }
+        sync_hud_preset_layout(ctrl.store.settings.ui.preset)
+        set_hud_visible_internal(mut ctrl, true)
+    }
+    emit_notif<DictationStateEvent>("dictation.state", DictationStateEvent {
+        phase: ctrl.dictation.phase
+        session_id: .Some(sid.clone())
+        elapsed_ms: 0u64
+        error: .None
+        clipboard_only_notice: .None
+    })
+    sid
+}
+
+priv fn wall_epoch_ms(fallback_ms: u64) -> u64 needs { std.sys.Clock } {
+    let w = std.sys.Clock.wall().ns
+    if w > 0i64 { (w / 1_000_000i64).to_u64() } else { fallback_ms }
+}
+
+priv fn cancel_pending_rewrite(mut ctrl: LedeController) needs { DesktopHost } {
+    if ctrl.pending_rewrite is .None { return }
+    ctrl.pending_rewrite = .None
+    ctrl.dictation.phase = core_protocol.DictationPhase.Cancelled
+    ctrl.dictation.interim_text = ""
+    ctrl.dictation.session_id = .None
+    ctrl.dictation.elapsed_ms = 0u64
+    clear_utterance_pin(mut ctrl)
+    DesktopHost.set_tray_status(TrayStatus.Idle)
+    ctrl.hud_hide_at_ms = 0u64
+    if ctrl.hud_auto_shown {
+        ctrl.hud_auto_shown = false
+        set_hud_visible_internal(mut ctrl, false)
+    }
+    maybe_play_earcon(ctrl, EARCON_CANCEL)
+    emit_notif<DictationStateEvent>("dictation.state", DictationStateEvent {
+        phase: core_protocol.DictationPhase.Idle
+        session_id: .None
+        elapsed_ms: 0u64
+    })
+}
+
+priv struct CommitPayload {
+    sid: str
+    raw_text: str
+    cleaned: str
+    lang: str
+    rtl: bool
+    prof: core_protocol.ContextProfile
+    final_words: Vec<core_protocol.WordTimestamp>
+    elapsed: u64
+    commit_started_ns: u64
+    send_return: bool
+    focus_drifted: bool
+}
+
+priv fn finalize_dictation_commit(
+    mut ctrl: LedeController,
+    move payload: CommitPayload,
+    now_ms: u64,
+) -> str needs { std.sys.Fs, std.sys.Clock, DesktopHost } {
+    let to_inject = if payload.send_return && payload.cleaned != "" { "${payload.cleaned}\n" } else { payload.cleaned.clone() }
+    let inject_res = if to_inject == "" {
+        InjectOutcome { injected: false, clipboard_only: false, kind: core_protocol.InjectionOutcomeKind.Skipped, notice: .None }
+    } else if payload.focus_drifted {
+        if payload.prof.injection_mode is core_protocol.InjectionMode.None {
+            InjectOutcome {
+                injected: false
+                clipboard_only: false
+                kind: core_protocol.InjectionOutcomeKind.Skipped
+                notice: .None
+            }
+        } else if DesktopHost.clipboard_set(to_inject) {
+            InjectOutcome {
+                injected: false
+                clipboard_only: true
+                kind: core_protocol.InjectionOutcomeKind.ClipboardOnly
+                notice: .Some("App changed during rewrite · Copied")
+            }
+        } else {
+            InjectOutcome {
+                injected: false
+                clipboard_only: false
+                kind: core_protocol.InjectionOutcomeKind.Skipped
+                notice: .Some("App changed during rewrite · Saved to history")
+            }
+        }
+    } else {
+        DesktopHost.inject_text(
+            to_inject,
+            payload.prof.injection_mode,
+            ctrl.store.settings.ui.clipboard_restore_ms,
+            ctrl.store.settings.ui.keep_on_clipboard,
+        )
+    }
+
+    if !payload.focus_drifted
+        && !inject_res.injected
+        && inject_res.clipboard_only
+        && !(inject_res.kind is core_protocol.InjectionOutcomeKind.SecureInput) {
+        recheck_permissions_now(mut ctrl)
+    }
+
+    let tr_id = "tr-${ctrl.next_transcript_seq}"
+    ctrl.next_transcript_seq += 1u64
+    let wc = core_context.count_words(payload.cleaned)
+
+    let rec = core_protocol.TranscriptRecord {
+        id: tr_id.clone()
+        created_at_ms: wall_epoch_ms(now_ms)
+        duration_ms: payload.elapsed
+        source: ctrl.active_source.clone()
+        lang: payload.lang.clone()
+        rtl: payload.rtl
+        profile_id: payload.prof.id.clone()
+        raw_text: payload.raw_text.clone()
+        cleaned_text: payload.cleaned.clone()
+        word_count: wc
+        starred: false
+        injected: inject_res.injected
+        segments: segments_from_words(payload.final_words.view_of(), payload.cleaned, payload.elapsed)
+        words: payload.final_words.clone()
+    }
+    try {
+        ctrl.store.append_transcript(move rec)?
+    } catch {
+        e => {
+            ctrl.dictation.last_error = .Some(core_protocol.DictationError {
+                code: "STORE_WRITE_FAILED"
+                message: "$e"
+            })
+        }
+    }
+
+    let now_ns = std.sys.Clock.now()
+    let commit_latency_ms = if now_ns >= payload.commit_started_ns {
+        (now_ns - payload.commit_started_ns) / 1_000_000u64
+    } else {
+        0u64
+    }
+    ctrl.last_commit_latency_ms = commit_latency_ms
+
+    ctrl.dictation.phase = core_protocol.DictationPhase.Committed
+    ctrl.dictation.interim_text = ""
+    ctrl.dictation.open_text = ""
+    ctrl.dictation.tail_text = ""
+    ctrl.dictation.final_text = payload.cleaned.clone()
+    ctrl.dictation.detected_lang = .Some(payload.lang.clone())
+    ctrl.dictation.detected_lang_rtl = payload.rtl
+    ctrl.dictation.elapsed_ms = payload.elapsed
+    ctrl.dictation.session_id = .None
+    ctrl.clipboard_only_notice = if inject_res.kind is core_protocol.InjectionOutcomeKind.SecureInput {
+        match inject_res.notice {
+            .Some(n) => if n != "" { .Some(n.clone()) } else { .Some("Secure Input · Copied") }
+            .None => .Some("Secure Input · Copied")
+        }
+    } else if inject_res.clipboard_only {
+        match inject_res.notice {
+            .Some(n) => .Some(n.clone())
+            .None => .Some("Copied to clipboard — press Paste to insert")
+        }
+    } else {
+        inject_res.notice.clone()
+    }
+
+    clear_utterance_pin(mut ctrl)
+    DesktopHost.set_tray_status(TrayStatus.Idle)
+    maybe_play_earcon(ctrl, EARCON_COMMIT)
+    if ctrl.hud_visible && ctrl.hud_auto_shown {
+        ctrl.hud_hide_at_ms = now_ms + HUD_COMMIT_HIDE_DELAY_MS
+    }
+    emit_notif<DictationFinalEvent>("dictation.final", DictationFinalEvent {
+        session_id: move payload.sid
+        transcript_id: tr_id.clone()
+        raw_text: move payload.raw_text
+        cleaned_text: move payload.cleaned
+        lang: move payload.lang
+        rtl: payload.rtl
+        word_count: wc
+        injected: inject_res.injected
+        commit_latency_ms
+        words: move payload.final_words
+        notice: ctrl.clipboard_only_notice.clone()
+    })
+    tr_id
+}
+
+priv fn stop_dictation_internal(
+    mut ctrl: LedeController,
+    commit: bool,
+    send_return: bool,
+    now_ms: u64,
+) -> Option<str> needs { std.sys.Fs, std.sys.Clock, DesktopHost, AsrEngine } {
+    let commit_started_ns = std.sys.Clock.now()
+    if !ctrl.dictating {
+        if !commit && ctrl.pending_rewrite is .Some(_) {
+            cancel_pending_rewrite(mut ctrl)
+            return .None
+        }
+        // Clicking Cancel / Escape while showing an Error clears it cleanly back to Idle.
+        clear_stale_error_if_idle(mut ctrl)
+        return .None
+    }
+    ctrl.dictating = false
+    ctrl.meeting_mode = false
+    ctrl.eou_commit_pending = false
+    ctrl.fsm.reset_session()
+    DesktopHost.audio_stop()
+    set_mic_connecting(mut ctrl, false)
+
+    let sid = match ctrl.dictation.session_id {
+        .Some(s) => s.clone()
+        .None => "sess-0"
+    }
+    let elapsed = if now_ms >= ctrl.session_start_ms { now_ms - ctrl.session_start_ms } else { 0u64 }
+
+    // Drain any tail PCM buffered in the audio ring before finalizing the ASR session.
+    if commit {
+        for _ in 0u64..16u64 {
+            let tail = DesktopHost.audio_read_pcm(1600u64)
+            if tail.len() == 0u64 { break }
+            if ctrl.lid_pending {
+                let room = LID_MAX_BUFFER_SAMPLES - std.num.min(ctrl.lid_buffer.len(), LID_MAX_BUFFER_SAMPLES)
+                let take = std.num.min(room, tail.len())
+                for i in 0..take { ctrl.lid_buffer.push(tail[i]) }
+            } else if ctrl.active_asr_handle is .Some(h) {
+                push_pcm_to_session(mut ctrl, h, tail.view_of(), sid)
+            }
+        }
+    }
+
+    // Auto-LID still undecided at stop: decide now (best guess or fallback) and replay the buffer.
+    if ctrl.lid_pending {
+        if commit {
+            let lang = resolve_lid(mut ctrl, true) ?? LID_FALLBACK_LANG
+            let _ = flush_lid_buffer(mut ctrl, lang, sid)
+        } else {
+            ctrl.lid_pending = false
+            ctrl.lid_buffer.clear()
+        }
+    }
+    let handle_opt = ctrl.active_asr_handle
+    ctrl.active_asr_handle = .None
+
+    if !commit {
+        if handle_opt is .Some(h) {
+            AsrEngine.session_cancel(h)
+        }
+        ctrl.committed_words.clear()
+        ctrl.stable_text_cache = ""
+        ctrl.rewrite_next_utterance = false
+        ctrl.dictation.phase = core_protocol.DictationPhase.Cancelled
+        ctrl.dictation.interim_text = ""
+        ctrl.dictation.session_id = .None
+        ctrl.dictation.elapsed_ms = 0u64
+        clear_utterance_pin(mut ctrl)
+        DesktopHost.set_tray_status(TrayStatus.Idle)
+        ctrl.hud_hide_at_ms = 0u64
+        if ctrl.hud_auto_shown {
+            ctrl.hud_auto_shown = false
+            set_hud_visible_internal(mut ctrl, false)
+        }
+        maybe_play_earcon(ctrl, EARCON_CANCEL)
+        emit_notif<DictationStateEvent>("dictation.state", DictationStateEvent {
+            phase: core_protocol.DictationPhase.Idle
+            session_id: .None
+            elapsed_ms: 0u64
+        })
+        return .None
+    }
+
+    DesktopHost.set_tray_status(TrayStatus.Processing)
+    let .Some(handle) = handle_opt else {
+        ctrl.rewrite_next_utterance = false
+        ctrl.dictation.session_id = .None
+        clear_utterance_pin(mut ctrl)
+        DesktopHost.set_tray_status(TrayStatus.Error)
+        return .None
+    }
+    let fin = AsrEngine.session_finish(handle) catch {
+        e => {
+            ctrl.rewrite_next_utterance = false
+            ctrl.committed_words.clear()
+            ctrl.stable_text_cache = ""
+            ctrl.dictation.phase = core_protocol.DictationPhase.Error
+            ctrl.dictation.last_error = .Some(core_protocol.DictationError {
+                code: "ASR_FINISH_FAILED"
+                message: "$e"
+            })
+            clear_utterance_pin(mut ctrl)
+            DesktopHost.set_tray_status(TrayStatus.Error)
+            maybe_play_earcon(ctrl, EARCON_ERROR)
+            emit_notif<DictationStateEvent>("dictation.state", DictationStateEvent {
+                phase: core_protocol.DictationPhase.Error
+                session_id: .Some(sid)
+                elapsed_ms: elapsed
+                error: ctrl.dictation.last_error.clone()
+            })
+            return .None
+        }
+    }
+
+    // Merge final delta words into committed_words when `!fin.replaced`, or replace wholesale on TinyPAR reflow.
+    let final_words: Vec<core_protocol.WordTimestamp> = if fin.replaced {
+        ctrl.committed_words.clear()
+        fin.words.clone()
+    } else {
+        let merged = std.mem.replace(mut ctrl.committed_words, [])
+        for w in fin.words {
+            merged.push(w.clone())
+        }
+        merged
+    }
+    ctrl.stable_text_cache = ""
+    let raw_text = if fin.replaced && fin.text != "" {
+        fin.text.clone()
+    } else if final_words.len() > 0u64 {
+        join_word_timestamps(final_words.view_of()).trim()
+    } else {
+        fin.text.clone()
+    }
+    if fin.detected_lang is .Some(dl) {
+        ctrl.dictation.detected_lang = .Some(dl.clone())
+    }
+
+    let prof = resolve_effective_profile(ctrl)
+    let cleaned = core_context.post_process(
+        raw_text,
+        prof,
+        ctrl.store.settings.dictionary.view_of(),
+        ctrl.store.settings.snippets.view_of(),
+    )
+    let lang = match ctrl.dictation.detected_lang {
+        .Some(l) => l.clone()
+        .None => if ctrl.dictation.active_lang_setting != "auto" {
+            ctrl.dictation.active_lang_setting.clone()
+        } else {
+            "en"
+        }
+    }
+    let rtl = core_models.is_rtl_language(lang)
+
+    let should_rewrite = ctrl.store.settings.rewrite_config.enabled || ctrl.rewrite_next_utterance
+    ctrl.rewrite_next_utterance = false
+    if should_rewrite && cleaned != "" {
+        let rc = ctrl.store.settings.rewrite_config.clone()
+        if validate_rewrite_endpoint(rc.endpoint) && rc.model != "" {
+            if (try DesktopHost.rewrite_start(rc.endpoint, rc.model, rc.system_prompt, cleaned)).ok() is .Some(job_id) {
+                ctrl.pending_rewrite = .Some(PendingRewrite {
+                    job_id
+                    session_id: sid.clone()
+                    raw_text
+                    cleaned_fallback: cleaned
+                    lang
+                    rtl
+                    profile: prof
+                    final_words
+                    elapsed_ms: elapsed
+                    commit_started_ns
+                    send_return
+                    origin_app_id: ctrl.dictation_start_app_id.clone()
+                })
+                ctrl.dictation.phase = core_protocol.DictationPhase.Cleaning
+                DesktopHost.set_tray_status(TrayStatus.Processing)
+                emit_notif<DictationStateEvent>("dictation.state", DictationStateEvent {
+                    phase: core_protocol.DictationPhase.Cleaning
+                    session_id: .Some(sid)
+                    elapsed_ms: elapsed
+                })
+                return .None
+            }
+        }
+    }
+
+    let tr_id = finalize_dictation_commit(
+        mut ctrl,
+        move CommitPayload {
+            sid
+            raw_text
+            cleaned
+            lang
+            rtl
+            prof
+            final_words
+            elapsed
+            commit_started_ns
+            send_return
+            focus_drifted: false
+        },
+        now_ms,
+    )
+    .Some(tr_id)
+}
+
+priv fn apply_partial_ui_prefs(mut ui: core_protocol.UiPreferences, params: std.json.Value) {
+    if j_str(params, "preset") is .Some(s) {
+        if parse_preset(s) is .Some(v) { ui.preset = v }
+    }
+    if j_str(params, "theme") is .Some(s) {
+        if parse_theme(s) is .Some(v) { ui.theme = v }
+    }
+    if j_str(params, "accent") is .Some(s) {
+        if parse_accent(s) is .Some(v) { ui.accent = v }
+    }
+    if params.get_view("customAccentHsl") is .Some(hsl) {
+        if hsl.is_object() {
+            let h = (j_u64(hsl.clone(), "h") ?? 5u64).to_u16()
+            let s = (j_u64(hsl.clone(), "s") ?? 70u64).to_u8()
+            let l = (j_u64(hsl.clone(), "l") ?? 51u64).to_u8()
+            ui.custom_accent_hsl = .Some(core_protocol.HslColor { h, s, l })
+        }
+    }
+    if j_str(params, "density") is .Some(s) {
+        if parse_density(s) is .Some(v) { ui.density = v }
+    }
+    if j_str(params, "motion") is .Some(s) {
+        if parse_motion(s) is .Some(v) { ui.motion = v }
+    }
+    if j_bool(params, "transparency") is .Some(b) { ui.transparency = b }
+    if j_bool(params, "hudShowLivePreview") is .Some(b) { ui.hud_show_live_preview = b }
+    if j_str(params, "hudPositionMode") is .Some(s) {
+        if parse_position_mode(s) is .Some(v) { ui.hud_position_mode = v }
+    }
+    if j_bool(params, "earconsEnabled") is .Some(b) { ui.earcons_enabled = b }
+    if j_f64(params, "earconsVolume") is .Some(vol) { ui.earcons_volume = vol.to_f32() }
+    if j_str(params, "uiLocale") is .Some(s) { ui.ui_locale = s }
+    if j_str(params, "uiDirection") is .Some(s) {
+        if parse_direction(s) is .Some(v) { ui.ui_direction = v }
+    }
+    if j_u64(params, "clipboardRestoreMs") is .Some(ms) { ui.clipboard_restore_ms = clamp_restore_delay_ms(ms) }
+    if j_bool(params, "keepOnClipboard") is .Some(b) { ui.keep_on_clipboard = b }
+    if j_str(params, "micPolicy") is .Some(s) {
+        if parse_mic_policy(s) is .Some(p) { ui.mic_policy = p }
+    }
+    // `launchAtLogin` is intentionally NOT mutated here; only `system.setLaunchAtLogin` updates it with OS sync.
+    if j_str(params, "secondaryLanguage") is .Some(s) { ui.secondary_language = s.trim() }
+}
+
+/// Current catalog entry for `pack_id` with live install status (aux packs mirror `models.core`).
+priv fn pack_snapshot(ctrl: LedeController, pack: core_protocol.ModelPack) -> core_protocol.ModelPack {
+    for p in ctrl.models.packs {
+        if p.id == pack.id { return p.clone() }
+    }
+    let out = pack.clone()
+    out.status = match pack.id {
+        "silero_vad" => ctrl.models.core.silero_vad
+        "tinylid" => ctrl.models.core.tiny_lid
+        "tinypar" => ctrl.models.core.tiny_par
+        _ => out.status
+    }
+    if out.status is core_protocol.ModelStatus.Installed {
+        out.progress = 1.0f32
+        out.sha256_verified = true
+    }
+    out
+}
+
+priv fn update_pack_status(
+    mut ctrl: LedeController,
+    pack_id: str,
+    status: core_protocol.ModelStatus,
+    progress: f32,
+    speed_bps: u64,
+    verified: bool,
+) {
+    match pack_id {
+        "silero_vad" => ctrl.models.core.silero_vad = status
+        "tinylid" => ctrl.models.core.tiny_lid = status
+        "tinypar" => ctrl.models.core.tiny_par = status
+        _ => {
+            for i in 0..ctrl.models.packs.len() {
+                if ctrl.models.packs[i].id == pack_id {
+                    ctrl.models.packs[i].status = status
+                    ctrl.models.packs[i].progress = progress
+                    ctrl.models.packs[i].speed_bps = speed_bps
+                    if verified {
+                        ctrl.models.packs[i].sha256_verified = true
+                    }
+                    break
+                }
+            }
+        }
+    }
+    recalc_model_totals(mut ctrl)
+}
+
+priv fn recalc_model_totals(mut ctrl: LedeController) {
+    let disk: u64 = 0u64
+    let ram: u64 = 0u64
+    for aux in core_models.auxiliary_packs() {
+        let installed = match aux.id {
+            "silero_vad" => ctrl.models.core.silero_vad is core_protocol.ModelStatus.Installed
+            "tinylid" => ctrl.models.core.tiny_lid is core_protocol.ModelStatus.Installed
+            "tinypar" => ctrl.models.core.tiny_par is core_protocol.ModelStatus.Installed
+            _ => false
+        }
+        if installed { disk += aux.size_bytes }
+    }
+    for p in ctrl.models.packs {
+        if p.status is core_protocol.ModelStatus.Installed {
+            disk += p.size_bytes
+            if p.pinned_in_ram {
+                ram += p.ram_bytes
+            }
+        }
+    }
+    ctrl.models.total_disk_bytes = disk
+    ctrl.models.active_ram_bytes = ram
+}
+
+/// `{ asr, perfCores, lidReady }` payload for `asr.getConfig` / `asr.setConfig`.
+priv fn asr_config_value(ctrl: LedeController) -> std.json.Value needs { AsrEngine } fails { std.json.Bad } {
+    let ob = new_obj()
+    ob.push("asr", core_protocol.to_json_value<core_protocol.AsrConfig>(ctrl.store.settings.asr)?)
+    ob.push("perfCores", std.json.Value.from_u64(AsrEngine.perf_cores().to_u64()))
+    ob.push("lidReady", std.json.Value.Bool { value: ctrl.lid_ready })
+    ob.finish()
+}
+
+/// Apply a changed `AsrConfig` to the loaded TinyASR models: `threads` (0 = auto P-cores),
+/// TinyPAR attach/detach, and TinyLID load. `beam`/`lowCpu`/context apply to the next session.
+priv fn apply_asr_config(
+    mut ctrl: LedeController,
+    prev: core_protocol.AsrConfig,
+    next: core_protocol.AsrConfig,
+) needs { AsrEngine } {
+    let loaded = AsrEngine.inspect_loaded_models()
+    if prev.threads != next.threads {
+        for m in loaded { AsrEngine.set_threads(m.pack_id, next.threads) }
+    }
+    if prev.enable_tinypar != next.enable_tinypar {
+        let para: Option<str> = if next.enable_tinypar && ctrl.models.core.tiny_par is core_protocol.ModelStatus.Installed {
+            .Some(model_path_of(ctrl.store.data_dir, "tinypar"))
+        } else {
+            .None
+        }
+        for m in loaded {
+            AsrEngine.set_para(m.pack_id, para) catch {
+                e => ctrl.dictation.last_error = .Some(core_protocol.DictationError { code: "TINYPAR_FAILED", message: "$e" })
+            }
+        }
+    }
+    if !next.enable_tinylid {
+        ctrl.lid_ready = false
+    } else if !prev.enable_tinylid || prev.threads != next.threads {
+        ctrl.lid_ready = false
+        try_load_lid(mut ctrl)
+    }
+}
+
+/// Handle a single JSON-RPC 2.0 request string from the WebView or HTTP bridge.
+/// Returns the serialized JSON-RPC 2.0 response string.
+pub fn LedeController.handle_rpc_json(
+    mut ctrl: LedeController,
+    raw_json: str,
+) -> str needs { std.sys.Fs, std.sys.Clock, DesktopHost, AsrEngine } {
+    let req = std.json.decode<core_protocol.RpcRequest>(raw_json) catch {
+        std.json.Bad { at, expected, .. } => {
+            return std.json.encode<core_protocol.RpcResponse>(
+                core_protocol.RpcResponse.err(
+                    std.json.Value.Null,
+                    core_protocol.RPC_PARSE_ERROR,
+                    "parse error at $at: expected $expected",
+                )
+            )
+        }
+    }
+    let id = match move req.id {
+        .Some(v) => move v
+        .None => std.json.Value.Null
+    }
+    ctrl.hydrate()
+    let now_ms = std.sys.Clock.now() / 1_000_000u64
+    let resp = dispatch_rpc(mut ctrl, move id, req.method, req.params, now_ms)
+    std.json.encode<core_protocol.RpcResponse>(resp)
+}
+
+priv fn dispatch_rpc(
+    mut ctrl: LedeController,
+    move id: std.json.Value,
+    method: str,
+    params: std.json.Value,
+    now_ms: u64,
+) -> core_protocol.RpcResponse needs { std.sys.Fs, std.sys.Clock, DesktopHost, AsrEngine } {
+    match method {
+        "state.getSnapshot" => {
+            let val = build_snapshot_value(ctrl) catch {
+                std.json.Bad { .. } => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "snapshot encode failed")
+            }
+            core_protocol.RpcResponse.ok(move id, move val)
+        }
+
+        "ui.setPreferences" => {
+            // Live-switches HUD presets, theme, accent, density, motion, RTL without touching audio!
+            let prev_preset = ctrl.store.settings.ui.preset
+            let next_ui = ctrl.store.settings.ui.clone()
+            apply_partial_ui_prefs(mut next_ui, params)
+            ctrl.audio.mic_policy = next_ui.mic_policy
+            ctrl.store.set_ui_preferences(next_ui.clone()) catch {
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+            }
+            if next_ui.preset != prev_preset {
+                apply_hud_preset_transition(mut ctrl, next_ui.preset)
+            }
+            emit_notif<UiPrefsChangedEvent>("ui.preferences_changed", UiPrefsChangedEvent { ui: next_ui.clone() })
+            let ev_val = core_protocol.to_json_value<UiPrefsChangedEvent>(UiPrefsChangedEvent { ui: move next_ui }) catch {
+                std.json.Bad { .. } => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "ui encode failed")
+            }
+            core_protocol.RpcResponse.ok(move id, move ev_val)
+        }
+
+        "ui.setHudGeometry" => {
+            // Never resize the native overlay while hidden, in Stealth, or from a stale prior preset.
+            let active_preset = ctrl.store.settings.ui.preset
+            if !ctrl.hud_visible || (active_preset is core_protocol.HudPreset.Stealth) {
+                return core_protocol.RpcResponse.ok(move id, j_ok_val())
+            }
+            if j_str(params, "preset") is .Some(ps) {
+                if parse_preset(ps) is .Some(reported) {
+                    if reported != active_preset {
+                        return core_protocol.RpcResponse.ok(move id, j_ok_val())
+                    }
+                }
+            }
+            let raw_w = (j_u64(params, "width") ?? 368u64).to_u32()
+            let raw_h = (j_u64(params, "height") ?? 48u64).to_u32()
+            let w = std.num.clamp(raw_w, 100u32, 1200u32)
+            let h = std.num.clamp(raw_h, 48u32, 600u32)
+            DesktopHost.set_hud_geometry(HudGeometry { width: w, height: h })
+            core_protocol.RpcResponse.ok(move id, j_ok_val())
+        }
+
+        "ui.showHud" => {
+            let visible = j_bool(params, "visible") ?? true
+            let switched_from_stealth = false
+            if j_str(params, "preset") is .Some(ps) {
+                if parse_preset(ps) is .Some(p) {
+                    if p != ctrl.store.settings.ui.preset {
+                        let next_ui = ctrl.store.settings.ui.clone()
+                        next_ui.preset = p
+                        if !(p is core_protocol.HudPreset.Stealth) {
+                            ctrl.last_visual_preset = p
+                        }
+                        ctrl.store.set_ui_preferences(next_ui.clone()) catch {
+                            e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+                        }
+                        emit_notif<UiPrefsChangedEvent>("ui.preferences_changed", UiPrefsChangedEvent { ui: move next_ui })
+                    }
+                }
+            }
+            // If user explicitly asks to Show HUD while in Menu Bar (Stealth), switch back to the
+            // last visual preset so the button always gives immediate visual feedback instead of a no-op.
+            if visible && (ctrl.store.settings.ui.preset is core_protocol.HudPreset.Stealth) {
+                let next_ui = ctrl.store.settings.ui.clone()
+                next_ui.preset = ctrl.last_visual_preset
+                ctrl.store.set_ui_preferences(next_ui.clone()) catch {
+                    e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+                }
+                switched_from_stealth = true
+                emit_notif<UiPrefsChangedEvent>("ui.preferences_changed", UiPrefsChangedEvent { ui: move next_ui })
+            }
+            let active_preset = ctrl.store.settings.ui.preset
+            let effective_vis = visible && !(active_preset is core_protocol.HudPreset.Stealth)
+            sync_hud_preset_layout(active_preset)
+            ctrl.hud_hide_at_ms = 0u64
+            ctrl.hud_auto_shown = false
+            ctrl.hud_hidden_by_stealth = false
+            set_hud_visible_internal(mut ctrl, effective_vis)
+            let ob = new_obj()
+            ob.push("ok", std.json.Value.Bool { value: true })
+            ob.push("visible", std.json.Value.Bool { value: effective_vis })
+            ob.push("anchor", std.json.Value.from_u64(hud_anchor_for_preset(active_preset).to_u64()))
+            if switched_from_stealth {
+                ob.push("switchedFromStealth", std.json.Value.Bool { value: true })
+            }
+            core_protocol.RpcResponse.ok(move id, ob.finish())
+        }
+
+        "ui.setCustomHud" => {
+            let next = ctrl.store.settings.custom_hud.clone()
+            if j_bool(params, "enabled") is .Some(en) {
+                next.enabled = en
+            }
+            if params.get_view("config") is .Some(cv) {
+                let cfg_val = cv.clone()
+                if j_str(cfg_val, "base") is .Some(b) {
+                    if b == "pill" || b == "island" || b == "orb" || b == "bar" || b == "dock" {
+                        next.config.base = b
+                    }
+                }
+                if j_u64(cfg_val, "radius") is .Some(r) {
+                    next.config.radius = std.num.clamp(r, 0u64, 32u64).to_u32()
+                }
+                if j_f64(cfg_val, "opacity") is .Some(op) {
+                    next.config.opacity = std.num.clamp(op, 0.55, 1.0).to_f32()
+                }
+                if j_u64(cfg_val, "blur") is .Some(bl) {
+                    next.config.blur = std.num.clamp(bl, 0u64, 32u64).to_u32()
+                }
+                if j_str(cfg_val, "border") is .Some(bd) {
+                    if bd == "hairline" || bd == "acoustic-glow" || bd == "double" || bd == "none" {
+                        next.config.border = bd
+                    }
+                }
+                if j_str(cfg_val, "waveform") is .Some(wf) {
+                    if wf == "bars" || wf == "mirror" || wf == "orb" || wf == "stepped-vu" || wf == "minimal-dot" {
+                        next.config.waveform = wf
+                    }
+                }
+                if j_u64(cfg_val, "accentHue") is .Some(h) {
+                    next.config.accent_hue = std.num.clamp(h, 0u64, 360u64).to_u32()
+                }
+                if cfg_val.get_view("modules") is .Some(mv) {
+                    let mval = mv.clone()
+                    if j_bool(mval, "preview") is .Some(v) { next.config.modules.preview = v }
+                    if j_bool(mval, "eou") is .Some(v) { next.config.modules.eou = v }
+                    if j_bool(mval, "profile") is .Some(v) { next.config.modules.profile = v }
+                    if j_bool(mval, "lang") is .Some(v) { next.config.modules.lang = v }
+                    if j_bool(mval, "timer") is .Some(v) { next.config.modules.timer = v }
+                    if j_bool(mval, "actions") is .Some(v) { next.config.modules.actions = v }
+                }
+            }
+            ctrl.store.set_custom_hud(next.clone()) catch {
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+            }
+            emit_notif<core_protocol.CustomHudState>("ui.custom_hud_changed", next.clone())
+            let val = core_protocol.to_json_value<core_protocol.CustomHudState>(next) catch {
+                std.json.Bad { .. } => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "customHud encode failed")
+            }
+            core_protocol.RpcResponse.ok(move id, move val)
+        }
+
+        "rewrite.setConfig" => {
+            let next = ctrl.store.settings.rewrite_config.clone()
+            if j_bool(params, "enabled") is .Some(en) { next.enabled = en }
+            if j_str(params, "endpoint") is .Some(ep) {
+                let trimmed = ep.trim()
+                if trimmed != "" && !validate_rewrite_endpoint(trimmed) {
+                    return core_protocol.RpcResponse.err(
+                        move id,
+                        core_protocol.RPC_INVALID_PARAMS,
+                        "rewrite endpoint must be a localhost http:// URL (127.0.0.1, localhost, or [::1])",
+                    )
+                }
+                next.endpoint = trimmed
+            }
+            if next.enabled && !validate_rewrite_endpoint(next.endpoint) {
+                return core_protocol.RpcResponse.err(
+                    move id,
+                    core_protocol.RPC_INVALID_PARAMS,
+                    "rewrite endpoint must be a localhost http:// URL (127.0.0.1, localhost, or [::1])",
+                )
+            }
+            if j_str(params, "model") is .Some(m) { next.model = m.trim() }
+            if j_str(params, "systemPrompt") is .Some(sp) { next.system_prompt = sp }
+            ctrl.store.set_rewrite_config(next.clone()) catch {
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+            }
+            emit_notif<RewriteConfigChangedEvent>("rewrite.config_changed", RewriteConfigChangedEvent {
+                rewrite_config: next.clone()
+            })
+            let val = core_protocol.to_json_value<RewriteConfigChangedEvent>(RewriteConfigChangedEvent {
+                rewrite_config: move next
+            }) catch {
+                std.json.Bad { .. } => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "rewriteConfig encode failed")
+            }
+            core_protocol.RpcResponse.ok(move id, move val)
+        }
+
+        "rewrite.test" => {
+            let cfg = ctrl.store.settings.rewrite_config.clone()
+            let ep = match j_str(params, "endpoint") {
+                .Some(s) => if s.trim() != "" { s.trim() } else { cfg.endpoint.clone() }
+                .None => cfg.endpoint.clone()
+            }
+            if !validate_rewrite_endpoint(ep) {
+                return core_protocol.RpcResponse.err(
+                    move id,
+                    core_protocol.RPC_INVALID_PARAMS,
+                    "rewrite endpoint must be a localhost http:// URL (127.0.0.1, localhost, or [::1])",
+                )
+            }
+            let model = match j_str(params, "model") {
+                .Some(s) => if s.trim() != "" { s.trim() } else { cfg.model.clone() }
+                .None => cfg.model.clone()
+            }
+            let prompt = match j_str(params, "systemPrompt") {
+                .Some(s) => if s.trim() != "" { s } else { "Reply with OK." }
+                .None => "Reply with OK."
+            }
+            let t0 = std.sys.Clock.now()
+            let res = DesktopHost.rewrite_text(ep, model, prompt, "ok")
+            let t1 = std.sys.Clock.now()
+            let latency_ms = if t1 >= t0 { (t1 - t0) / 1_000_000u64 } else { 0u64 }
+            let ob = new_obj()
+            ob.push("ok", std.json.Value.Bool { value: res.ok })
+            ob.push("latencyMs", std.json.Value.from_u64(latency_ms))
+            if res.ok {
+                ob.push("reply", std.json.Value.Str { value: res.text.trim() })
+            } else {
+                let err_msg = if res.error != "" { res.error.clone() } else { "Local rewrite server unavailable" }
+                ob.push("error", std.json.Value.Str { value: err_msg })
+            }
+            core_protocol.RpcResponse.ok(move id, ob.finish())
+        }
+
+        "ui.openStudio" => {
+            let raw_route = j_str(params, "route") ?? "/capture"
+            let .Some(canon_route) = validate_studio_route(raw_route) else {
+                return core_protocol.RpcResponse.err(
+                    move id,
+                    core_protocol.RPC_INVALID_PARAMS,
+                    "disallowed studio route: $raw_route",
+                )
+            }
+            DesktopHost.open_studio(canon_route)
+            core_protocol.RpcResponse.ok(move id, j_ok_val())
+        }
+
+        "window.action" => {
+            let action = j_str(params, "action") ?? ""
+            if action != "drag" && action != "zoom" && action != "minimize" && action != "close" {
+                return core_protocol.RpcResponse.err(
+                    move id,
+                    core_protocol.RPC_INVALID_PARAMS,
+                    "unknown window action: $action (expected drag|zoom|minimize|close)",
+                )
+            }
+            let ok = DesktopHost.window_action(action)
+            let ob = new_obj()
+            ob.push("ok", std.json.Value.Bool { value: ok })
+            core_protocol.RpcResponse.ok(move id, ob.finish())
+        }
+
+        "dictation.start" => {
+            // UI/tray start: drop any stale hotkey session so the FSM and controller agree.
+            if !ctrl.dictating { ctrl.fsm.reset_session() }
+            let source = j_str(params, "source") ?? "mic"
+            let prof_id = j_str(params, "profileId")
+            let sid = start_dictation_internal(mut ctrl, source, prof_id, now_ms)
+            let ob = new_obj()
+            ob.push("sessionId", std.json.Value.Str { value: sid })
+            core_protocol.RpcResponse.ok(move id, ob.finish())
+        }
+
+        "dictation.stop" => {
+            let commit = j_bool(params, "commit") ?? true
+            let send_ret = j_bool(params, "autoSend") ?? false
+            let tr_id = stop_dictation_internal(mut ctrl, commit, send_ret, now_ms)
+            let ob = new_obj()
+            if tr_id is .Some(tid) {
+                ob.push("transcriptId", std.json.Value.Str { value: tid })
+                ob.push("commitLatencyMs", std.json.Value.from_u64(ctrl.last_commit_latency_ms))
+            }
+            ob.push("ok", std.json.Value.Bool { value: true })
+            core_protocol.RpcResponse.ok(move id, ob.finish())
+        }
+
+        "dictation.cancel" => {
+            let _ = stop_dictation_internal(mut ctrl, false, false, now_ms)
+            core_protocol.RpcResponse.ok(move id, j_ok_val())
+        }
+
+        "dictation.setLanguage" => {
+            let lang = j_str(params, "lang") ?? "auto"
+            ctrl.dictation.active_lang_setting = lang.clone()
+            ctrl.dictation.lid_suggestion = .None
+            if lang != "auto" {
+                ctrl.dictation.detected_lang = .Some(lang.clone())
+                ctrl.dictation.detected_lang_rtl = core_models.is_rtl_language(lang)
+            }
+            ctrl.store.set_active_lang(lang.clone()) catch {
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+            }
+            warm_load_lang_pack(ctrl, lang)
+            clear_stale_error_if_idle(mut ctrl)
+            core_protocol.RpcResponse.ok(move id, j_ok_val())
+        }
+
+        "dictation.flipLanguage" => {
+            let override_sec = j_str(params, "secondaryLanguage")
+            let (active_lang, secondary_lang, rtl) = flip_language_internal(mut ctrl, override_sec) catch {
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+            }
+            let ob = new_obj()
+            ob.push("activeLang", std.json.Value.Str { value: active_lang })
+            ob.push("secondaryLang", std.json.Value.Str { value: secondary_lang })
+            ob.push("rtl", std.json.Value.Bool { value: rtl })
+            core_protocol.RpcResponse.ok(move id, ob.finish())
+        }
+
+        "asr.getConfig" => {
+            let val = asr_config_value(ctrl) catch {
+                std.json.Bad { .. } => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "asr encode failed")
+            }
+            core_protocol.RpcResponse.ok(move id, move val)
+        }
+
+        "asr.setConfig" => {
+            let prev = ctrl.store.settings.asr.clone()
+            let next = prev.clone()
+            if j_u64(params, "beam") is .Some(b) { next.beam = std.num.clamp(b, 1u64, 4u64).to_u32() }
+            if j_bool(params, "lowCpu") is .Some(v) { next.low_cpu = v }
+            if j_u64(params, "threads") is .Some(t) { next.threads = std.num.min(t, 64u64).to_u32() }
+            if j_bool(params, "enableTinypar") is .Some(v) { next.enable_tinypar = v }
+            if j_bool(params, "enableTinylid") is .Some(v) { next.enable_tinylid = v }
+            if j_str_vec(params, "lidCandidates") is .Some(c) {
+                let canon: Vec<str> = []
+                for code in c { canon.push(core_models.canonical_tinyasr_lang(code)) }
+                next.lid_candidates = move canon
+            }
+            if j_f64(params, "contextScore") is .Some(s) { next.context_score = std.num.clamp(s, 0.0, 10.0).to_f32() }
+            if j_str(params, "contextDescription") is .Some(d) { next.context_description = d }
+            if j_bool(params, "eouAutoCommit") is .Some(v) { next.eou_auto_commit = v }
+            if j_f64(params, "eouThreshold") is .Some(t) { next.eou_threshold = std.num.clamp(t, 0.5, 0.99).to_f32() }
+            ctrl.store.set_asr_config(next.clone()) catch {
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+            }
+            apply_asr_config(mut ctrl, prev, next)
+            let val = asr_config_value(ctrl) catch {
+                std.json.Bad { .. } => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "asr encode failed")
+            }
+            core_protocol.RpcResponse.ok(move id, move val)
+        }
+
+        "models.inspectLoaded" => {
+            let ob = new_obj()
+            let mv = core_protocol.to_json_value<Vec<core_protocol.LoadedModelInfo>>(AsrEngine.inspect_loaded_models()) catch {
+                std.json.Bad { .. } => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "encode failed")
+            }
+            ob.push("models", mv)
+            ob.push("perfCores", std.json.Value.from_u64(AsrEngine.perf_cores().to_u64()))
+            ob.push("lidReady", std.json.Value.Bool { value: ctrl.lid_ready })
+            ob.push("asrVersion", std.json.Value.from_u64(AsrEngine.version().to_u64()))
+            core_protocol.RpcResponse.ok(move id, ob.finish())
+        }
+
+        "languages.list" => {
+            let ob = new_obj()
+            let lv = core_protocol.to_json_value<Vec<core_protocol.LanguageOption>>(ctrl.language_options) catch {
+                std.json.Bad { .. } => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "encode failed")
+            }
+            ob.push("languageOptions", lv)
+            core_protocol.RpcResponse.ok(move id, ob.finish())
+        }
+
+        "profile.pin" => {
+            let scope = j_str(params, "scope") ?? "manual"
+            let pid = j_str(params, "profileId")
+            match pid {
+                .Some(p) => {
+                    if p == "" {
+                        ctrl.dictation.pinned_profile_id = .None
+                        ctrl.pin_for_utterance_only = false
+                    } else {
+                        ctrl.dictation.pinned_profile_id = .Some(p.clone())
+                        ctrl.pin_for_utterance_only = scope == "utterance"
+                    }
+                }
+                .None => {
+                    ctrl.dictation.pinned_profile_id = .None
+                    ctrl.pin_for_utterance_only = false
+                }
+            }
+            let eff = resolve_effective_profile(ctrl)
+            emit_notif<ActiveAppChangedEvent>("context.active_app_changed", ActiveAppChangedEvent {
+                app_id: ctrl.last_app_id.clone()
+                app_name: match ctrl.dictation.active_foreground_app {
+                    .Some(a) => a.name.clone()
+                    .None => ""
+                }
+                matched_profile_id: ctrl.dictation.active_profile_id.clone()
+                effective_profile_id: eff.id.clone()
+            })
+            let ob = new_obj()
+            ob.push("activeProfileId", std.json.Value.Str { value: eff.id })
+            core_protocol.RpcResponse.ok(move id, ob.finish())
+        }
+
+        "profile.upsert" => {
+            let pid = j_str(params, "id") ?? ""
+            if pid == "" {
+                return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INVALID_PARAMS, "profile.id required")
+            }
+            let base = core_context.match_profile(ctrl.store.settings.profiles.view_of(), "", "", "", .Some(pid.clone()))
+            let name = j_str(params, "name") ?? base.name.clone()
+            let icon = j_str(params, "icon") ?? base.icon.clone()
+            let badge = j_str(params, "badgeLabel") ?? base.badge_label.clone()
+            let apps = j_str_vec(params, "matchApps") ?? base.match_apps.clone()
+            let inj = match j_str(params, "injectionMode") {
+                .Some(s) => parse_injection_mode(s)
+                .None => base.injection_mode
+            }
+            let cleanup = base.cleanup
+            if params.get_view("cleanup") is .Some(cv) {
+                let cval = cv.clone()
+                if j_bool(cval, "removeFillers") is .Some(b) { cleanup.remove_fillers = b }
+                if j_bool(cval, "selfCorrection") is .Some(b) { cleanup.self_correction = b }
+                if j_bool(cval, "smartPunctuation") is .Some(b) { cleanup.smart_punctuation = b }
+                if j_bool(cval, "autoParagraph") is .Some(b) { cleanup.auto_paragraph = b }
+                if j_bool(cval, "spokenCommands") is .Some(b) { cleanup.spoken_commands = b }
+                if j_bool(cval, "asciiQuotesOnly") is .Some(b) { cleanup.ascii_quotes_only = b }
+                if j_bool(cval, "noTrailingPeriod") is .Some(b) { cleanup.no_trailing_period = b }
+                if j_bool(cval, "spokenPunctuationEnabled") is .Some(b) { cleanup.spoken_punctuation_enabled = b }
+            }
+            let updated = core_protocol.ContextProfile {
+                id: pid
+                name
+                icon
+                badge_label: badge
+                match_apps: move apps
+                match_window_title: opt_str_param(params, "matchWindowTitle", base.match_window_title)
+                cleanup
+                injection_mode: inj
+                rewrite_mode_id: opt_str_param(params, "rewriteModeId", base.rewrite_mode_id)
+            }
+            ctrl.store.upsert_profile(updated.clone()) catch {
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+            }
+            let ob = new_obj()
+            let pv = core_protocol.to_json_value<core_protocol.ContextProfile>(updated) catch {
+                std.json.Bad { .. } => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "profile encode failed")
+            }
+            ob.push("profile", pv)
+            core_protocol.RpcResponse.ok(move id, ob.finish())
+        }
+
+        "shortcut.beginCapture" => {
+            ctrl.fsm.begin_capture()
+            ctrl.capture_start_ms = now_ms
+            DesktopHost.clear_hotkeys()
+            core_protocol.RpcResponse.ok(move id, j_ok_val())
+        }
+
+        "shortcut.endCapture" => {
+            ctrl.fsm.end_capture()
+            let _ = DesktopHost.register_hotkeys(ctrl.store.settings.shortcuts.view_of())
+            core_protocol.RpcResponse.ok(move id, j_ok_val())
+        }
+
+        "shortcut.validate" => {
+            let keys = j_str_vec(params, "keys") ?? []
+            let mode = parse_trigger_mode(j_str(params, "mode") ?? "chord")
+            let report = core_shortcuts.check_conflict(
+                ctrl.platform,
+                keys.view_of(),
+                mode,
+                DesktopHost.has_altgr_layout(),
+            )
+            let rv = core_protocol.to_json_value<core_protocol.ConflictReport>(report) catch {
+                std.json.Bad { .. } => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "conflict encode failed")
+            }
+            core_protocol.RpcResponse.ok(move id, move rv)
+        }
+
+        "shortcut.save" => {
+            let action_id = j_str(params, "actionId") ?? ""
+            if action_id == "" {
+                return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INVALID_PARAMS, "actionId required")
+            }
+            let keys = j_str_vec(params, "keys") ?? []
+            let mode = parse_trigger_mode(j_str(params, "mode") ?? "chord")
+            let label = j_str(params, "displayLabel") ?? std.text.join(keys, " + ")
+            let hold_ms = (j_u64(params, "holdThresholdMs") ?? core_shortcuts.DEFAULT_HOLD_THRESHOLD_MS.to_u64()).to_u32()
+            let dt_ms = (j_u64(params, "doubleTapWindowMs") ?? core_shortcuts.DEFAULT_DOUBLE_TAP_WINDOW_MS.to_u64()).to_u32()
+            let enabled = j_bool(params, "enabled") ?? true
+            let portal = j_bool(params, "portalManaged") ?? false
+
+            let kb = core_protocol.KeyBinding {
+                action_id: action_id.clone()
+                mode
+                keys: move keys
+                display_label: label
+                hold_threshold_ms: hold_ms
+                double_tap_window_ms: dt_ms
+                enabled
+                portal_managed: portal
+            }
+
+            let next_list = ctrl.store.settings.shortcuts.clone()
+            let replaced = for i in 0..next_list.len() {
+                if next_list[i].action_id == action_id {
+                    next_list[i] = kb.clone()
+                    break true
+                }
+            } else {
+                false
+            }
+            if !replaced {
+                next_list.push(kb.clone())
+            }
+            ctrl.store.set_shortcuts(next_list.clone()) catch {
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+            }
+            ctrl.fsm.bindings = next_list.clone()
+            let _ = DesktopHost.register_hotkeys(next_list.view_of())
+
+            let ob = new_obj()
+            let sv = core_protocol.to_json_value<Vec<core_protocol.KeyBinding>>(next_list) catch {
+                std.json.Bad { .. } => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "shortcuts encode failed")
+            }
+            ob.push("shortcuts", sv)
+            core_protocol.RpcResponse.ok(move id, ob.finish())
+        }
+
+        "shortcut.openWaylandPortal" => {
+            let aid = j_str(params, "actionId") ?? "dictate.primary"
+            let ok = DesktopHost.open_wayland_portal(aid)
+            let ob = new_obj()
+            ob.push("ok", std.json.Value.Bool { value: ok })
+            core_protocol.RpcResponse.ok(move id, ob.finish())
+        }
+
+        "model.download" => {
+            let pack_id = j_str(params, "packId") ?? ""
+            let pack = core_models.find_by_id(pack_id) catch {
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INVALID_PARAMS, "unknown model pack: $e")
+            }
+            // One in-flight download per pack: a repeated request returns the existing job.
+            for dl in ctrl.active_downloads {
+                if dl.pack_id == pack.id {
+                    let dup = new_obj()
+                    dup.push("jobId", std.json.Value.Str { value: dl.job_id.clone() })
+                    dup.push("deduplicated", std.json.Value.Bool { value: true })
+                    return core_protocol.RpcResponse.ok(move id, dup.finish())
+                }
+            }
+            let job_id = DesktopHost.https_download_start(pack.url, pack.id) catch {
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+            }
+            update_pack_status(mut ctrl, pack.id, core_protocol.ModelStatus.Downloading, 0.0f32, 0u64, false)
+            ctrl.active_downloads.push(ActiveDownload {
+                job_id: job_id.clone()
+                pack_id: pack.id.clone()
+                expected_sha256: pack.sha256.clone()
+                unpacked_filename: strip_gz_suffix(pack.filename)
+                catalog_size_bytes: pack.size_bytes
+            })
+            emit_notif<ModelDownloadProgressEvent>("model.download_progress", ModelDownloadProgressEvent {
+                pack_id: pack.id.clone()
+                status: core_protocol.ModelStatus.Downloading
+                downloaded_bytes: 0u64
+                total_bytes: pack.size_bytes
+                speed_bps: 0u64
+            })
+            if !ctrl.dictating {
+                let tip = "Bloodhush — Downloading ${pack.id} (0%)"
+                ctrl.last_dl_tray_tooltip = tip.clone()
+                DesktopHost.set_tray_state(TrayStatus.Processing, tip)
+            }
+
+            // Auto-download `silero_vad` prerequisite for any `.tzf` language pack so 1-click install works immediately.
+            let vad_job_id_opt: Option<str> = .None
+            if pack.kind is core_protocol.ModelKind.Asr
+                && !(ctrl.models.core.silero_vad is core_protocol.ModelStatus.Installed) {
+                let vad_in_flight = for dl in ctrl.active_downloads {
+                    if dl.pack_id == "silero_vad" { break true }
+                } else {
+                    false
+                }
+                if !vad_in_flight {
+                    if (try core_models.find_by_id("silero_vad")).ok() is .Some(vad_pack) {
+                        if (try DesktopHost.https_download_start(vad_pack.url, vad_pack.id)).ok() is .Some(vjid) {
+                            update_pack_status(mut ctrl, vad_pack.id, core_protocol.ModelStatus.Downloading, 0.0f32, 0u64, false)
+                            ctrl.active_downloads.push(ActiveDownload {
+                                job_id: vjid.clone()
+                                pack_id: vad_pack.id.clone()
+                                expected_sha256: vad_pack.sha256.clone()
+                                unpacked_filename: strip_gz_suffix(vad_pack.filename)
+                                catalog_size_bytes: vad_pack.size_bytes
+                            })
+                            emit_notif<ModelDownloadProgressEvent>("model.download_progress", ModelDownloadProgressEvent {
+                                pack_id: vad_pack.id
+                                status: core_protocol.ModelStatus.Downloading
+                                downloaded_bytes: 0u64
+                                total_bytes: vad_pack.size_bytes
+                                speed_bps: 0u64
+                            })
+                            vad_job_id_opt = .Some(vjid)
+                        }
+                    }
+                }
+            }
+
+            let ob = new_obj()
+            ob.push("jobId", std.json.Value.Str { value: job_id })
+            if vad_job_id_opt is .Some(vjid) {
+                ob.push("vadJobId", std.json.Value.Str { value: vjid })
+            }
+            core_protocol.RpcResponse.ok(move id, ob.finish())
+        }
+
+        "model.cancelDownload" => {
+            let pack_id = j_str(params, "packId") ?? ""
+            for dl in ctrl.active_downloads {
+                if dl.pack_id == pack_id {
+                    DesktopHost.https_download_cancel(dl.job_id)
+                }
+            }
+            ctrl.active_downloads.retain { dl => dl.pack_id != pack_id }
+            update_pack_status(mut ctrl, pack_id, core_protocol.ModelStatus.Available, 0.0f32, 0u64, false)
+            if ctrl.active_downloads.len() == 0u64 && ctrl.last_dl_tray_tooltip != "" {
+                ctrl.last_dl_tray_tooltip = ""
+                if !ctrl.dictating {
+                    DesktopHost.set_tray_state(TrayStatus.Idle, "Bloodhush — Ready")
+                }
+            }
+            core_protocol.RpcResponse.ok(move id, j_ok_val())
+        }
+
+        "model.delete" => {
+            let pack_id = j_str(params, "packId") ?? ""
+            let pack = core_models.find_by_id(pack_id) catch {
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INVALID_PARAMS, "unknown model pack: $e")
+            }
+            AsrEngine.unload_model(pack.id)
+            let dest = std.path.join(models_dir_of(ctrl.store.data_dir), strip_gz_suffix(pack.filename))
+            if std.sys.Fs.exists(dest) ?? false {
+                std.sys.Fs.remove(dest) catch {
+                    e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "delete failed: $e")
+                }
+            }
+            ctrl.store.set_model_pinned(pack.id, false) catch {
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "unpin failed: $e")
+            }
+            update_pack_status(mut ctrl, pack.id, core_protocol.ModelStatus.Available, 0.0f32, 0u64, false)
+            for i in 0..ctrl.models.packs.len() {
+                if ctrl.models.packs[i].id == pack.id {
+                    ctrl.models.packs[i].pinned_in_ram = false
+                    ctrl.models.packs[i].sha256_verified = false
+                    break
+                }
+            }
+            if pack.id == "tinylid" || pack.id == "silero_vad" {
+                ctrl.lid_ready = false
+            }
+            recalc_model_totals(mut ctrl)
+            core_protocol.RpcResponse.ok(move id, j_ok_val())
+        }
+
+        "model.setPinned" => {
+            let pack_id = j_str(params, "packId") ?? ""
+            let pinned = j_bool(params, "pinned") ?? false
+            ctrl.store.set_model_pinned(pack_id, pinned) catch {
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+            }
+            for i in 0..ctrl.models.packs.len() {
+                if ctrl.models.packs[i].id == pack_id {
+                    ctrl.models.packs[i].pinned_in_ram = pinned
+                    break
+                }
+            }
+            if !pinned {
+                AsrEngine.unload_model(pack_id)
+            }
+            recalc_model_totals(mut ctrl)
+            let ob = new_obj()
+            ob.push("activeRamBytes", std.json.Value.from_u64(ctrl.models.active_ram_bytes))
+            core_protocol.RpcResponse.ok(move id, ob.finish())
+        }
+
+        "model.importLocal" => {
+            let file_path = j_str(params, "filePath") ?? ""
+            let pack_id = j_str(params, "packId") ?? ""
+            let pack = core_models.find_by_id(pack_id) catch {
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INVALID_PARAMS, "unknown packId: $e")
+            }
+            let raw_bytes = std.sys.Fs.read(file_path) catch {
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "read failed: $e")
+            }
+            let unpacked = if file_path.ends_with(".gz") {
+                core_models.verify_and_unpack(raw_bytes, pack.sha256, core_models.DEFAULT_MAX_MODEL_UNPACK_BYTES) catch {
+                    me => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INVALID_PARAMS, "ModelCorrupt: $me")
+                }
+            } else {
+                raw_bytes
+            }
+            let mdir = models_dir_of(ctrl.store.data_dir)
+            std.sys.Fs.make_dir_all(mdir) catch {
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+            }
+            let dest = std.path.join(mdir, strip_gz_suffix(pack.filename))
+            std.sys.Fs.write(dest, unpacked) catch {
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+            }
+            update_pack_status(mut ctrl, pack.id, core_protocol.ModelStatus.Installed, 1.0f32, 0u64, true)
+            if pack.id == "tinylid" || pack.id == "silero_vad" { try_load_lid(mut ctrl) }
+            let ob = new_obj()
+            let pv = core_protocol.to_json_value<core_protocol.ModelPack>(pack_snapshot(ctrl, pack)) catch {
+                std.json.Bad { .. } => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "encode failed")
+            }
+            ob.push("pack", pv)
+            core_protocol.RpcResponse.ok(move id, ob.finish())
+        }
+
+        "file.enqueue" => {
+            let paths = j_str_vec(params, "paths") ?? []
+            let lang = j_str(params, "lang") ?? ctrl.dictation.active_lang_setting.clone()
+            let prof_id = j_str(params, "profileId") ?? "raw"
+            let ids = enqueue_file_paths(mut ctrl, paths.view_of(), lang, prof_id)
+            let ob = new_obj()
+            let jv = core_protocol.to_json_value<Vec<str>>(ids) catch {
+                std.json.Bad { .. } => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "encode failed")
+            }
+            ob.push("jobIds", jv)
+            core_protocol.RpcResponse.ok(move id, ob.finish())
+        }
+
+        "file.pickAndEnqueue" => {
+            let lang = j_str(params, "lang") ?? ctrl.dictation.active_lang_setting.clone()
+            let prof_id = j_str(params, "profileId") ?? "raw"
+            let picked = DesktopHost.open_audio_dialog(true)
+            let (ids, paths, cancelled): (Vec<str>, Vec<str>, bool) = if picked.len() == 0u64 {
+                ([], [], true)
+            } else {
+                let enqueued = enqueue_file_paths(mut ctrl, picked.view_of(), lang, prof_id)
+                (enqueued, picked, false)
+            }
+            let ob = new_obj()
+            let jv = core_protocol.to_json_value<Vec<str>>(ids) catch {
+                std.json.Bad { .. } => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "encode failed")
+            }
+            let pv = core_protocol.to_json_value<Vec<str>>(paths) catch {
+                std.json.Bad { .. } => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "encode failed")
+            }
+            ob.push("jobIds", jv)
+            ob.push("paths", pv)
+            ob.push("cancelled", std.json.Value.Bool { value: cancelled })
+            core_protocol.RpcResponse.ok(move id, ob.finish())
+        }
+
+        "file.cancel" => {
+            let jid = j_str(params, "jobId") ?? ""
+            for i in 0..ctrl.file_jobs.len() {
+                if ctrl.file_jobs[i].job_id == jid {
+                    ctrl.file_jobs[i].cancelled = true
+                }
+            }
+            core_protocol.RpcResponse.ok(move id, j_ok_val())
+        }
+
+        "history.query" => {
+            let q = core_store.HistoryQuery {
+                q: j_str(params, "q")
+                source: j_str(params, "source")
+                lang: j_str(params, "lang")
+                profile_id: j_str(params, "profileId")
+                starred_only: j_bool(params, "starred") ?? (j_bool(params, "starredOnly") ?? false)
+                limit: j_u64(params, "limit") ?? 50u64
+                cursor: j_str(params, "cursor")
+            }
+            let page = ctrl.store.query_history(q)
+            let pv = core_protocol.to_json_value<core_store.HistoryPage>(page) catch {
+                std.json.Bad { .. } => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "encode failed")
+            }
+            core_protocol.RpcResponse.ok(move id, move pv)
+        }
+
+        "history.get" => {
+            let tid = j_str(params, "id") ?? ""
+            let rec = ctrl.store.get_transcript(tid) catch {
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INVALID_PARAMS, "$e")
+            }
+            let rv = core_protocol.to_json_value<core_protocol.TranscriptRecord>(rec) catch {
+                std.json.Bad { .. } => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "encode failed")
+            }
+            core_protocol.RpcResponse.ok(move id, move rv)
+        }
+
+        "history.toggleStar" => {
+            let tid = j_str(params, "id") ?? ""
+            let starred = ctrl.store.toggle_star(tid) catch {
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INVALID_PARAMS, "$e")
+            }
+            let ob = new_obj()
+            ob.push("starred", std.json.Value.Bool { value: starred })
+            core_protocol.RpcResponse.ok(move id, ob.finish())
+        }
+
+        "history.delete" => {
+            let tid = j_str(params, "id") ?? ""
+            let deleted = ctrl.store.delete_transcript(tid) catch {
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+            }
+            let ob = new_obj()
+            ob.push("deleted", std.json.Value.Bool { value: deleted })
+            core_protocol.RpcResponse.ok(move id, ob.finish())
+        }
+
+        "history.export" => {
+            if params.get_view("destPath") is .Some(dp_val) {
+                if !dp_val.is_null() {
+                    return core_protocol.RpcResponse.err(
+                        move id,
+                        core_protocol.RPC_INVALID_PARAMS,
+                        "destPath is not allowed; use saveDialog: true",
+                    )
+                }
+            }
+            let tid = j_str(params, "id") ?? ""
+            let fmt = parse_export_format(j_str(params, "format") ?? "txt")
+            let text = ctrl.store.export_transcript_text(tid, fmt) catch {
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INVALID_PARAMS, "$e")
+            }
+            let save_dialog = j_bool(params, "saveDialog") ?? false
+            let ob = new_obj()
+            if save_dialog {
+                let default_name = "${tid}.${export_format_ext(fmt)}"
+                match DesktopHost.save_file_dialog(default_name) {
+                    .Some(chosen) => {
+                        if chosen != "" {
+                            let written = ctrl.store.export_transcript_file(tid, fmt, chosen) catch {
+                                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+                            }
+                            ob.push("path", std.json.Value.Str { value: written })
+                            ob.push("cancelled", std.json.Value.Bool { value: false })
+                        } else {
+                            ob.push("cancelled", std.json.Value.Bool { value: true })
+                        }
+                    }
+                    .None => {
+                        ob.push("cancelled", std.json.Value.Bool { value: true })
+                    }
+                }
+            }
+            ob.push("content", std.json.Value.Str { value: text })
+            core_protocol.RpcResponse.ok(move id, ob.finish())
+        }
+
+        "dictionary.upsertTerm" => {
+            let spoken = j_str(params, "spoken") ?? ""
+            let replacement = j_str(params, "replacement") ?? ""
+            if spoken == "" || replacement == "" {
+                return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INVALID_PARAMS, "spoken and replacement required")
+            }
+            let tid = match j_str(params, "id") {
+                .Some(existing) => if existing != "" { existing } else {
+                    let gen = "d-${ctrl.next_item_seq}"
+                    ctrl.next_item_seq += 1u64
+                    gen
+                }
+                .None => {
+                    let gen = "d-${ctrl.next_item_seq}"
+                    ctrl.next_item_seq += 1u64
+                    gen
+                }
+            }
+            let scope_opt: Option<str> = match j_str(params, "scopeProfileId") {
+                .Some(sc) => if sc == "" || sc == "all" { Option<str>.None } else { Option<str>.Some(sc) }
+                .None => Option<str>.None
+            }
+            let term = core_protocol.DictionaryTerm {
+                id: tid.clone()
+                spoken
+                replacement
+                scope_profile_id: move scope_opt
+                case_sensitive: j_bool(params, "caseSensitive") ?? false
+                whole_word: j_bool(params, "wholeWord") ?? true
+            }
+            ctrl.store.upsert_term(move term) catch {
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+            }
+            let ob = new_obj()
+            ob.push("id", std.json.Value.Str { value: tid })
+            core_protocol.RpcResponse.ok(move id, ob.finish())
+        }
+
+        "dictionary.deleteTerm" => {
+            let tid = j_str(params, "id") ?? ""
+            let _ = ctrl.store.delete_term(tid) catch {
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+            }
+            core_protocol.RpcResponse.ok(move id, j_ok_val())
+        }
+
+        "dictionary.upsertSnippet" => {
+            let trigger = j_str(params, "trigger") ?? ""
+            let template = j_str(params, "template") ?? ""
+            if trigger == "" {
+                return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INVALID_PARAMS, "trigger required")
+            }
+            let sid = match j_str(params, "id") {
+                .Some(existing) => if existing != "" { existing } else {
+                    let gen = "s-${ctrl.next_item_seq}"
+                    ctrl.next_item_seq += 1u64
+                    gen
+                }
+                .None => {
+                    let gen = "s-${ctrl.next_item_seq}"
+                    ctrl.next_item_seq += 1u64
+                    gen
+                }
+            }
+            let snip = core_protocol.VoiceSnippet {
+                id: sid.clone()
+                trigger
+                template
+                enabled: j_bool(params, "enabled") ?? true
+            }
+            ctrl.store.upsert_snippet(move snip) catch {
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+            }
+            let ob = new_obj()
+            ob.push("id", std.json.Value.Str { value: sid })
+            core_protocol.RpcResponse.ok(move id, ob.finish())
+        }
+
+        "dictionary.deleteSnippet" => {
+            let sid = j_str(params, "id") ?? ""
+            let _ = ctrl.store.delete_snippet(sid) catch {
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+            }
+            core_protocol.RpcResponse.ok(move id, j_ok_val())
+        }
+
+        "permissions.request" => {
+            let kind = j_str(params, "kind") ?? ""
+            let prev = ctrl.permissions
+            let status = DesktopHost.request_permission(kind)
+            ctrl.permissions = DesktopHost.permissions_status()
+            emit_notif<core_protocol.PermissionsSnapshot>("permissions.changed", ctrl.permissions)
+            let ax_new = !(prev.accessibility is core_protocol.PermissionState.Granted)
+                && (ctrl.permissions.accessibility is core_protocol.PermissionState.Granted)
+            let im_new = !(prev.input_monitoring is core_protocol.PermissionState.Granted)
+                && (ctrl.permissions.input_monitoring is core_protocol.PermissionState.Granted)
+            if ax_new || im_new {
+                let _ = DesktopHost.register_hotkeys(ctrl.store.settings.shortcuts.view_of())
+            }
+            let sv = core_protocol.to_json_value<core_protocol.PermissionState>(status) catch {
+                std.json.Bad { .. } => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "encode failed")
+            }
+            let ob = new_obj()
+            ob.push("status", sv)
+            core_protocol.RpcResponse.ok(move id, ob.finish())
+        }
+
+        "permissions.openSettings" => {
+            let kind = j_str(params, "kind") ?? ""
+            let ok = DesktopHost.open_permission_settings(kind)
+            let ob = new_obj()
+            ob.push("ok", std.json.Value.Bool { value: ok })
+            core_protocol.RpcResponse.ok(move id, ob.finish())
+        }
+
+        "audio.selectMic" => {
+            let mic_id = j_str(params, "micId") ?? "default"
+            ctrl.audio.selected_mic_id = mic_id.clone()
+            ctrl.store.set_selected_mic(mic_id) catch {
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+            }
+            core_protocol.RpcResponse.ok(move id, j_ok_val())
+        }
+
+        "onboarding.complete" => {
+            let done = j_bool(params, "completed") ?? true
+            ctrl.store.set_onboarding_completed(done) catch {
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+            }
+            core_protocol.RpcResponse.ok(move id, j_ok_val())
+        }
+
+        "system.setLaunchAtLogin" => {
+            let .Some(enabled) = j_bool(params, "enabled") else {
+                return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INVALID_PARAMS, "enabled (bool) required")
+            }
+            let status = DesktopHost.set_launch_at_login(enabled)
+            let effective = status == 1i32 || (enabled && status == 2i32)
+            let next_ui = ctrl.store.settings.ui.clone()
+            next_ui.launch_at_login = effective
+            ctrl.store.set_ui_preferences(next_ui.clone()) catch {
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+            }
+            emit_notif<UiPrefsChangedEvent>("ui.preferences_changed", UiPrefsChangedEvent { ui: move next_ui })
+            let status_val = core_protocol.to_json_value<i32>(status) catch {
+                std.json.Bad { .. } => std.json.Value.from_u64(0u64)
+            }
+            let ob = new_obj()
+            ob.push("ok", std.json.Value.Bool { value: status >= 0i32 })
+            ob.push("launchAtLogin", std.json.Value.Bool { value: effective })
+            ob.push("status", status_val)
+            core_protocol.RpcResponse.ok(move id, ob.finish())
+        }
+
+        _ => core_protocol.RpcResponse.err(move id, core_protocol.RPC_METHOD_NOT_FOUND, "method not found: $method")
+    }
+}
+
+priv fn first_alternate_installed_lang(ctrl: LedeController, exclude_lang: str) -> str {
+    let excl = core_models.canonical_tinyasr_lang(exclude_lang)
+    for p in ctrl.models.packs {
+        if !(p.status is core_protocol.ModelStatus.Installed) { continue }
+        for l in p.languages {
+            if l != excl { return l.clone() }
+        }
+    }
+    ""
+}
+
+priv fn flip_language_internal(
+    mut ctrl: LedeController,
+    override_secondary: Option<str>,
+) -> (str, str, bool) needs { std.sys.Fs, DesktopHost, AsrEngine } fails { core_store.StoreError } {
+    let cur_setting = ctrl.dictation.active_lang_setting.clone()
+    let cur_effective = if cur_setting == "auto" {
+        match ctrl.dictation.detected_lang {
+            .Some(dl) => dl.clone()
+            .None => fallback_installed_lang(ctrl)
+        }
+    } else {
+        cur_setting.clone()
+    }
+    let target = match override_secondary {
+        .Some(s) => {
+            let trimmed = s.trim()
+            if trimmed != "" { trimmed } else { ctrl.store.settings.ui.secondary_language.clone() }
+        }
+        .None => ctrl.store.settings.ui.secondary_language.clone()
+    }
+    let next_active = if target != "" && target != cur_effective {
+        target
+    } else {
+        let alt = first_alternate_installed_lang(ctrl, cur_effective)
+        if alt != "" { alt } else { cur_effective.clone() }
+    }
+    let next_secondary = cur_effective.clone()
+    let rtl = if next_active == "auto" { false } else { core_models.is_rtl_language(next_active) }
+
+    ctrl.dictation.active_lang_setting = next_active.clone()
+    ctrl.dictation.lid_suggestion = .None
+    if next_active != "auto" {
+        ctrl.dictation.detected_lang = .Some(next_active.clone())
+        ctrl.dictation.detected_lang_rtl = rtl
+    } else {
+        ctrl.dictation.detected_lang = .None
+        ctrl.dictation.detected_lang_rtl = false
+    }
+
+    ctrl.store.set_active_lang(next_active)?
+    let next_ui = ctrl.store.settings.ui.clone()
+    next_ui.secondary_language = next_secondary.clone()
+    ctrl.store.set_ui_preferences(next_ui.clone())?
+    emit_notif<UiPrefsChangedEvent>("ui.preferences_changed", UiPrefsChangedEvent { ui: move next_ui })
+    if next_active != "auto" {
+        emit_notif<LanguageDetectedEvent>("dictation.language_detected", LanguageDetectedEvent {
+            lang: next_active.clone()
+            name_native: native_name_for_lang(ctrl, next_active)
+            confidence: 1.0f32
+            rtl
+        })
+    }
+    warm_load_lang_pack(ctrl, next_active)
+    clear_stale_error_if_idle(mut ctrl)
+    (next_active, next_secondary, rtl)
+}
+
+// -----------------------------------------------------------------------------
+// Main-Thread Poll Loop Tick (`tick(now_ms)`)
+// -----------------------------------------------------------------------------
+
+/// Single poll-loop tick run on the main thread:
+/// 1. Drains raw key events through `core_shortcuts.ShortcutFsm`
+/// 2. Polls active foreground app & auto-switches Context Profile
+/// 3. Polls non-blocking local LLM rewrites (`PendingRewrite`)
+/// 4. Pumps mic PCM into `AsrEngine` & emits 30Hz `audio.spectrum`
+/// 5. When not actively dictating, polls model downloads & batch file transcription jobs
+pub fn LedeController.tick(
+    mut ctrl: LedeController,
+    now_ms: u64,
+) needs { std.sys.Fs, std.sys.Clock, DesktopHost, AsrEngine } {
+    ctrl.hydrate()
+    tick_permissions(mut ctrl, now_ms)
+    tick_hud_auto_hide(mut ctrl, now_ms)
+    tick_active_app(mut ctrl, now_ms)
+    tick_key_events(mut ctrl, now_ms)
+    tick_pending_rewrite(mut ctrl, now_ms)
+    tick_audio_and_asr(mut ctrl, now_ms)
+    if !ctrl.dictating {
+        tick_downloads(mut ctrl, now_ms)
+        tick_file_jobs(mut ctrl, now_ms)
+    }
+}
+
+priv fn perm_is_resolved(p: core_protocol.PermissionState) -> bool {
+    p is core_protocol.PermissionState.Granted || p is core_protocol.PermissionState.NotRequired
+}
+
+priv fn perm_poll_interval_ms(unchanged_polls: u32) -> u64 {
+    match unchanged_polls {
+        0u32 | 1u32 => 1_000u64
+        2u32 => 2_000u64
+        3u32 => 4_000u64
+        4u32 => 8_000u64
+        5u32 => 15_000u64
+        _ => 30_000u64
+    }
+}
+
+/// Live permission auto-detection (zero restart) with exponential backoff (1s -> 2s -> 4s -> 8s -> 15s -> 30s)
+/// while microphone, accessibility, or inputMonitoring is not yet granted/not_required.
+priv fn tick_permissions(mut ctrl: LedeController, now_ms: u64) needs { DesktopHost } {
+    if perm_is_resolved(ctrl.permissions.microphone)
+        && perm_is_resolved(ctrl.permissions.accessibility)
+        && perm_is_resolved(ctrl.permissions.input_monitoring) {
+        return
+    }
+    let interval = perm_poll_interval_ms(ctrl.perm_unchanged_polls)
+    if ctrl.last_perm_poll_ms != 0u64 && now_ms < ctrl.last_perm_poll_ms + interval {
+        return
+    }
+    ctrl.last_perm_poll_ms = std.num.max(now_ms, 1u64)
+
+    let next = DesktopHost.permissions_status()
+    if next == ctrl.permissions {
+        if ctrl.perm_unchanged_polls < 6u32 {
+            ctrl.perm_unchanged_polls += 1u32
+        }
+        return
+    }
+    let ax_newly_granted = !(ctrl.permissions.accessibility is core_protocol.PermissionState.Granted)
+        && (next.accessibility is core_protocol.PermissionState.Granted)
+    let im_newly_granted = !(ctrl.permissions.input_monitoring is core_protocol.PermissionState.Granted)
+        && (next.input_monitoring is core_protocol.PermissionState.Granted)
+    ctrl.permissions = next
+    ctrl.perm_unchanged_polls = 0u32
+    emit_notif<core_protocol.PermissionsSnapshot>("permissions.changed", ctrl.permissions)
+    if ax_newly_granted || im_newly_granted {
+        let _ = DesktopHost.register_hotkeys(ctrl.store.settings.shortcuts.view_of())
+    }
+}
+
+priv fn tick_pending_rewrite(
+    mut ctrl: LedeController,
+    now_ms: u64,
+) needs { std.sys.Fs, std.sys.Clock, DesktopHost } {
+    let .Some(pending) = std.mem.replace(mut ctrl.pending_rewrite, .None) else { return }
+    let polled = try DesktopHost.rewrite_poll(pending.job_id)
+    match polled {
+        .Ok(.None) => {
+            ctrl.pending_rewrite = .Some(pending)
+        }
+        .Ok(.Some(rewritten_raw)) => {
+            let trimmed = rewritten_raw.trim()
+            let final_text = if trimmed != "" { trimmed } else { pending.cleaned_fallback.clone() }
+            let cur_fg = DesktopHost.active_app(true)
+            let focus_drifted = (pending.origin_app_id != "" || cur_fg.app_id != "")
+                && cur_fg.app_id != pending.origin_app_id
+            let _ = finalize_dictation_commit(
+                mut ctrl,
+                move CommitPayload {
+                    sid: pending.session_id
+                    raw_text: pending.raw_text
+                    cleaned: final_text
+                    lang: pending.lang
+                    rtl: pending.rtl
+                    prof: pending.profile
+                    final_words: pending.final_words
+                    elapsed: pending.elapsed_ms
+                    commit_started_ns: pending.commit_started_ns
+                    send_return: pending.send_return
+                    focus_drifted
+                },
+                now_ms,
+            )
+        }
+        .Err(_) => {
+            let cur_fg = DesktopHost.active_app(true)
+            let focus_drifted = (pending.origin_app_id != "" || cur_fg.app_id != "")
+                && cur_fg.app_id != pending.origin_app_id
+            let _ = finalize_dictation_commit(
+                mut ctrl,
+                move CommitPayload {
+                    sid: pending.session_id
+                    raw_text: pending.raw_text
+                    cleaned: pending.cleaned_fallback
+                    lang: pending.lang
+                    rtl: pending.rtl
+                    prof: pending.profile
+                    final_words: pending.final_words
+                    elapsed: pending.elapsed_ms
+                    commit_started_ns: pending.commit_started_ns
+                    send_return: pending.send_return
+                    focus_drifted
+                },
+                now_ms,
+            )
+        }
+    }
+}
+
+priv fn tick_hud_auto_hide(mut ctrl: LedeController, now_ms: u64) needs { DesktopHost } {
+    if ctrl.hud_hide_at_ms != 0u64 && !ctrl.dictating && now_ms >= ctrl.hud_hide_at_ms {
+        ctrl.hud_hide_at_ms = 0u64
+        ctrl.hud_auto_shown = false
+        set_hud_visible_internal(mut ctrl, false)
+    }
+}
+
+priv fn tick_key_events(
+    mut ctrl: LedeController,
+    now_ms: u64,
+) needs { std.sys.Fs, std.sys.Clock, DesktopHost, AsrEngine } {
+    let events = DesktopHost.poll_key_events()
+    for ev in events {
+        if ctrl.pending_rewrite is .Some(_) && !ctrl.fsm.capturing && ev.is_down && ev.key_code == "Escape" {
+            cancel_pending_rewrite(mut ctrl)
+            continue
+        }
+        let action = ctrl.fsm.on_key(ev)
+        match move action {
+            core_shortcuts.FsmAction.None => {}
+            core_shortcuts.FsmAction.PromoteToToggle => {}
+            core_shortcuts.FsmAction.CapturedKey { is_down, key_code, active_keys } => {
+                let elapsed = if now_ms >= ctrl.capture_start_ms { now_ms - ctrl.capture_start_ms } else { 0u64 }
+                emit_notif<ShortcutKeyEvent>("shortcut.key_event", ShortcutKeyEvent {
+                    event_type: if is_down { "down" } else { "up" }
+                    key_code: key_code.clone()
+                    glyph: glyph_for_key(key_code)
+                    active_keys: active_keys.clone()
+                    elapsed_ms: elapsed
+                })
+                if is_down && active_keys.len() > 0u64 {
+                    let mode = if active_keys.len() == 1u64 {
+                        core_protocol.TriggerMode.Hybrid
+                    } else {
+                        core_protocol.TriggerMode.Chord
+                    }
+                    let report = core_shortcuts.check_conflict(
+                        ctrl.platform,
+                        active_keys.view_of(),
+                        mode,
+                        DesktopHost.has_altgr_layout(),
+                    )
+                    emit_notif<core_protocol.ConflictReport>("shortcut.conflict_report", report)
+                }
+            }
+            core_shortcuts.FsmAction.StartDictation { .. } => {
+                let _ = start_dictation_internal(mut ctrl, "mic", .None, now_ms)
+            }
+            core_shortcuts.FsmAction.CommitDictation { send_return } => {
+                let _ = stop_dictation_internal(mut ctrl, true, send_return, now_ms)
+            }
+            core_shortcuts.FsmAction.CancelDictation => {
+                let _ = stop_dictation_internal(mut ctrl, false, false, now_ms)
+            }
+            core_shortcuts.FsmAction.FireAction { action_id } => {
+                handle_hotkey_action(mut ctrl, action_id, now_ms)
+            }
+        }
+    }
+}
+
+priv fn handle_hotkey_action(
+    mut ctrl: LedeController,
+    action_id: str,
+    now_ms: u64,
+) needs { std.sys.Fs, std.sys.Clock, DesktopHost, AsrEngine } {
+    match action_id {
+        "ui.cycle_preset" => {
+            let next_ui = ctrl.store.settings.ui.clone()
+            next_ui.preset = next_preset(next_ui.preset)
+            try {
+                ctrl.store.set_ui_preferences(next_ui.clone())?
+            } catch {
+                e => {
+                    ctrl.dictation.last_error = .Some(core_protocol.DictationError {
+                        code: "STORE_WRITE_FAILED"
+                        message: "$e"
+                    })
+                }
+            }
+            apply_hud_preset_transition(mut ctrl, next_ui.preset)
+            emit_notif<UiPrefsChangedEvent>("ui.preferences_changed", UiPrefsChangedEvent { ui: move next_ui })
+        }
+        "history.paste_last" => {
+            if ctrl.store.history.len() > 0u64 {
+                let last = ctrl.store.history[0u64].cleaned_text.clone()
+                if last != "" {
+                    let _ = DesktopHost.inject_text(last, core_protocol.InjectionMode.ClipboardPaste, ctrl.store.settings.ui.clipboard_restore_ms, ctrl.store.settings.ui.keep_on_clipboard)
+                }
+            }
+        }
+        "meeting.toggle" => {
+            if ctrl.dictating {
+                let _ = stop_dictation_internal(mut ctrl, true, false, now_ms)
+            } else {
+                let _ = start_dictation_internal(mut ctrl, "meeting", .Some("meetings"), now_ms)
+            }
+        }
+        "dictate.command" => {
+            if ctrl.dictating {
+                ctrl.rewrite_next_utterance = true
+                let _ = stop_dictation_internal(mut ctrl, true, false, now_ms)
+            } else {
+                ctrl.rewrite_next_utterance = true
+                let sid = start_dictation_internal(mut ctrl, "mic", .None, now_ms)
+                if sid == "" {
+                    ctrl.rewrite_next_utterance = false
+                }
+            }
+        }
+        "dictate.flipLanguage" => {
+            try {
+                let _ = flip_language_internal(mut ctrl, .None)?
+            } catch {
+                e => {
+                    ctrl.dictation.last_error = .Some(core_protocol.DictationError {
+                        code: "STORE_WRITE_FAILED"
+                        message: "$e"
+                    })
+                }
+            }
+        }
+        "studio.toggle" => {
+            DesktopHost.open_studio("/capture")
+        }
+        "profile.switcher" => {
+            DesktopHost.open_studio("/shortcuts")
+        }
+        _ => {}
+    }
+}
+
+priv fn tick_active_app(mut ctrl: LedeController, now_ms: u64) needs { DesktopHost } {
+    if now_ms < ctrl.last_app_poll_ms + 250u64 && ctrl.last_app_poll_ms != 0u64 {
+        return
+    }
+    ctrl.last_app_poll_ms = now_ms
+    refresh_active_app_internal(mut ctrl, false)
+}
+
+priv fn tick_audio_and_asr(
+    mut ctrl: LedeController,
+    now_ms: u64,
+) needs { std.sys.Fs, std.sys.Clock, DesktopHost, AsrEngine } {
+    if !ctrl.dictating {
+        return
+    }
+    let elapsed = if now_ms >= ctrl.session_start_ms { now_ms - ctrl.session_start_ms } else { 0u64 }
+    ctrl.dictation.elapsed_ms = elapsed
+
+    let cap_state = DesktopHost.audio_capture_state()
+    if cap_state == AUDIO_STATE_CONNECTING {
+        set_mic_connecting(mut ctrl, true)
+    } else if cap_state == AUDIO_STATE_LIVE {
+        set_mic_connecting(mut ctrl, false)
+    } else if cap_state == AUDIO_STATE_STALLED {
+        if !ctrl.stall_recovery_attempted {
+            ctrl.stall_recovery_attempted = true
+            DesktopHost.audio_stop()
+            let restarted = try {
+                let eff = DesktopHost.audio_start(ctrl.audio.selected_mic_id, ctrl.store.settings.ui.mic_policy, ctrl.meeting_mode)?
+                ctrl.audio.effective_mic_id = eff
+                true
+            } catch {
+                HostError.PermissionDenied
+                | HostError.DownloadFailed { .. }
+                | HostError.IoError { .. }
+                | HostError.Unsupported => false
+            }
+            if !restarted {
+                recheck_permissions_now(mut ctrl)
+                abort_dictation(mut ctrl)
+                emit_dictation_error(
+                    mut ctrl,
+                    "MIC_STALLED",
+                    "Microphone stream stalled — check your audio input device in Settings.",
+                    .Some("open_settings"),
+                )
+                return
+            }
+            set_mic_connecting(mut ctrl, DesktopHost.audio_capture_state() == AUDIO_STATE_CONNECTING)
+        } else {
+            abort_dictation(mut ctrl)
+            emit_dictation_error(
+                mut ctrl,
+                "MIC_STALLED",
+                "Microphone stream stalled — check your audio input device in Settings.",
+                .Some("open_settings"),
+            )
+            return
+        }
+    }
+
+    let sid = match ctrl.dictation.session_id {
+        .Some(s) => s.clone()
+        .None => "sess-0"
+    }
+
+    let pcm = DesktopHost.audio_read_pcm(1600u64)
+    if pcm.len() > 0u64 {
+        let rest: Vec<f32> = if ctrl.lid_pending {
+            // Live Auto-LID: buffer <= 3 s, gate on Silero speech, decide on p >= 0.70.
+            let room = LID_MAX_BUFFER_SAMPLES - std.num.min(ctrl.lid_buffer.len(), LID_MAX_BUFFER_SAMPLES)
+            let take = std.num.min(room, pcm.len())
+            for i in 0..take { ctrl.lid_buffer.push(pcm[i]) }
+            let overflow = pcm.slice(take, pcm.len())
+            let full = ctrl.lid_buffer.len() >= LID_MAX_BUFFER_SAMPLES
+            // Throttle TinyLID retries to >= 250 ms (Silero gate + detect are not free).
+            if full || ctrl.last_lid_attempt_ms == 0u64 || now_ms >= ctrl.last_lid_attempt_ms + 250u64 {
+                ctrl.last_lid_attempt_ms = std.num.max(now_ms, 1u64)
+                if resolve_lid(mut ctrl, false) is .Some(lang) {
+                    if !flush_lid_buffer(mut ctrl, lang, sid) {
+                        abort_dictation(mut ctrl)
+                        return
+                    }
+                }
+            }
+            overflow
+        } else {
+            pcm
+        }
+        if rest.len() > 0u64 {
+            if ctrl.active_asr_handle is .Some(handle) {
+                push_pcm_to_session(mut ctrl, handle, rest.view_of(), sid)
+            }
+        }
+    }
+
+    if ctrl.eou_commit_pending && ctrl.dictating {
+        ctrl.eou_commit_pending = false
+        let _ = stop_dictation_internal(mut ctrl, true, false, now_ms)
+        return
+    }
+
+    // Emit 30 Hz audio.spectrum (~33ms interval) while recording (carrying live elapsedMs + real VAD).
+    if now_ms >= ctrl.last_spectrum_ms + 33u64 || ctrl.last_spectrum_ms == 0u64 {
+        ctrl.last_spectrum_ms = now_ms
+        let lv = DesktopHost.audio_levels()
+        let bands = if lv.bands.len() == 16u64 { lv.bands } else { Vec.filled<u8>(16u64, lv.rms) }
+        let vad_u8: u8 = if ctrl.has_asr_vad {
+            std.num.clamp((ctrl.last_asr_vad_prob.to_f64() * 255.0 + 0.5).to_u64(), 0u64, 255u64).to_u8()
+        } else {
+            lv.vad
+        }
+        emit_notif<SpectrumEvent>("audio.spectrum", SpectrumEvent {
+            bands
+            rms: lv.rms
+            vad: vad_u8
+            clip: lv.clip
+            elapsed_ms: elapsed
+        })
+    }
+}
+
+priv fn tick_downloads(mut ctrl: LedeController, now_ms: u64) needs { std.sys.Fs, DesktopHost, AsrEngine } {
+    if ctrl.active_downloads.len() == 0u64 { return }
+    let remaining: Vec<ActiveDownload> = []
+    let dls = std.mem.replace(mut ctrl.active_downloads, [])
+    let tray_pack_id: str = ""
+    let tray_pct: u64 = 0u64
+    let saw_primary_asr = false
+
+    for dl in dls {
+        let item = dl.clone()
+        let poll = DesktopHost.https_download_poll(item.job_id) catch {
+            e => {
+                update_pack_status(mut ctrl, item.pack_id, core_protocol.ModelStatus.Error, 0.0f32, 0u64, false)
+                ctrl.dictation.last_error = .Some(core_protocol.DictationError {
+                    code: "DOWNLOAD_FAILED"
+                    message: "$e"
+                })
+                emit_notif<ModelDownloadProgressEvent>("model.download_progress", ModelDownloadProgressEvent {
+                    pack_id: item.pack_id.clone()
+                    status: core_protocol.ModelStatus.Error
+                    downloaded_bytes: 0u64
+                    total_bytes: item.catalog_size_bytes
+                    speed_bps: 0u64
+                })
+                continue
+            }
+        }
+        let total = if poll.total_bytes > 0u64 { poll.total_bytes } else { item.catalog_size_bytes }
+        if poll.failed {
+            update_pack_status(mut ctrl, item.pack_id, core_protocol.ModelStatus.Error, 0.0f32, 0u64, false)
+            ctrl.dictation.last_error = .Some(core_protocol.DictationError {
+                code: "DOWNLOAD_FAILED"
+                message: poll.error ?? "download failed"
+            })
+            emit_notif<ModelDownloadProgressEvent>("model.download_progress", ModelDownloadProgressEvent {
+                pack_id: item.pack_id.clone()
+                status: core_protocol.ModelStatus.Error
+                downloaded_bytes: poll.downloaded_bytes
+                total_bytes: total
+                speed_bps: 0u64
+            })
+            continue
+        }
+        if !poll.done {
+            let prog = if total > 0u64 {
+                let raw_p = (poll.downloaded_bytes.to_f64() / total.to_f64()).to_f32()
+                if raw_p > 1.0f32 { 1.0f32 } else { raw_p }
+            } else {
+                0.0f32
+            }
+            let speed = if poll.speed_bps > 0u64 {
+                poll.speed_bps
+            } else if poll.downloaded_bytes > item.last_bytes
+                && item.last_progress_ms != 0u64
+                && now_ms > item.last_progress_ms {
+                let dt_ms = now_ms - item.last_progress_ms
+                ((poll.downloaded_bytes - item.last_bytes) * 1000u64) / dt_ms
+            } else {
+                item.last_speed_bps
+            }
+            let should_emit = item.last_progress_ms == 0u64
+                || poll.downloaded_bytes != item.last_bytes
+                || now_ms >= item.last_progress_ms + 150u64
+            if should_emit {
+                item.last_bytes = poll.downloaded_bytes
+                item.last_progress_ms = std.num.max(now_ms, 1u64)
+                item.last_speed_bps = speed
+                update_pack_status(mut ctrl, item.pack_id, core_protocol.ModelStatus.Downloading, prog, speed, false)
+                emit_notif<ModelDownloadProgressEvent>("model.download_progress", ModelDownloadProgressEvent {
+                    pack_id: item.pack_id.clone()
+                    status: core_protocol.ModelStatus.Downloading
+                    downloaded_bytes: poll.downloaded_bytes
+                    total_bytes: total
+                    speed_bps: speed
+                })
+            }
+            let pct = std.num.min((prog.to_f64() * 100.0).to_u64(), 100u64)
+            let is_aux = item.pack_id == "silero_vad" || item.pack_id == "tinylid" || item.pack_id == "tinypar"
+            if tray_pack_id == "" || (!is_aux && !saw_primary_asr) {
+                tray_pack_id = item.pack_id.clone()
+                tray_pct = pct
+                if !is_aux { saw_primary_asr = true }
+            }
+            remaining.push(move item)
+            continue
+        }
+
+        // Download finished -> verify SHA-256 & gunzip via pure-Blood core_models.verify_and_unpack!
+        emit_notif<ModelDownloadProgressEvent>("model.download_progress", ModelDownloadProgressEvent {
+            pack_id: item.pack_id.clone()
+            status: core_protocol.ModelStatus.Verifying
+            downloaded_bytes: total
+            total_bytes: total
+            speed_bps: 0u64
+        })
+        let unpacked = core_models.verify_and_unpack(
+            poll.gz_bytes.view_of(),
+            item.expected_sha256,
+            core_models.DEFAULT_MAX_MODEL_UNPACK_BYTES,
+        ) catch {
+            me => {
+                update_pack_status(mut ctrl, item.pack_id, core_protocol.ModelStatus.Error, 0.0f32, 0u64, false)
+                ctrl.dictation.last_error = .Some(core_protocol.DictationError {
+                    code: "MODEL_CORRUPT"
+                    message: "$me"
+                    action: .Some("retry_download")
+                })
+                emit_notif<ModelDownloadProgressEvent>("model.download_progress", ModelDownloadProgressEvent {
+                    pack_id: item.pack_id.clone()
+                    status: core_protocol.ModelStatus.Error
+                    downloaded_bytes: total
+                    total_bytes: total
+                    speed_bps: 0u64
+                })
+                continue
+            }
+        }
+
+        let mdir = models_dir_of(ctrl.store.data_dir)
+        let write_ok = try {
+            std.sys.Fs.make_dir_all(mdir)?
+            let dest = std.path.join(mdir, item.unpacked_filename)
+            let tmp = "${dest}.tmp"
+            std.sys.Fs.write(tmp, unpacked)?
+            std.sys.Fs.rename(tmp, dest)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if write_ok {
+            update_pack_status(mut ctrl, item.pack_id, core_protocol.ModelStatus.Installed, 1.0f32, 0u64, true)
+            if item.pack_id == "tinylid" || item.pack_id == "silero_vad" { try_load_lid(mut ctrl) }
+            emit_notif<ModelDownloadProgressEvent>("model.download_progress", ModelDownloadProgressEvent {
+                pack_id: item.pack_id.clone()
+                status: core_protocol.ModelStatus.Installed
+                downloaded_bytes: total
+                total_bytes: total
+                speed_bps: 0u64
+            })
+            clear_stale_error_if_idle(mut ctrl)
+        } else {
+            update_pack_status(mut ctrl, item.pack_id, core_protocol.ModelStatus.Error, 0.0f32, 0u64, false)
+        }
+    }
+    ctrl.active_downloads = move remaining
+
+    // Keep native tray tooltip live with background download progress, resetting when done.
+    if ctrl.active_downloads.len() > 0u64 && tray_pack_id != "" {
+        if !ctrl.dictating {
+            let tip = "Bloodhush — Downloading ${tray_pack_id} (${tray_pct}%)"
+            if tip != ctrl.last_dl_tray_tooltip {
+                ctrl.last_dl_tray_tooltip = tip.clone()
+                DesktopHost.set_tray_state(TrayStatus.Processing, tip)
+            }
+        }
+    } else if ctrl.last_dl_tray_tooltip != "" {
+        ctrl.last_dl_tray_tooltip = ""
+        if !ctrl.dictating {
+            DesktopHost.set_tray_state(TrayStatus.Idle, "Bloodhush — Ready")
+        }
+    }
+}
+
+/// Real-time factor label (`"12.5× RT"`) from audio position vs wall-clock time.
+pub fn rtf_label(position_sec: f32, wall_ms: u64) -> str {
+    if wall_ms == 0u64 || position_sec <= 0.0f32 { return "0× RT" }
+    let x10 = (position_sec.to_f64() * 10_000.0 / wall_ms.to_f64()).to_u64()
+    "${x10 / 10u64}.${x10 % 10u64}× RT"
+}
+
+/// File steps per poll tick: keeps the main thread responsive while streaming
+/// `tinyasr_file_*` (each step pushes one PCM chunk and drains word batches).
+priv const FILE_STEPS_PER_TICK: u64 = 2u64
+
+priv fn emit_file_progress(job: QueuedFileJob, status: str, progress: f32, now_ms: u64, error: Option<str>, transcript_id: Option<str>) needs { DesktopHost } {
+    let wall = if now_ms >= job.started_ms { now_ms - job.started_ms } else { 0u64 }
+    emit_notif<FileJobProgressEvent>("file.job_progress", FileJobProgressEvent {
+        job_id: job.job_id.clone()
+        filename: std.path.file_name(job.path) ?? job.path.clone()
+        status: status.clone()
+        progress
+        position_sec: job.position_sec
+        rtf_speed: rtf_label(job.position_sec, wall)
+        detected_lang: job.detected_lang.clone()
+        transcript_id: transcript_id.clone()
+        error: error.clone()
+    })
+}
+
+priv fn tick_file_jobs(
+    mut ctrl: LedeController,
+    now_ms: u64,
+) needs { std.sys.Fs, std.sys.Clock, DesktopHost, AsrEngine } {
+    if ctrl.file_jobs.len() == 0u64 { return }
+    let jobs = std.mem.replace(mut ctrl.file_jobs, [])
+    let remaining: Vec<QueuedFileJob> = []
+    let budget = FILE_STEPS_PER_TICK
+    for job in jobs {
+        let j = job.clone()
+        if j.cancelled {
+            if j.handle is .Some(h) { AsrEngine.file_cancel(h) }
+            emit_file_progress(j, "cancelled", 0.0f32, now_ms, .None, .None)
+            DesktopHost.cleanup_upload(j.path)
+            continue
+        }
+        if budget == 0u64 {
+            remaining.push(move j)
+            continue
+        }
+        let prof = core_context.match_profile(ctrl.store.settings.profiles.view_of(), "", "", "", .Some(j.profile_id.clone()))
+        if j.handle is .None {
+            let asr = ctrl.store.settings.asr.clone()
+            // File Auto-LID: TinyLID over the WAV's first 30 s speech, restricted to the candidates.
+            let lang = if j.lang == "auto" {
+                if asr.enable_tinylid { try_load_lid(mut ctrl) }
+                let detected: Option<(str, f32)> = if ctrl.lid_ready {
+                    AsrEngine.detect_wav_language(j.path, lid_candidates_csv(ctrl)) ?? .None
+                } else {
+                    .None
+                }
+                match detected {
+                    .Some((l, _p)) => {
+                        let canon = core_models.canonical_tinyasr_lang(l)
+                        j.detected_lang = .Some(canon.clone())
+                        canon
+                    }
+                    .None => LID_FALLBACK_LANG
+                }
+            } else {
+                core_models.canonical_tinyasr_lang(j.lang)
+            }
+            let pack_id = pack_id_for_lang(lang)
+            let _ = ensure_pack_loaded(ctrl, pack_id)
+            let phrases = core_context.build_tinyasr_context_phrases(
+                ctrl.store.settings.dictionary.view_of(),
+                prof.id,
+                64u64,
+            )
+            let cfg = AsrFileConfig {
+                pack_id
+                wav_path: j.path.clone()
+                lang
+                beam: std.num.clamp(asr.beam, 1u32, 4u32)
+                ctx_title: std.text.join(phrases, "\n")
+                ctx_description: asr.context_description.clone()
+                ctx_caption: std.path.file_name(j.path) ?? ""
+                ctx_phrases: move phrases
+                ctx_score: asr.context_score
+            }
+            let h = AsrEngine.file_start(cfg) catch {
+                e => {
+                    emit_file_progress(j, "error", 0.0f32, now_ms, .Some("$e"), .None)
+                    DesktopHost.cleanup_upload(j.path)
+                    continue
+                }
+            }
+            j.handle = .Some(h)
+            j.started_ms = now_ms
+        }
+        let .Some(handle) = j.handle else { continue }
+        budget -= 1u64
+        let st = AsrEngine.file_step(handle) catch {
+            e => {
+                AsrEngine.file_cancel(handle)
+                emit_file_progress(j, "error", 0.0f32, now_ms, .Some("$e"), .None)
+                DesktopHost.cleanup_upload(j.path)
+                continue
+            }
+        }
+        if st.detected_lang is .Some(dl) { j.detected_lang = .Some(dl.clone()) }
+        if st.duration_sec > 0.0f32 { j.duration_sec = st.duration_sec }
+        j.position_sec = st.position_sec
+        if st.replaced {
+            j.words = st.words_delta.clone()
+            j.text = st.text_delta.clone()
+        } else {
+            for w in st.words_delta { j.words.push(w.clone()) }
+            if st.text_delta != "" {
+                if j.text != "" && !j.text.ends_with("\n") && !st.text_delta.starts_with("\n") { j.text.push(" ") }
+                j.text.push(st.text_delta)
+            }
+        }
+        if !st.done {
+            emit_file_progress(j, "running", st.progress, now_ms, .None, .None)
+            remaining.push(move j)
+            continue
+        }
+        finish_file_job(mut ctrl, j, prof, now_ms)
+    }
+    // Jobs enqueued while ticking (none today) keep FIFO order behind the in-flight ones.
+    remaining.append_move(std.mem.replace(mut ctrl.file_jobs, []))
+    ctrl.file_jobs = move remaining
+}
+
+priv fn finish_file_job(
+    mut ctrl: LedeController,
+    job: QueuedFileJob,
+    prof: core_protocol.ContextProfile,
+    now_ms: u64,
+) needs { std.sys.Fs, std.sys.Clock, DesktopHost } {
+    let raw = if job.words.len() > 0u64 { join_word_timestamps(job.words.view_of()).trim() } else { job.text.trim() }
+    let cleaned = core_context.post_process(
+        raw,
+        prof,
+        ctrl.store.settings.dictionary.view_of(),
+        ctrl.store.settings.snippets.view_of(),
+    )
+    let lang = match job.detected_lang {
+        .Some(l) => l.clone()
+        .None => if job.lang == "auto" { LID_FALLBACK_LANG } else { core_models.canonical_tinyasr_lang(job.lang) }
+    }
+    let last_word_ms = if job.words.len() > 0u64 { job.words[job.words.len() - 1u64].end_ms } else { 0u64 }
+    let dur_sec = if job.duration_sec > job.position_sec { job.duration_sec } else { job.position_sec }
+    let duration_ms = std.num.max((dur_sec.to_f64() * 1000.0).to_u64(), last_word_ms)
+    let rtl = core_models.is_rtl_language(lang)
+    let tr_id = "tr-${ctrl.next_transcript_seq}"
+    ctrl.next_transcript_seq += 1u64
+    let rec = core_protocol.TranscriptRecord {
+        id: tr_id.clone()
+        created_at_ms: wall_epoch_ms(now_ms)
+        duration_ms
+        source: "file"
+        lang: lang.clone()
+        rtl
+        profile_id: prof.id.clone()
+        raw_text: raw
+        cleaned_text: cleaned.clone()
+        word_count: core_context.count_words(cleaned)
+        starred: false
+        injected: false
+        segments: segments_from_words(job.words.view_of(), cleaned, duration_ms)
+        words: job.words.clone()
+    }
+    try {
+        ctrl.store.append_transcript(move rec)?
+    } catch {
+        e => {
+            ctrl.dictation.last_error = .Some(core_protocol.DictationError {
+                code: "STORE_WRITE_FAILED"
+                message: "$e"
+            })
+        }
+    }
+    let done_job = job.clone()
+    done_job.detected_lang = .Some(lang)
+    emit_file_progress(done_job, "done", 1.0f32, now_ms, .None, .Some(tr_id))
+    DesktopHost.cleanup_upload(job.path)
+}

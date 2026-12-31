@@ -1,0 +1,398 @@
+name: Bloodhush Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Optional tag name (e.g. v1.0.0) to publish a release on manual dispatch; leave blank for dry-run build"
+        required: false
+        default: ""
+      prerelease:
+        description: "Mark release as prerelease"
+        type: boolean
+        required: false
+        default: false
+
+concurrency:
+  group: bloodhush-release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: "0.0.28"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  macos-arm64:
+    name: Package macOS arm64 (DMG + tar.gz)
+    runs-on: macos-15
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: The public address is set and the tag matches the app version
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.tag_name != ''
+        env:
+          TAG: ${{ inputs.tag_name || github.ref_name }}
+        run: |
+          ./scripts/set-repo.sh --check
+          VERSION="$(sed -n 's/^pub const LEDE_VERSION: str = "\(.*\)"/\1/p' packages/lede_app/src/main.blood)"
+          test "${TAG%%-*}" = "v$VERSION" || { echo "Tag $TAG, but the app says $VERSION" >&2; exit 1; }
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | BLOOD_VERSION="${BLOOD_VERSION}" sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Test native/host Rust crate
+        working-directory: native/host
+        run: cargo test
+
+      - name: Stage liblede_host.a + lede_host.h
+        run: ./scripts/stage-native.sh
+
+      - name: Blood check, lint & test
+        run: |
+          blood check
+          blood lint
+          blood test
+
+      - name: Build Bloodhush macOS executable
+        run: |
+          mkdir -p out
+          blood build lede_app.main -o out/bloodhush
+
+      - name: Setup temporary macOS signing keychain (if secrets configured)
+        env:
+          APPLE_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_KEYCHAIN_PASSWORD: ${{ secrets.APPLE_KEYCHAIN_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${APPLE_CERTIFICATE_P12_BASE64:-}" ] || [ -z "${APPLE_CERTIFICATE_PASSWORD:-}" ]; then
+            echo "Developer ID secrets absent; package-macos.sh will use ad-hoc signing."
+            exit 0
+          fi
+          KEYCHAIN_PATH="${RUNNER_TEMP}/bloodhush-build.keychain-db"
+          CERT_PATH="${RUNNER_TEMP}/bloodhush-dev-id.p12"
+          TMP_PW="${APPLE_KEYCHAIN_PASSWORD:-$(openssl rand -hex 24)}"
+          echo "::add-mask::${TMP_PW}"
+          echo "LEDE_KEYCHAIN_PATH=${KEYCHAIN_PATH}" >> "${GITHUB_ENV}"
+          echo "${APPLE_CERTIFICATE_P12_BASE64}" | base64 --decode > "${CERT_PATH}"
+          security create-keychain -p "${TMP_PW}" "${KEYCHAIN_PATH}"
+          security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
+          security unlock-keychain -p "${TMP_PW}" "${KEYCHAIN_PATH}"
+          security import "${CERT_PATH}" -k "${KEYCHAIN_PATH}" -P "${APPLE_CERTIFICATE_PASSWORD}" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${TMP_PW}" "${KEYCHAIN_PATH}"
+          security list-keychains -d user -s "${KEYCHAIN_PATH}" login.keychain-db
+          rm -f "${CERT_PATH}"
+          if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            echo "CODESIGN_IDENTITY=${APPLE_SIGNING_IDENTITY}" >> "${GITHUB_ENV}"
+          fi
+
+      - name: Package Bloodhush.app, DMG, and tar.gz
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_NOTARY_KEYCHAIN_PROFILE: ${{ secrets.APPLE_NOTARY_KEYCHAIN_PROFILE }}
+        run: ./scripts/package-macos.sh
+
+      - name: Clean up temporary macOS signing keychain
+        if: always()
+        run: |
+          rm -f "${RUNNER_TEMP}/bloodhush-dev-id.p12"
+          KEYCHAIN_PATH="${LEDE_KEYCHAIN_PATH:-${RUNNER_TEMP}/bloodhush-build.keychain-db}"
+          if [ -f "${KEYCHAIN_PATH}" ]; then
+            security delete-keychain "${KEYCHAIN_PATH}" || true
+          fi
+          security list-keychains -d user -s login.keychain-db || true
+
+      - name: Verify macOS bundle, DMG, and SHA-256
+        run: |
+          out/Bloodhush.app/Contents/MacOS/bloodhush --self-test
+          hdiutil verify out/Bloodhush-macos-arm64.dmg
+          (cd out && shasum -a 256 -c SHA256SUMS.txt)
+
+      - name: Upload macOS release assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-macos-arm64
+          path: |
+            out/Bloodhush-macos-arm64.dmg
+            out/Bloodhush-macos-arm64.tar.gz
+          if-no-files-found: error
+
+  linux-x64:
+    name: Package Linux x86_64 (tar.gz)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Linux toolchain & audio headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libasound2-dev
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | BLOOD_VERSION="${BLOOD_VERSION}" sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Test native/host Rust crate
+        working-directory: native/host
+        run: cargo test
+
+      - name: Stage liblede_host.a + lede_host.h
+        run: ./scripts/stage-native.sh
+
+      - name: Blood check, lint & test
+        run: |
+          blood check
+          blood lint
+          blood test
+
+      - name: Build Bloodhush Linux executable
+        run: |
+          mkdir -p out
+          blood build lede_app.main -o out/bloodhush
+
+      - name: Package Linux tarball
+        run: ./scripts/package-linux.sh
+
+      - name: Verify Linux binary and SHA-256
+        run: |
+          out/bloodhush --self-test
+          tar -tzf out/bloodhush-linux-x86_64.tar.gz | head -n 30
+          (cd out && sha256sum -c SHA256SUMS.txt)
+
+      - name: Upload Linux release assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-linux-x86_64
+          path: out/bloodhush-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  windows-x64:
+    name: Package Windows x86_64 (zip)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -UseBasicParsing -Uri "https://blood-lang.org/install.ps1" -OutFile "$env:TEMP\blood-install.ps1"
+          pwsh -File "$env:TEMP\blood-install.ps1" -Version "${{ env.BLOOD_VERSION }}" -NoPathUpdate
+          $bloodBin = Join-Path $env:LOCALAPPDATA "Programs\Blood\bin"
+          Add-Content -Path $env:GITHUB_PATH -Value $bloodBin
+          & (Join-Path $bloodBin "blood.exe") --version
+
+      - name: Test native/host Rust crate
+        working-directory: native/host
+        shell: pwsh
+        run: cargo test
+
+      - name: Stage lede_host.lib + lede_host.h
+        shell: pwsh
+        run: pwsh -File scripts/stage-native.ps1
+
+      - name: Blood check, lint & test
+        shell: pwsh
+        run: |
+          blood check
+          blood lint
+          blood test
+
+      - name: Build Bloodhush Windows executable (experimental 0.x)
+        id: build_exe
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          blood build lede_app.main -o out\bloodhush.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Item out\bloodhush.exe
+
+      - name: Build liblede_core Windows cdylib fallback
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          blood build lede_core --emit cdylib --emit-header out\lede_core.h -o out\liblede_core.dll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Item out\liblede_core.dll, out\lede_core.h
+
+      - name: Package Windows zip
+        shell: pwsh
+        run: |
+          if (-not (Test-Path out\bloodhush.exe)) {
+            Write-Error "bloodhush.exe was not built, and a zip without the app is of no use to anybody"
+            exit 1
+          }
+          pwsh -File scripts/package-windows.ps1
+
+      - name: Upload Windows release assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-windows-x86_64
+          path: out/bloodhush-windows-x86_64.zip
+          if-no-files-found: error
+
+  publish-release:
+    name: Aggregate SHA256SUMS & Publish GitHub Release
+    needs: [macos-arm64, linux-x64, windows-x64]
+    # Linux and Windows are extras that nobody has tried on a real machine: they must not hold back the Mac release
+    if: ${{ !cancelled() && needs.macos-arm64.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download all platform release assets
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: release-*
+          merge-multiple: true
+
+      - name: Generate and verify aggregated SHA256SUMS.txt
+        run: |
+          cd dist
+          for f in Bloodhush-macos-arm64.dmg Bloodhush-macos-arm64.tar.gz; do
+            test -f "$f" || { echo "Missing required release asset: $f" >&2; exit 1; }
+          done
+          for f in bloodhush-linux-x86_64.tar.gz bloodhush-windows-x86_64.zip; do
+            test -f "$f" || echo "::warning::$f was not built and is not in this release"
+          done
+          rm -f SHA256SUMS.txt
+          LC_ALL=C sha256sum $(ls -1 | sort) > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          ls -lh
+          cat SHA256SUMS.txt
+
+      - name: Render Homebrew cask formula
+        env:
+          IS_TAG_REF: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag_name }}
+        run: |
+          set -euo pipefail
+          test -f packaging/homebrew/bloodhush.rb
+          if [ "$IS_TAG_REF" = "true" ]; then
+            RAW_TAG="$REF_NAME"
+          elif [ -n "${INPUT_TAG:-}" ]; then
+            RAW_TAG="$INPUT_TAG"
+          else
+            RAW_TAG="v$(python3 -c 'import pathlib, re; m = re.search(r"version\s*=\s*\"([^\"]+)\"", pathlib.Path("packages/lede_app/package.blood").read_text()) or re.search(r"version:\s*\"([^\"]+)\"", pathlib.Path("packages/lede_app/package.blood").read_text()); print(m.group(1) if m else "1.0.0")')"
+          fi
+          VERSION="${RAW_TAG#v}"
+          DMG_SHA256="$(awk '$2 == "Bloodhush-macos-arm64.dmg" {print $1}' dist/SHA256SUMS.txt)"
+          python3 - "$VERSION" "$DMG_SHA256" "$GITHUB_REPOSITORY" <<'PY'
+          import pathlib, re, sys
+          version, dmg_sha, repo = sys.argv[1], sys.argv[2], sys.argv[3]
+          if not re.fullmatch(r"[0-9a-f]{64}", dmg_sha):
+              sys.exit(f"Invalid DMG SHA-256: {dmg_sha!r}")
+          if not re.fullmatch(r"[^/\s]+/[^/\s]+", repo):
+              sys.exit(f"Invalid GITHUB_REPOSITORY: {repo!r}")
+          tpl = pathlib.Path("packaging/homebrew/bloodhush.rb").read_text(encoding="utf-8")
+          rendered = (
+              tpl.replace("__VERSION__", version)
+                 .replace("__DMG_SHA256__", dmg_sha)
+                 .replace("__REPO__", repo)
+          )
+          for token in ("__REPO__", "__VERSION__", "__DMG_SHA256__", "YOUR-ORG"):
+              if token in rendered:
+                  sys.exit(f"Unreplaced placeholder {token!r} remains in rendered bloodhush.rb")
+          out = pathlib.Path("dist/bloodhush.rb")
+          out.write_text(rendered, encoding="utf-8")
+          print(f"Rendered {out} (repo={repo}, version={version}, sha256={dmg_sha})")
+          PY
+
+      - name: Upload aggregated release bundle (for dry-run inspection)
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-dist
+          path: dist/
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.tag_name != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IS_TAG_REF: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag_name }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if [ "$IS_TAG_REF" = "true" ]; then
+            TAG="$REF_NAME"
+          else
+            TAG="$INPUT_TAG"
+          fi
+          if ! [[ "$TAG" =~ ^v[0-9A-Za-z._+-]+$ ]]; then
+            echo "Invalid release tag: $TAG" >&2
+            exit 1
+          fi
+          FLAGS=(--repo "$GITHUB_REPOSITORY" --title "Bloodhush ${TAG#v}" --generate-notes)
+          if [ "$INPUT_PRERELEASE" = "true" ] || [[ "$TAG" == *-* ]]; then
+            FLAGS+=(--prerelease)
+          fi
+          if [ "$IS_TAG_REF" != "true" ]; then
+            FLAGS+=(--target "$GITHUB_SHA")
+          fi
+          NOTES_FILE="$(mktemp)"
+          trap 'rm -f "$NOTES_FILE"' EXIT
+          cat > "$NOTES_FILE" <<'EOF'
+          Dictation that stays on your computer. Bloodhush is written in Blood and hears with TinyASR: 75 languages, one download of about 30 to 38 MiB each, no account, no telemetry.
+
+          ### Download
+          - **Mac with Apple silicon, macOS 15 or later:** `Bloodhush-macos-arm64.dmg`
+
+          If files for Linux or Windows are attached, they were built but never tried on a real machine.
+
+          ### Opening it the first time
+          This build is not notarized by Apple, so macOS stops it once.
+          1. Drag Bloodhush to Applications and open it. Press **Done** on the warning.
+          2. Open System Settings, Privacy & Security, scroll down and press **Open Anyway**.
+          3. Allow the microphone, Input Monitoring (for the key) and Accessibility (to paste at your cursor).
+
+          ### Updating
+          Quit Bloodhush and replace it in Applications. macOS treats it as a new app: if the key or pasting stops working, remove Bloodhush from Accessibility and Input Monitoring in Privacy & Security and allow it again. Your texts, settings and languages stay.
+
+          ### Checksums
+          `shasum -a 256 -c SHA256SUMS.txt --ignore-missing`
+
+          Bloodhush is an independent project, not made or endorsed by Telegram, the authors of TinyASR or the makers of Blood.
+          EOF
+          FLAGS+=(--notes-file "$NOTES_FILE")
+          shopt -s nullglob
+          ASSETS=(dist/*)
+          if [ "${#ASSETS[@]}" -eq 0 ]; then
+            echo "No release assets found in dist/" >&2
+            exit 1
+          fi
+          gh release create "$TAG" "${ASSETS[@]}" "${FLAGS[@]}"

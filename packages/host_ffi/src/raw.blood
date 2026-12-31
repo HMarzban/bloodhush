@@ -1,0 +1,551 @@
+/// Verbatim Blood FFI bindings for `packages/host_ffi/native/include/lede_host.h` (`liblede_host.a`).
+/// Poll-only C99 ABI: ZERO foreign-thread callbacks, ZERO `std.Unsafe`.
+namespace host_ffi
+
+// ---- Status / result codes ----
+pub const LEDE_OK: i32 = 0i32
+pub const LEDE_INJECT_CLIPBOARD_ONLY: i32 = 1i32
+pub const LEDE_INJECT_COPIED_ELEVATED: i32 = 2i32
+pub const LEDE_INJECT_COPIED_WAYLAND: i32 = 3i32
+pub const LEDE_INJECT_SECURE_INPUT: i32 = 5i32
+pub const LEDE_INJECT_FLAG_TERMINAL_SHIFT: u32 = 1u32
+pub const LEDE_INJECT_FLAG_KEEP_CLIPBOARD: u32 = 2u32
+pub const LEDE_ERR_INVALID_ARG: i32 = -1i32
+pub const LEDE_ERR_BUF_TOO_SMALL: i32 = -2i32
+pub const LEDE_ERR_PERMISSION_DENIED: i32 = -3i32
+pub const LEDE_ERR_DEVICE_UNAVAIL: i32 = -4i32
+pub const LEDE_ERR_UNSUPPORTED: i32 = -5i32
+pub const LEDE_ERR_IO: i32 = -6i32
+pub const LEDE_ERR_CORRUPT: i32 = -7i32
+pub const LEDE_ERR_INTERNAL: i32 = -8i32
+pub const LEDE_ERR_NETWORK: i32 = -9i32
+pub const LEDE_ERR_NO_SPACE: i32 = -10i32
+
+// ---- Platform IDs ----
+pub const LEDE_PLATFORM_MACOS: i32 = 1i32
+pub const LEDE_PLATFORM_LINUX: i32 = 2i32
+pub const LEDE_PLATFORM_WINDOWS: i32 = 3i32
+pub const LEDE_PLATFORM_LINUX_WAYLAND: i32 = 4i32
+
+// ---- Permission kinds & states ----
+pub const LEDE_PERM_MIC: i32 = 0i32
+pub const LEDE_PERM_ACCESSIBILITY: i32 = 1i32
+pub const LEDE_PERM_INPUT_MONITOR: i32 = 2i32
+pub const LEDE_PERM_SYSTEM_AUDIO: i32 = 3i32
+
+pub const LEDE_PERM_UNKNOWN: i32 = 0i32
+pub const LEDE_PERM_GRANTED: i32 = 1i32
+pub const LEDE_PERM_DENIED: i32 = 2i32
+pub const LEDE_PERM_NOT_REQUIRED: i32 = 3i32
+
+// ---- WebView targets ----
+pub const LEDE_TARGET_ALL: i32 = 0i32
+pub const LEDE_TARGET_STUDIO: i32 = 1i32
+pub const LEDE_TARGET_HUD: i32 = 2i32
+pub const LEDE_TARGET_VISIBLE_ONLY: i32 = 4i32
+
+// ---- Mic policies, audio capture states, earcons, login items & codesign ----
+pub const LEDE_MIC_POLICY_SYSTEM_DEFAULT: i32 = 0i32
+pub const LEDE_MIC_POLICY_PREFER_NON_BT: i32 = 1i32
+pub const LEDE_MIC_POLICY_EXPLICIT: i32 = 2i32
+
+pub const LEDE_AUDIO_STATE_STOPPED: i32 = 0i32
+pub const LEDE_AUDIO_STATE_CONNECTING: i32 = 1i32
+pub const LEDE_AUDIO_STATE_LIVE: i32 = 2i32
+pub const LEDE_AUDIO_STATE_STALLED: i32 = 3i32
+
+pub const LEDE_EARCON_START: i32 = 1i32
+pub const LEDE_EARCON_COMMIT: i32 = 2i32
+pub const LEDE_EARCON_CANCEL: i32 = 3i32
+pub const LEDE_EARCON_ERROR: i32 = 4i32
+
+pub const LEDE_LOGIN_NOT_REGISTERED: i32 = 0i32
+pub const LEDE_LOGIN_ENABLED: i32 = 1i32
+pub const LEDE_LOGIN_REQUIRES_APPROVAL: i32 = 2i32
+
+pub const LEDE_CODESIGN_UNSIGNED: i32 = 0i32
+pub const LEDE_CODESIGN_ADHOC: i32 = 1i32
+pub const LEDE_CODESIGN_DEVELOPER_ID: i32 = 2i32
+
+// ---- Native window chrome actions ----
+pub const LEDE_WIN_ACTION_DRAG: i32 = 0i32
+pub const LEDE_WIN_ACTION_ZOOM: i32 = 1i32
+pub const LEDE_WIN_ACTION_MINIMIZE: i32 = 2i32
+pub const LEDE_WIN_ACTION_CLOSE: i32 = 3i32
+
+// ---- Tray states & commands ----
+pub const LEDE_TRAY_IDLE: i32 = 0i32
+pub const LEDE_TRAY_LISTENING: i32 = 1i32
+pub const LEDE_TRAY_PROCESSING: i32 = 2i32
+pub const LEDE_TRAY_MEETING: i32 = 3i32
+pub const LEDE_TRAY_ERROR: i32 = 4i32
+
+pub const LEDE_TRAY_CMD_OPEN_STUDIO: u32 = 1u32
+pub const LEDE_TRAY_CMD_TOGGLE_DICTATION: u32 = 2u32
+pub const LEDE_TRAY_CMD_TOGGLE_HUD: u32 = 3u32
+pub const LEDE_TRAY_CMD_QUIT: u32 = 4u32
+
+// ---- Raw key event kinds & modifier bits ----
+pub const LEDE_KEY_DOWN: u8 = 1u8
+pub const LEDE_KEY_UP: u8 = 2u8
+pub const LEDE_KEY_FLAGS: u8 = 3u8
+
+pub const LEDE_MOD_LSHIFT: u32 = 1u32
+pub const LEDE_MOD_RSHIFT: u32 = 2u32
+pub const LEDE_MOD_LCTRL: u32 = 4u32
+pub const LEDE_MOD_RCTRL: u32 = 8u32
+pub const LEDE_MOD_LALT: u32 = 16u32
+pub const LEDE_MOD_RALT: u32 = 32u32
+pub const LEDE_MOD_LMETA: u32 = 64u32
+pub const LEDE_MOD_RMETA: u32 = 128u32
+pub const LEDE_MOD_FN: u32 = 256u32
+
+// ---- Download states ----
+pub const LEDE_DL_PENDING: u32 = 0u32
+pub const LEDE_DL_RUNNING: u32 = 1u32
+pub const LEDE_DL_VERIFYING: u32 = 2u32
+pub const LEDE_DL_DONE: u32 = 3u32
+pub const LEDE_DL_FAILED: u32 = 4u32
+pub const LEDE_DL_CANCELLED: u32 = 5u32
+
+// ---- Opaque handles (`priv raw: u64` per Blood FFI handle rules) ----
+@repr(transparent)
+@derive(Copy, Eq)
+pub struct AsrModelsHandle { priv raw: u64 }
+
+@repr(transparent)
+@derive(Copy, Eq)
+pub struct AsrSessionHandle { priv raw: u64 }
+
+@repr(transparent)
+@derive(Copy, Eq)
+pub struct AsrFileHandle { priv raw: u64 }
+
+@repr(transparent)
+@derive(Copy, Eq)
+pub struct AsrMediaDecoderHandle { priv raw: u64 }
+
+@repr(transparent)
+@derive(Copy, Eq)
+pub struct LidModelHandle { priv raw: u64 }
+
+@repr(transparent)
+@derive(Copy, Eq)
+pub struct ShimCtxHandle { priv raw: u64 }
+
+// ---- Flat POD C99 structs ----
+@repr(C)
+pub struct LedeAudioLevelsC {
+    pub rms: f32 = 0.0f32
+    pub peak: f32 = 0.0f32
+    pub bands: [f32; 16] = [0.0f32; 16]
+}
+
+@repr(C)
+@derive(Copy)
+pub struct LedeKeyEventC {
+    pub kind: u8 = 0u8
+    pub is_repeat: u8 = 0u8
+    pub raw_keycode: u16 = 0u16
+    pub modifiers: u32 = 0u32
+    pub timestamp_ms: u64 = 0u64
+}
+
+@repr(C)
+@derive(Copy)
+pub struct LedeDownloadStatusC {
+    pub state: u32 = 0u32
+    pub error_code: i32 = 0i32
+    pub bytes_downloaded: u64 = 0u64
+    pub total_bytes: u64 = 0u64
+}
+
+// ---- Unified C99 extern service (`liblede_host.a`) ----
+pub shareable extern service HostRaw {
+    // 1. TinyASR v10 & TinyLID wrappers
+    fn tinyasr_version() -> u32 = "tinyasr_version"
+    fn asr_version() -> u32 = "lede_asr_version"
+    fn asr_load(asr: [u8], vad: [u8], mut err: [u8]) -> Option<AsrModelsHandle> = "lede_asr_load"
+    fn asr_load_file(asr_path: std.ffi.CStr, vad_path: std.ffi.CStr, mut err: [u8]) -> Option<AsrModelsHandle> = "lede_asr_load_file"
+    fn asr_set_para_file(m: AsrModelsHandle, para_path: Option<std.ffi.CStr>, mut err: [u8]) -> i32 = "lede_asr_set_para_file"
+    fn asr_set_threads(m: AsrModelsHandle, threads: u32) = "lede_asr_set_threads"
+    fn asr_perf_cores() -> u32 = "lede_asr_perf_cores"
+    fn asr_use_gcd_pool(m: AsrModelsHandle, threads: u32) -> i32 = "lede_asr_use_gcd_pool"
+    fn asr_chunk_ms(m: AsrModelsHandle) -> u32 = "lede_asr_chunk_ms"
+    fn asr_lang_count(m: AsrModelsHandle) -> u32 = "lede_asr_lang_count"
+    fn asr_lang(m: AsrModelsHandle, index: u32, mut out: [u8]) -> i32 = "lede_asr_lang"
+    fn asr_free(m: AsrModelsHandle) = "lede_asr_free"
+
+    fn asr_session_new(m: AsrModelsHandle, lang: std.ffi.CStr, beam: u32, low_cpu: i32, mut err: [u8]) -> Option<AsrSessionHandle> = "lede_asr_session_new"
+    fn asr_session_set_context(s: AsrSessionHandle, title: Option<std.ffi.CStr>, description: Option<std.ffi.CStr>, caption: Option<std.ffi.CStr>, phrases_nl_utf8: Option<std.ffi.CStr>, score: f32) = "lede_asr_session_set_context"
+    fn asr_session_push(s: AsrSessionHandle, pcm: [f32], mut json_out: [u8], mut needed_out: std.ffi.CSize) -> i32 = "lede_asr_session_push"
+    fn asr_session_finish(s: AsrSessionHandle, mut json_out: [u8], mut needed_out: std.ffi.CSize) -> i32 = "lede_asr_session_finish"
+    fn asr_session_read_last_json(s: AsrSessionHandle, mut json_out: [u8], mut needed_out: std.ffi.CSize) -> i32 = "lede_asr_session_read_last_json"
+    fn asr_session_lang(s: AsrSessionHandle, mut out: [u8]) -> i32 = "lede_asr_session_lang"
+    fn asr_session_free(s: AsrSessionHandle) = "lede_asr_session_free"
+
+    fn asr_file_new(m: AsrModelsHandle, lang: std.ffi.CStr, beam: u32, mut err: [u8]) -> Option<AsrFileHandle> = "lede_asr_file_new"
+    fn asr_file_set_context(f: AsrFileHandle, title: Option<std.ffi.CStr>, description: Option<std.ffi.CStr>, caption: Option<std.ffi.CStr>, phrases_nl_utf8: Option<std.ffi.CStr>, score: f32) = "lede_asr_file_set_context"
+    fn asr_file_push(f: AsrFileHandle, pcm: [f32]) = "lede_asr_file_push"
+    fn asr_file_finish(f: AsrFileHandle) = "lede_asr_file_finish"
+    fn asr_file_next(f: AsrFileHandle, mut json_out: [u8], mut needed_out: std.ffi.CSize) -> i32 = "lede_asr_file_next"
+    fn asr_file_read_last_json(f: AsrFileHandle, mut json_out: [u8], mut needed_out: std.ffi.CSize) -> i32 = "lede_asr_file_read_last_json"
+    fn asr_file_progress(f: AsrFileHandle) -> f32 = "lede_asr_file_progress"
+    fn asr_file_position(f: AsrFileHandle) -> f32 = "lede_asr_file_position"
+    fn asr_file_lang(f: AsrFileHandle, mut out: [u8]) -> i32 = "lede_asr_file_lang"
+    fn asr_file_free(f: AsrFileHandle) = "lede_asr_file_free"
+
+    fn asr_load_wav_16k(wav_path: std.ffi.CStr, mut pcm_out: [f32], mut total_samples_out: std.ffi.CSize, mut err: [u8]) -> i32 = "lede_asr_load_wav_16k"
+    fn asr_media_open(path: std.ffi.CStr, mut duration_ms_out: u64, mut err: [u8]) -> Option<AsrMediaDecoderHandle> = "lede_asr_media_open"
+    fn asr_media_read(d: AsrMediaDecoderHandle, mut pcm_out: [f32], mut err: [u8]) -> i64 = "lede_asr_media_read"
+    fn asr_media_close(d: AsrMediaDecoderHandle) = "lede_asr_media_close"
+
+    fn lid_load_file(model_path: std.ffi.CStr, mut err: [u8]) -> Option<LidModelHandle> = "lede_lid_load_file"
+    fn lid_set_vad_file(m: LidModelHandle, vad_path: std.ffi.CStr, mut err: [u8]) -> i32 = "lede_lid_set_vad_file"
+    fn lid_set_threads(m: LidModelHandle, threads: u32) = "lede_lid_set_threads"
+    fn lid_use_gcd_pool(m: LidModelHandle, threads: u32) -> i32 = "lede_lid_use_gcd_pool"
+    fn lid_num_languages(m: LidModelHandle) -> u32 = "lede_lid_num_languages"
+    fn lid_language(m: LidModelHandle, index: u32, mut out: [u8]) -> i32 = "lede_lid_language"
+    fn lid_predict(m: LidModelHandle, audio: [f32], sample_rate: u32, exact: i32, mut probs_out: [f32]) -> i32 = "lede_lid_predict"
+    fn lid_predict_parallel(m: LidModelHandle, audio: [f32], sample_rate: u32, exact: i32, mut probs_out: [f32]) -> i32 = "lede_lid_predict_parallel"
+    fn lid_restrict(m: LidModelHandle, probs: [f32], langs: Option<std.ffi.CStr>, mut out: [f32]) -> i32 = "lede_lid_restrict"
+    fn lid_speech(m: LidModelHandle, audio: [f32], mut out: [f32]) -> i64 = "lede_lid_speech"
+    fn lid_log_mel(m: LidModelHandle, audio: [f32], sample_rate: u32, mut out: [f32]) -> i32 = "lede_lid_log_mel"
+    fn lid_detect(m: LidModelHandle, pcm: [f32], candidates: Option<std.ffi.CStr>, mut lang_out: [u8], mut p_out: f32) -> i32 = "lede_lid_detect"
+    fn lid_free(m: LidModelHandle) = "lede_lid_free"
+
+    // 2. Poll-only cross-platform OS shim
+    fn shim_ping() -> i32 = "lede_shim_ping"
+    fn shim_platform_id() -> i32 = "lede_shim_platform_id"
+    fn shim_monotonic_sec() -> f64 = "lede_shim_monotonic_sec"
+
+    fn shim_init(app_id: std.ffi.CStr, ui_dir: std.ffi.CStr) -> Option<ShimCtxHandle> = "lede_shim_init"
+    fn shim_prewarm(ctx: ShimCtxHandle) -> i32 = "lede_shim_prewarm"
+    fn shim_shutdown(ctx: ShimCtxHandle) = "lede_shim_shutdown"
+    fn shim_pump_events(ctx: ShimCtxHandle, timeout_ms: u32) -> i32 = "lede_shim_pump_events"
+
+    fn shim_app_data_dir(ctx: Option<ShimCtxHandle>, mut out: [u8]) -> i32 = "lede_shim_app_data_dir"
+    fn shim_app_cache_dir(ctx: ShimCtxHandle, mut out: [u8]) -> i32 = "lede_shim_app_cache_dir"
+
+    fn shim_perm_status(ctx: Option<ShimCtxHandle>, perm_kind: i32) -> i32 = "lede_shim_perm_status"
+    fn shim_perm_request(ctx: ShimCtxHandle, perm_kind: i32) -> i32 = "lede_shim_perm_request"
+    fn shim_perm_open_settings(ctx: ShimCtxHandle, perm_kind: i32) -> i32 = "lede_shim_perm_open_settings"
+
+    fn shim_webview_open_studio(ctx: ShimCtxHandle, width: i32, height: i32, title_utf8: std.ffi.CStr) -> i32 = "lede_shim_webview_open_studio"
+    fn shim_webview_show_studio(ctx: ShimCtxHandle, visible: i32) -> i32 = "lede_shim_webview_show_studio"
+    fn shim_window_action(ctx: ShimCtxHandle, action: i32) -> i32 = "lede_shim_window_action"
+    fn shim_webview_open_hud(ctx: ShimCtxHandle, x: i32, y: i32, width: i32, height: i32) -> i32 = "lede_shim_webview_open_hud"
+    fn shim_webview_set_hud(ctx: ShimCtxHandle, visible: i32, click_through: i32, x: i32, y: i32, width: i32, height: i32) -> i32 = "lede_shim_webview_set_hud"
+    fn shim_hud_set_anchor(ctx: ShimCtxHandle, anchor_mode: i32) -> i32 = "lede_shim_hud_set_anchor"
+    fn shim_webview_send(ctx: ShimCtxHandle, target: i32, json_utf8: std.ffi.CStr) -> i32 = "lede_shim_webview_send"
+    fn shim_ipc_poll(ctx: ShimCtxHandle, mut out: [u8], mut needed_out: std.ffi.CSize) -> i32 = "lede_shim_ipc_poll"
+
+    fn shim_http_start(ctx: ShimCtxHandle, port_hint: u16, mut actual_port_out: u16) -> i32 = "lede_shim_http_start"
+    fn shim_http_stop(ctx: ShimCtxHandle) -> i32 = "lede_shim_http_stop"
+    fn shim_http_respond(ctx: ShimCtxHandle, req_id_json_or_null: Option<std.ffi.CStr>, json_utf8: std.ffi.CStr) -> i32 = "lede_shim_http_respond"
+    fn shim_http_broadcast_event(ctx: ShimCtxHandle, json_utf8: std.ffi.CStr) -> i32 = "lede_shim_http_broadcast_event"
+
+    fn shim_tray_init(ctx: ShimCtxHandle, tooltip_utf8: std.ffi.CStr) -> i32 = "lede_shim_tray_init"
+    fn shim_tray_set_state(ctx: ShimCtxHandle, tray_state: i32, tooltip_utf8: std.ffi.CStr) -> i32 = "lede_shim_tray_set_state"
+    fn shim_tray_poll_command(ctx: ShimCtxHandle, mut cmd_id_out: u32) -> i32 = "lede_shim_tray_poll_command"
+
+    fn shim_audio_list_devices_json(ctx: Option<ShimCtxHandle>, mut out: [u8]) -> i32 = "lede_shim_audio_list_devices_json"
+    fn shim_audio_start_mic(ctx: ShimCtxHandle, device_id_or_null: Option<std.ffi.CStr>, mic_policy: i32, mut resolved_id_out: [u8]) -> i32 = "lede_shim_audio_start_mic"
+    fn shim_audio_stop_mic(ctx: ShimCtxHandle) -> i32 = "lede_shim_audio_stop_mic"
+    fn shim_audio_capture_state(ctx: ShimCtxHandle) -> i32 = "lede_shim_audio_capture_state"
+    fn shim_audio_read_mic(ctx: ShimCtxHandle, mut pcm_out: [f32]) -> std.ffi.CSize = "lede_shim_audio_read_mic"
+    fn shim_audio_get_levels(ctx: ShimCtxHandle, mut out: LedeAudioLevelsC) -> i32 = "lede_shim_audio_get_levels"
+    fn shim_play_earcon(ctx: ShimCtxHandle, earcon_id: i32, volume: f32) -> i32 = "lede_shim_play_earcon"
+
+    fn shim_hotkey_start(ctx: ShimCtxHandle) -> i32 = "lede_shim_hotkey_start"
+    fn shim_hotkey_stop(ctx: ShimCtxHandle) -> i32 = "lede_shim_hotkey_stop"
+    fn shim_key_poll(ctx: ShimCtxHandle, mut out: LedeKeyEventC) -> i32 = "lede_shim_key_poll"
+
+    fn shim_inject_text(ctx: ShimCtxHandle, utf8_text: std.ffi.CStr, restore_delay_ms: u32, flags: u32) -> i32 = "lede_shim_inject_text"
+    fn shim_clipboard_set(ctx: ShimCtxHandle, utf8_text: std.ffi.CStr) -> i32 = "lede_shim_clipboard_set"
+    fn shim_active_app_json(ctx: ShimCtxHandle, force_refresh: i32, mut out: [u8]) -> i32 = "lede_shim_active_app_json"
+
+    fn shim_dialog_open_files(ctx: ShimCtxHandle, filter_ext: Option<std.ffi.CStr>, allow_multiple: i32, mut out: [u8], mut needed_out: std.ffi.CSize) -> i32 = "lede_shim_dialog_open_files"
+    fn shim_dialog_save_file(ctx: ShimCtxHandle, default_name: Option<std.ffi.CStr>, mut out: [u8]) -> i32 = "lede_shim_dialog_save_file"
+    fn shim_cleanup_upload(ctx: ShimCtxHandle, path_utf8: std.ffi.CStr) -> i32 = "lede_shim_cleanup_upload"
+
+    fn shim_download_start(ctx: ShimCtxHandle, url: std.ffi.CStr, dest_path: std.ffi.CStr, expected_sha256_or_null: Option<std.ffi.CStr>, mut job_id_out: u64) -> i32 = "lede_shim_download_start"
+    fn shim_download_poll(ctx: ShimCtxHandle, job_id: u64, mut status_out: LedeDownloadStatusC) -> i32 = "lede_shim_download_poll"
+    fn shim_download_cancel(ctx: ShimCtxHandle, job_id: u64) -> i32 = "lede_shim_download_cancel"
+    fn shim_sha256_file(path: std.ffi.CStr, mut hex_out: [u8]) -> i32 = "lede_shim_sha256_file"
+
+    fn shim_rewrite_text(
+        endpoint: std.ffi.CStr,
+        model: std.ffi.CStr,
+        system_prompt: std.ffi.CStr,
+        text: std.ffi.CStr,
+        mut out: [u8],
+    ) -> i32 = "lede_shim_rewrite_text"
+    fn shim_rewrite_start(
+        ctx: ShimCtxHandle,
+        endpoint: std.ffi.CStr,
+        model: std.ffi.CStr,
+        system_prompt: std.ffi.CStr,
+        text: std.ffi.CStr,
+        mut job_id_out: u64,
+    ) -> i32 = "lede_shim_rewrite_start"
+    fn shim_rewrite_poll(ctx: ShimCtxHandle, job_id: u64, mut out: [u8], mut needed_out: std.ffi.CSize) -> i32 = "lede_shim_rewrite_poll"
+    fn shim_login_item_status(ctx: Option<ShimCtxHandle>) -> i32 = "lede_shim_login_item_status"
+    fn shim_login_item_set(ctx: ShimCtxHandle, enabled: i32) -> i32 = "lede_shim_login_item_set"
+    fn shim_codesign_status() -> i32 = "lede_shim_codesign_status"
+    fn shim_open_url(url: std.ffi.CStr) -> i32 = "lede_shim_open_url"
+}
+
+/// Convert a NUL-terminated C buffer into an owned Blood `str` (up to first NUL or `max_len`).
+pub fn cbuf_to_str(buf: [u8], max_len: u64) -> str {
+    let lim = if max_len < buf.len { max_len } else { buf.len }
+    let end: u64 = 0u64
+    while end < lim {
+        if buf[end] == 0u8 { break }
+        end += 1u64
+    }
+    if end == 0u64 { return "" }
+    std.text.from_utf8_slice(buf[0u64..end]) ?? "<invalid-utf8>"
+}
+
+/// Translate macOS CGKeyCode to canonical DOM physical keycode strings used by `core_shortcuts`.
+pub fn macos_keycode_to_name(kc: u16) -> str {
+    match kc {
+        61u16 => "AltRight"
+        58u16 => "AltLeft"
+        55u16 => "MetaLeft"
+        54u16 => "MetaRight"
+        59u16 => "ControlLeft"
+        62u16 => "ControlRight"
+        56u16 => "ShiftLeft"
+        60u16 => "ShiftRight"
+        63u16 => "Fn"
+        49u16 => "Space"
+        53u16 => "Escape"
+        36u16 => "Enter"
+        48u16 => "Tab"
+        0u16 => "KeyA"
+        11u16 => "KeyB"
+        8u16 => "KeyC"
+        2u16 => "KeyD"
+        14u16 => "KeyE"
+        3u16 => "KeyF"
+        5u16 => "KeyG"
+        4u16 => "KeyH"
+        34u16 => "KeyI"
+        38u16 => "KeyJ"
+        40u16 => "KeyK"
+        37u16 => "KeyL"
+        46u16 => "KeyM"
+        45u16 => "KeyN"
+        31u16 => "KeyO"
+        35u16 => "KeyP"
+        12u16 => "KeyQ"
+        15u16 => "KeyR"
+        1u16 => "KeyS"
+        17u16 => "KeyT"
+        32u16 => "KeyU"
+        9u16 => "KeyV"
+        13u16 => "KeyW"
+        7u16 => "KeyX"
+        16u16 => "KeyY"
+        6u16 => "KeyZ"
+        29u16 => "Digit0"
+        18u16 => "Digit1"
+        19u16 => "Digit2"
+        20u16 => "Digit3"
+        21u16 => "Digit4"
+        23u16 => "Digit5"
+        22u16 => "Digit6"
+        26u16 => "Digit7"
+        28u16 => "Digit8"
+        25u16 => "Digit9"
+        122u16 => "F1"
+        120u16 => "F2"
+        99u16 => "F3"
+        118u16 => "F4"
+        96u16 => "F5"
+        97u16 => "F6"
+        98u16 => "F7"
+        100u16 => "F8"
+        101u16 => "F9"
+        109u16 => "F10"
+        103u16 => "F11"
+        111u16 => "F12"
+        _ => "Key${kc}"
+    }
+}
+
+/// Translate a Win32 virtual-key code (`VK_*`) to the canonical DOM physical keycode string.
+/// The side-less `VK_SHIFT`/`VK_CONTROL`/`VK_MENU` map to the left-hand key.
+pub fn win32_vk_to_name(vk: u16) -> str {
+    if vk >= 0x41u16 && vk <= 0x5Au16 {
+        let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        let i = (vk - 0x41u16).to_u64()
+        return "Key${letters[i..i + 1u64]}"
+    }
+    if vk >= 0x30u16 && vk <= 0x39u16 {
+        return "Digit${vk - 0x30u16}"
+    }
+    if vk >= 0x70u16 && vk <= 0x7Bu16 {
+        return "F${vk - 0x6Fu16}"
+    }
+    match vk {
+        0xA5u16 => "AltRight"
+        0xA4u16 | 0x12u16 => "AltLeft"
+        0x5Bu16 => "MetaLeft"
+        0x5Cu16 => "MetaRight"
+        0xA2u16 | 0x11u16 => "ControlLeft"
+        0xA3u16 => "ControlRight"
+        0xA0u16 | 0x10u16 => "ShiftLeft"
+        0xA1u16 => "ShiftRight"
+        0x20u16 => "Space"
+        0x0Du16 => "Enter"
+        0x1Bu16 => "Escape"
+        0x09u16 => "Tab"
+        _ => "Key${vk}"
+    }
+}
+
+/// Translate a Linux evdev key code (`KEY_*` from `linux/input-event-codes.h`) to the canonical
+/// DOM physical keycode string.
+pub fn evdev_keycode_to_name(kc: u16) -> str {
+    match kc {
+        100u16 => "AltRight"
+        56u16 => "AltLeft"
+        125u16 => "MetaLeft"
+        126u16 => "MetaRight"
+        29u16 => "ControlLeft"
+        97u16 => "ControlRight"
+        42u16 => "ShiftLeft"
+        54u16 => "ShiftRight"
+        57u16 => "Space"
+        28u16 => "Enter"
+        1u16 => "Escape"
+        15u16 => "Tab"
+        30u16 => "KeyA"
+        48u16 => "KeyB"
+        46u16 => "KeyC"
+        32u16 => "KeyD"
+        18u16 => "KeyE"
+        33u16 => "KeyF"
+        34u16 => "KeyG"
+        35u16 => "KeyH"
+        23u16 => "KeyI"
+        36u16 => "KeyJ"
+        37u16 => "KeyK"
+        38u16 => "KeyL"
+        50u16 => "KeyM"
+        49u16 => "KeyN"
+        24u16 => "KeyO"
+        25u16 => "KeyP"
+        16u16 => "KeyQ"
+        19u16 => "KeyR"
+        31u16 => "KeyS"
+        20u16 => "KeyT"
+        22u16 => "KeyU"
+        47u16 => "KeyV"
+        17u16 => "KeyW"
+        45u16 => "KeyX"
+        21u16 => "KeyY"
+        44u16 => "KeyZ"
+        11u16 => "Digit0"
+        2u16 => "Digit1"
+        3u16 => "Digit2"
+        4u16 => "Digit3"
+        5u16 => "Digit4"
+        6u16 => "Digit5"
+        7u16 => "Digit6"
+        8u16 => "Digit7"
+        9u16 => "Digit8"
+        10u16 => "Digit9"
+        59u16 => "F1"
+        60u16 => "F2"
+        61u16 => "F3"
+        62u16 => "F4"
+        63u16 => "F5"
+        64u16 => "F6"
+        65u16 => "F7"
+        66u16 => "F8"
+        67u16 => "F9"
+        68u16 => "F10"
+        87u16 => "F11"
+        88u16 => "F12"
+        _ => "Key${kc}"
+    }
+}
+
+/// Translate an X11/XKB hardware keycode (evdev code + 8) to the canonical DOM physical keycode
+/// string. The Linux shim reports X11 keycodes on both X11 and Wayland sessions.
+pub fn x11_keycode_to_name(kc: u16) -> str {
+    if kc < 8u16 { return "Key${kc}" }
+    evdev_keycode_to_name(kc - 8u16)
+}
+
+/// Translate an OS hardware keycode to the canonical DOM physical keycode string for `platform`.
+pub fn keycode_to_name(platform: core_protocol.Platform, kc: u16) -> str {
+    match platform {
+        core_protocol.Platform.Macos => macos_keycode_to_name(kc)
+        core_protocol.Platform.Windows => win32_vk_to_name(kc)
+        core_protocol.Platform.LinuxX11 | core_protocol.Platform.LinuxWayland => x11_keycode_to_name(kc)
+    }
+}
+
+/// Convert a native `LedeKeyEventC` into `core_shortcuts.RawKeyEvent`s.
+/// Down/Up events yield one event. A `LEDE_KEY_FLAGS` event yields one event for every modifier
+/// bit that differs from `prev_mods`, in the fixed order of the modifier table below.
+pub fn translate_key_event(
+    platform: core_protocol.Platform,
+    ev: LedeKeyEventC,
+    prev_mods: u32,
+) -> Vec<core_shortcuts.RawKeyEvent> {
+    let out: Vec<core_shortcuts.RawKeyEvent> = []
+    if ev.kind == LEDE_KEY_DOWN || ev.kind == LEDE_KEY_UP {
+        out.push(core_shortcuts.RawKeyEvent {
+            is_down: ev.kind == LEDE_KEY_DOWN
+            key_code: keycode_to_name(platform, ev.raw_keycode)
+            timestamp_ms: ev.timestamp_ms
+        })
+        return out
+    }
+    if ev.kind != LEDE_KEY_FLAGS { return out }
+    let diff = ev.modifiers ^ prev_mods
+    if diff == 0u32 { return out }
+    let pairs: Vec<(u32, str)> = [
+        (LEDE_MOD_RALT, "AltRight"),
+        (LEDE_MOD_LALT, "AltLeft"),
+        (LEDE_MOD_LMETA, "MetaLeft"),
+        (LEDE_MOD_RMETA, "MetaRight"),
+        (LEDE_MOD_LCTRL, "ControlLeft"),
+        (LEDE_MOD_RCTRL, "ControlRight"),
+        (LEDE_MOD_LSHIFT, "ShiftLeft"),
+        (LEDE_MOD_RSHIFT, "ShiftRight"),
+        (LEDE_MOD_FN, "Fn"),
+    ]
+    for pair in pairs {
+        if (diff & pair.0) != 0u32 {
+            out.push(core_shortcuts.RawKeyEvent {
+                is_down: (ev.modifiers & pair.0) != 0u32
+                key_code: pair.1.clone()
+                timestamp_ms: ev.timestamp_ms
+            })
+        }
+    }
+    out
+}
+
+/// Map a native `LEDE_PLATFORM_*` integer ID to `core_protocol.Platform`.
+pub fn platform_from_id(id: i32) -> core_protocol.Platform {
+    match id {
+        LEDE_PLATFORM_MACOS => core_protocol.Platform.Macos
+        LEDE_PLATFORM_WINDOWS => core_protocol.Platform.Windows
+        LEDE_PLATFORM_LINUX_WAYLAND => core_protocol.Platform.LinuxWayland
+        _ => core_protocol.Platform.LinuxX11
+    }
+}
+
+/// Temp file name for one HTTPS download job: unique per job so concurrent downloads (even of
+/// the same pack) never share a path.
+pub fn download_part_name(pack_id: str, job_seq: u64) -> str {
+    "${pack_id}.${job_seq}.gz.part"
+}

@@ -1,0 +1,437 @@
+/// Strictly read-only, zero-PII host & installation diagnostics (`bloodhush --doctor [--json | --plain]`).
+/// NEVER calls `init_shim()`, NEVER touches `bloodhush.lock`, NEVER creates directories or files,
+/// and NEVER emits raw `$HOME`, usernames, history text, dictionary terms, prompts, or mic names.
+namespace lede_app
+
+@derive(Eq, Copy, Show)
+pub enum DoctorFormat {
+    Plain
+    Json
+}
+
+@derive(Eq, Copy, Show)
+pub struct DoctorRuntimeInfo {
+    pub tinyasr_version: u32 = 10u32
+    pub asr_version: u32 = 10u32
+    pub shim_ping: i32 = 1i32
+    pub perf_cores: u32 = 0u32
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub struct DoctorStoreReport {
+    @std.Json(rename_all: "camelCase") pub dir_exists: bool = false
+    pub settings_exists: bool = false
+    pub settings_valid: bool = false
+    pub settings_corrupt: bool = false
+    pub history_exists: bool = false
+    pub history_count: u64 = 0u64
+    pub corrupt_history_lines: u64 = 0u64
+    pub io_error: bool = false
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DoctorModelsReport {
+    @std.Json(rename_all: "camelCase") pub dir: str = ""
+    pub dir_exists: bool = false
+    pub silero_vad_installed: bool = false
+    pub tinypar_installed: bool = false
+    pub tinylid_installed: bool = false
+    pub installed_asr_pack_count: u64 = 0u64
+    pub installed_asr_packs: Vec<str> = []
+    pub catalog_pack_count: u64 = 0u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DoctorReport {
+    @std.Json(rename_all: "camelCase") pub version: str = LEDE_VERSION
+    pub status: str = "ok"
+    pub healthy: bool = true
+    pub platform: core_protocol.Platform = core_protocol.Platform.Macos
+    pub tinyasr_version: u32 = 10u32
+    pub asr_version: u32 = 10u32
+    pub shim_ping: i32 = 1i32
+    pub perf_cores: u32 = 0u32
+    pub codesign: str = "unknown"
+    pub login_item: str = "unknown"
+    pub permissions: core_protocol.PermissionsSnapshot = core_protocol.PermissionsSnapshot {}
+    pub mic_count: u64 = 0u64
+    pub has_non_bt_mic: bool = false
+    pub data_dir: str = ""
+    pub store: DoctorStoreReport = DoctorStoreReport {}
+    pub models: DoctorModelsReport = DoctorModelsReport {}
+    pub issues: Vec<str> = []
+    pub warnings: Vec<str> = []
+}
+
+priv fn trim_trailing_sep(s: str) -> str {
+    let end = s.len()
+    let bytes = std.bytes.of_str(s)
+    while end > 1u64 {
+        let b = bytes[end - 1u64]
+        if b == 0x2Fu8 || b == 0x5Cu8 {
+            end -= 1u64
+        } else {
+            break
+        }
+    }
+    s[0u64..end].clone()
+}
+
+/// Redact `$HOME` prefix (and fallback `/Users/<name>` or `/home/<name>` prefixes) to `~`.
+pub fn redact_home_path(path: str, home: Option<str>) -> str {
+    if path == "" { return "" }
+    if home is .Some(h_raw) {
+        if h_raw != "" {
+            let h = trim_trailing_sep(h_raw)
+            if h != "" && h != "/" && h != "\\" {
+                if path == h {
+                    return "~"
+                }
+                if path.starts_with("${h}/") || path.starts_with("${h}\\") {
+                    return "~${path[h.len()..path.len()]}"
+                }
+            }
+        }
+    }
+    // Defensive fallback if $HOME is unset or differs from macOS/Linux user-dir prefix.
+    if path.starts_with("/Users/") && path.len() > 7u64 {
+        let bytes = std.bytes.of_str(path)
+        let i: u64 = 7u64
+        while i < path.len() {
+            if bytes[i] == 0x2Fu8 {
+                return "~${path[i..path.len()]}"
+            }
+            i += 1u64
+        }
+        return "~"
+    }
+    if path.starts_with("/home/") && path.len() > 6u64 {
+        let bytes = std.bytes.of_str(path)
+        let i: u64 = 6u64
+        while i < path.len() {
+            if bytes[i] == 0x2Fu8 {
+                return "~${path[i..path.len()]}"
+            }
+            i += 1u64
+        }
+        return "~"
+    }
+    path.clone()
+}
+
+/// Check that every byte in `s` is strictly 7-bit printable ASCII (`0x20..=0x7E`), `\n`, or `\t`.
+pub fn is_strict_plain_ascii(s: str) -> bool {
+    let bytes = std.bytes.of_str(s)
+    for i in 0..s.len() {
+        let b = bytes[i]
+        let ok = (b >= 0x20u8 && b <= 0x7Eu8) || b == 0x0Au8 || b == 0x09u8
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn sanitize_ascii_token(s: str) -> str {
+    let bytes = std.bytes.of_str(s)
+    let out: Vec<u8> = []
+    for i in 0..s.len() {
+        let b = bytes[i]
+        if b >= 0x20u8 && b <= 0x7Eu8 {
+            out.push(b)
+        } else {
+            out.push(0x3Fu8)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn platform_label(p: core_protocol.Platform) -> str {
+    match p {
+        core_protocol.Platform.Macos => "macos"
+        core_protocol.Platform.Windows => "windows"
+        core_protocol.Platform.LinuxX11 => "linux_x11"
+        core_protocol.Platform.LinuxWayland => "linux_wayland"
+    }
+}
+
+priv fn perm_label(p: core_protocol.PermissionState) -> str {
+    match p {
+        core_protocol.PermissionState.Granted => "granted"
+        core_protocol.PermissionState.Denied => "denied"
+        core_protocol.PermissionState.NotDetermined => "not_determined"
+        core_protocol.PermissionState.NotRequired => "not_required"
+        core_protocol.PermissionState.Unsupported => "unsupported"
+        core_protocol.PermissionState.Available => "available"
+        core_protocol.PermissionState.Unavailable => "unavailable"
+        core_protocol.PermissionState.NotApplicable => "not_applicable"
+    }
+}
+
+priv fn codesign_label(code: i32) -> str {
+    if code == host_ffi.LEDE_CODESIGN_DEVELOPER_ID {
+        "developer_id"
+    } else if code == host_ffi.LEDE_CODESIGN_ADHOC {
+        "adhoc"
+    } else if code == host_ffi.LEDE_CODESIGN_UNSIGNED {
+        "unsigned"
+    } else {
+        "unknown"
+    }
+}
+
+priv fn login_item_label(code: i32) -> str {
+    if code == host_ffi.LEDE_LOGIN_ENABLED {
+        "enabled"
+    } else if code == host_ffi.LEDE_LOGIN_REQUIRES_APPROVAL {
+        "requires_approval"
+    } else if code == host_ffi.LEDE_LOGIN_NOT_REGISTERED {
+        "not_registered"
+    } else {
+        "unknown"
+    }
+}
+
+priv fn bool_str(v: bool) -> str {
+    if v { "true" } else { "false" }
+}
+
+priv fn strip_gz_name(name: str) -> str {
+    if name.ends_with(".gz") && name.len() > 3u64 {
+        return name[0u64..name.len() - 3u64].clone()
+    }
+    name.clone()
+}
+
+priv fn inspect_models_readonly(
+    data_dir: str,
+    home: Option<str>,
+) -> DoctorModelsReport needs { std.sys.Fs } {
+    let raw_models_dir = if data_dir == "" { "" } else { std.path.join(data_dir, "models") }
+    let redacted_dir = redact_home_path(raw_models_dir, home)
+    let catalog_pack_count = core_models.catalog_all().len()
+
+    if raw_models_dir == "" {
+        return DoctorModelsReport {
+            dir: redacted_dir
+            catalog_pack_count
+        }
+    }
+
+    let dir_exists = std.sys.Fs.exists(raw_models_dir) ?? false
+    if !dir_exists {
+        return DoctorModelsReport {
+            dir: redacted_dir
+            dir_exists: false
+            catalog_pack_count
+        }
+    }
+
+    let silero_vad_installed = std.sys.Fs.exists(std.path.join(raw_models_dir, "silero_vad.onnx")) ?? false
+    let tinypar_installed = std.sys.Fs.exists(std.path.join(raw_models_dir, "tinypar.tpar")) ?? false
+    let tinylid_installed = std.sys.Fs.exists(std.path.join(raw_models_dir, "tinylid.bin")) ?? false
+
+    let installed_asr_packs: Vec<str> = []
+    for p in core_models.asr_packs() {
+        let unpacked = std.path.join(raw_models_dir, strip_gz_name(p.filename))
+        if std.sys.Fs.exists(unpacked) ?? false {
+            installed_asr_packs.push(p.id.clone())
+        }
+    }
+
+    DoctorModelsReport {
+        dir: redacted_dir
+        dir_exists: true
+        silero_vad_installed
+        tinypar_installed
+        tinylid_installed
+        installed_asr_pack_count: installed_asr_packs.len()
+        installed_asr_packs
+        catalog_pack_count
+    }
+}
+
+/// Build a strictly read-only, zero-PII diagnostic report from host snapshot + filesystem state.
+pub fn build_doctor_report(
+    host: host_ffi.DoctorHostSnapshot,
+    runtime: DoctorRuntimeInfo,
+    home: Option<str>,
+) -> DoctorReport needs { std.sys.Fs } {
+    let store_status = if host.data_dir == "" {
+        core_store.ReadonlyStoreStatus {
+            settings: core_store.PersistedSettings.defaults(host.platform)
+        }
+    } else {
+        core_store.LocalStore.open_readonly(host.data_dir, host.platform)
+    }
+
+    let store_io_err = store_status.io_error is .Some(_)
+    let store_report = DoctorStoreReport {
+        dir_exists: store_status.dir_exists
+        settings_exists: store_status.settings_exists
+        settings_valid: store_status.settings_valid
+        settings_corrupt: store_status.settings_corrupt
+        history_exists: store_status.history_exists
+        history_count: store_status.history_count
+        corrupt_history_lines: store_status.corrupt_history_lines
+        io_error: store_io_err
+    }
+
+    let models_report = inspect_models_readonly(host.data_dir, home)
+
+    let issues: Vec<str> = []
+    let warnings: Vec<str> = []
+
+    if runtime.tinyasr_version != 10u32 || runtime.asr_version != 10u32 || runtime.shim_ping != 1i32 {
+        issues.push("native_abi_mismatch")
+    }
+    if store_report.settings_corrupt {
+        issues.push("store_settings_corrupt")
+    }
+    if store_report.corrupt_history_lines > 0u64 {
+        issues.push("store_history_corrupt")
+    }
+    if store_report.io_error {
+        issues.push("store_io_error")
+    }
+    if host.permissions.microphone is core_protocol.PermissionState.Denied {
+        issues.push("microphone_permission_denied")
+    }
+
+    if host.permissions.microphone is core_protocol.PermissionState.NotDetermined {
+        warnings.push("microphone_not_determined")
+    }
+    if host.permissions.accessibility is core_protocol.PermissionState.Denied
+        || host.permissions.accessibility is core_protocol.PermissionState.NotDetermined {
+        warnings.push("accessibility_not_granted")
+    }
+    if host.mic_count == 0u64 {
+        warnings.push("no_audio_input_devices")
+    } else if !host.has_non_bt_mic {
+        warnings.push("bluetooth_only_mic")
+    }
+    if !models_report.silero_vad_installed || models_report.installed_asr_pack_count == 0u64 {
+        warnings.push("models_not_installed")
+    }
+
+    let healthy = issues.len() == 0u64
+    let status = if healthy { "ok" } else { "degraded" }
+
+    DoctorReport {
+        version: LEDE_VERSION
+        status
+        healthy
+        platform: host.platform
+        tinyasr_version: runtime.tinyasr_version
+        asr_version: runtime.asr_version
+        shim_ping: runtime.shim_ping
+        perf_cores: runtime.perf_cores
+        codesign: codesign_label(host.codesign_status)
+        login_item: login_item_label(host.login_item_status)
+        permissions: host.permissions
+        mic_count: host.mic_count
+        has_non_bt_mic: host.has_non_bt_mic
+        data_dir: redact_home_path(host.data_dir, home)
+        store: store_report
+        models: models_report
+        issues
+        warnings
+    }
+}
+
+/// Exit code for a doctor report: `0` healthy, `1` degraded.
+pub fn doctor_exit_code(report: DoctorReport) -> u8 {
+    if report.healthy { 0u8 } else { 1u8 }
+}
+
+/// Format a `DoctorReport` as strictly 7-bit ASCII plain text (`0x20..=0x7E`, `\n`, `\t`).
+pub fn format_doctor_plain(report: DoctorReport) -> str {
+    let settings_state = if report.store.settings_corrupt {
+        "corrupt"
+    } else if report.store.settings_valid {
+        "ok"
+    } else if report.store.settings_exists {
+        "unreadable"
+    } else {
+        "missing"
+    }
+    let issues_str = if report.issues.len() == 0u64 {
+        "none"
+    } else {
+        std.text.join(report.issues, ",")
+    }
+    let warnings_str = if report.warnings.len() == 0u64 {
+        "none"
+    } else {
+        std.text.join(report.warnings, ",")
+    }
+    let safe_data_dir = sanitize_ascii_token(report.data_dir)
+    let safe_models_dir = sanitize_ascii_token(report.models.dir)
+
+    let lines: Vec<str> = [
+        "Bloodhush Doctor ${report.version}",
+        "status: ${report.status}",
+        "platform: ${platform_label(report.platform)}",
+        "abi: tinyasr=${report.tinyasr_version} asr=${report.asr_version} shim_ping=${report.shim_ping} perf_cores=${report.perf_cores}",
+        "codesign: ${report.codesign}",
+        "login_item: ${report.login_item}",
+        "permissions: microphone=${perm_label(report.permissions.microphone)} accessibility=${perm_label(report.permissions.accessibility)} input_monitoring=${perm_label(report.permissions.input_monitoring)} system_audio=${perm_label(report.permissions.system_audio)} wayland_global_shortcuts=${perm_label(report.permissions.wayland_global_shortcuts)}",
+        "audio: mic_count=${report.mic_count} has_non_bt_mic=${bool_str(report.has_non_bt_mic)}",
+        "data_dir: ${safe_data_dir}",
+        "store: dir_exists=${bool_str(report.store.dir_exists)} settings=${settings_state} history_records=${report.store.history_count} corrupt_history_lines=${report.store.corrupt_history_lines} io_error=${bool_str(report.store.io_error)}",
+        "models: dir=${safe_models_dir} silero_vad=${bool_str(report.models.silero_vad_installed)} tinypar=${bool_str(report.models.tinypar_installed)} tinylid=${bool_str(report.models.tinylid_installed)} asr_packs=${report.models.installed_asr_pack_count} catalog=${report.models.catalog_pack_count}",
+        "issues: ${issues_str}",
+        "warnings: ${warnings_str}",
+    ]
+    let out = std.text.join(lines, "\n")
+    if is_strict_plain_ascii(out) {
+        return out
+    }
+    let bytes = std.bytes.of_str(out)
+    let clean: Vec<u8> = []
+    for i in 0..out.len() {
+        let b = bytes[i]
+        if (b >= 0x20u8 && b <= 0x7Eu8) || b == 0x0Au8 || b == 0x09u8 {
+            clean.push(b)
+        } else {
+            clean.push(0x3Fu8)
+        }
+    }
+    std.text.from_utf8_lossy(clean.view_of())
+}
+
+/// Format a `DoctorReport` as compact JSON.
+pub fn format_doctor_json(report: DoctorReport) -> str {
+    std.json.encode(report)
+}
+
+priv fn env_home_dir() -> Option<str> needs { std.sys.Env } {
+    let h = (try std.os.env("HOME")).ok()
+    if h is .Some(v) {
+        if v != "" { return .Some(v) }
+    }
+    let up = (try std.os.env("USERPROFILE")).ok()
+    if up is .Some(v) {
+        if v != "" { return .Some(v) }
+    }
+    .None
+}
+
+/// Live `--doctor [--json | --plain]` entrypoint.
+/// Strictly read-only, zero PII, NEVER calls `init_shim()` and NEVER touches `bloodhush.lock`.
+pub fn run_doctor(
+    format: DoctorFormat,
+) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, host_ffi.HostRaw } {
+    let host = host_ffi.doctor_host_snapshot()
+    let runtime = DoctorRuntimeInfo {
+        tinyasr_version: host_ffi.HostRaw.tinyasr_version()
+        asr_version: host_ffi.HostRaw.asr_version()
+        shim_ping: host_ffi.HostRaw.shim_ping()
+        perf_cores: host_ffi.HostRaw.asr_perf_cores()
+    }
+    let report = build_doctor_report(host, runtime, env_home_dir())
+    let out = match format {
+        DoctorFormat.Plain => format_doctor_plain(report)
+        DoctorFormat.Json => format_doctor_json(report)
+    }
+    let _ = try { std.sys.Stdio.write_out("${out}\n")?; true } catch { std.sys.IoError { .. } => false }
+    doctor_exit_code(report)
+}

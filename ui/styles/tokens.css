@@ -1,0 +1,548 @@
+/* ==========================================================================
+   Design tokens: native macOS surfaces and type, obsidian + crimson accent.
+   Every property name here is a contract with hud.css, spectrum.js and store.js:
+   change values freely, never rename or remove.
+   ========================================================================== */
+
+@layer reset, tokens, base, layouts, components, presets, utilities;
+
+@layer tokens {
+  :root {
+    /* Typography */
+    --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
+      "Segoe UI", "Vazirmatn", "SF Arabic", "Noto Sans Arabic", "PingFang SC",
+      system-ui, sans-serif;
+    --font-sans: var(--font-ui);
+    --font-mono: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+
+    /* --font-ui plus explicit fallbacks for the other scripts TinyASR transcribes */
+    --font-script: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
+      "Segoe UI", "Vazirmatn", "SF Arabic", "Noto Sans Arabic", "PingFang SC",
+      "Noto Sans Hebrew", "Hiragino Sans", "Microsoft YaHei", "Noto Sans Devanagari",
+      "Noto Sans", system-ui, sans-serif;
+
+    --bs-text: var(--font-mono);
+    --bs-head-face: var(--font-ui);
+    --bs-wordmark: "Anton", Impact, "Arial Narrow Bold", sans-serif;
+
+    /* Core color primitives */
+    --bs-ground: #0a0a0a;
+    --bs-red: #dc1f3a;
+    --bs-red-deep: #b8162e;
+    --bs-kick-ink: #ff4258;
+    --bs-head-ink: #f5f5f7;
+    --bs-ink-body: #e5e5ea;
+    --bs-ink-2: #98989d;
+    --bs-ink-3: #8e8e93;
+    --bs-ink-type: #a8a195;
+    --bs-ink-literal: #d1bc8c;
+
+    /* Type scale */
+    --text-2xs: 11px;   /* badges, keycaps, timestamps */
+    --text-xs: 12px;    /* secondary labels, group labels */
+    --text-sm: 13px;    /* controls, row labels */
+    --text-base: 13px;  /* macOS standard body */
+    --text-md: 15px;    /* transcript */
+    --text-lg: 15px;    /* group and topbar titles */
+    --text-xl: 20px;    /* view title */
+
+    --bs-lh: 1.6;
+    --leading-tight: 1.25;
+    --leading-normal: 1.45;
+    --leading-relaxed: var(--bs-lh);
+
+    /* Spacing (modulated by --density-scale) */
+    --density-scale: 1;
+    --bs-s1: calc(8px * var(--density-scale));
+    --bs-s2: calc(16px * var(--density-scale));
+    --bs-s3: calc(32px * var(--density-scale));
+    --bs-s4: calc(64px * var(--density-scale));
+
+    --space-1: calc(4px * var(--density-scale));
+    --space-2: var(--bs-s1);
+    --space-3: calc(12px * var(--density-scale));
+    --space-4: var(--bs-s2);
+    --space-5: calc(20px * var(--density-scale));
+    --space-6: calc(24px * var(--density-scale));
+    --space-8: var(--bs-s3);
+
+    /* Radii */
+    --radius-none: 0px;
+    --radius-xs: 4px;
+    --radius-sm: 7px;
+    --radius-md: 8px;
+    --radius-lg: 10px;
+    --radius-xl: 12px;
+    --radius-pill: 9999px;
+
+    /* Icon sizing */
+    --icon-xs: 13px;
+    --icon-sm: 15px;
+    --icon-md: 17px;
+    --icon-lg: 20px;
+
+    /* Z-index strata */
+    --z-base: 1;
+    --z-sticky: 20;
+    --z-popover: 40;
+    --z-modal: 60;
+    --z-toast: 80;
+    --z-hud: 100;
+
+    /* Motion */
+    --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+    --ease-spring: cubic-bezier(0.34, 1.38, 0.64, 1);
+    --dur-instant: 90ms;
+    --dur-tactile: 120ms;
+    --dur-fast: 150ms;
+    --dur-base: 210ms;
+    --dur-morph: 260ms;
+
+    /* Default accent: Blood crimson #dc1f3a (AccentPreset.Ember) */
+    --accent-h: 351;
+    --accent-s: 75%;
+    --accent-l: 49%;
+    --color-accent: hsl(var(--accent-h) var(--accent-s) var(--accent-l));
+    /* Hover moves away from the on-accent ink: darker under white, lighter under near-black */
+    --accent-hover-shift: -6%;
+    --color-accent-hover: hsl(var(--accent-h) var(--accent-s) calc(var(--accent-l) + var(--accent-hover-shift)));
+    --color-accent-ink: #ff4258;
+    --color-accent-soft: hsl(var(--accent-h) var(--accent-s) var(--accent-l) / 0.14);
+    --color-accent-glow: hsl(var(--accent-h) var(--accent-s) var(--accent-l) / 0.34);
+    --color-accent-rule: color-mix(in srgb, var(--color-accent) 60%, transparent);
+    --color-on-accent: #ffffff;
+
+    /* Semantic status */
+    --color-recording: var(--color-accent);
+    --color-recording-soft: var(--color-accent-soft);
+    --color-success: #1e9e6e;
+    --color-success-ink: #34d399;
+    --color-success-soft: rgba(30, 158, 110, 0.14);
+    --color-warning: #d1bc8c;
+    --color-warning-ink: #e4cf9b;
+    --color-warning-soft: rgba(209, 188, 140, 0.15);
+    --color-danger: #dc1f3a;
+    --color-danger-ink: #ff4258;
+    --color-danger-soft: rgba(220, 31, 58, 0.14);
+
+    /* Slider geometry */
+    --fader-w: 16px;
+    --fader-h: 16px;
+    --fader-track: 4px;
+
+    /* Progress fill and track (names kept from the old hatched bars; both are flat now) */
+    --hatch-fill: var(--color-accent);
+    --hatch-void: var(--bg-subtle);
+  }
+
+  /* --- Theme: Dark (default) --- */
+  :root,
+  [data-theme="dark"] {
+    color-scheme: dark;
+    --bg-canvas: #0a0a0a;
+    --bg-sidebar: #131313;
+    --bg-inset: #131313;
+    --bg-surface: #151515;
+    --bg-elevated: #1c1c1c;
+    --bg-subtle: #222222;
+    --bg-hover: rgba(255, 255, 255, 0.05);
+    --bg-active: rgba(255, 255, 255, 0.09);
+
+    --ink-primary: #f5f5f7;
+    --ink-body: #e5e5ea;
+    --ink-secondary: #98989d;
+    --ink-muted: #6e6e73;  /* below 4.5:1 on every surface: decoration only, never text */
+    --ink-literal: #d1bc8c;
+    --ink-interim: rgba(229, 229, 234, 0.60);
+
+    --border-subtle: #222222;
+    --border-strong: #2f2f2f;
+    --border-hover: #444444;
+    --ring-focus: #ffffff;
+
+    --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.03);
+    --specular-strong: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+
+    --kbd-bg: #262626;
+    --kbd-face: transparent;
+    --kbd-line: #3a3a3a;
+    --kbd-shadow: 0 1px 0 rgba(0, 0, 0, 0.60);
+    --kbd-shadow-pressed: none;
+
+    --rail-bg: rgba(255, 255, 255, 0.055);
+    --rail-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.03);
+    --cap-bg: #343436;
+    --cap-border: rgba(255, 255, 255, 0.07);
+    --cap-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+
+    --fader-cap: #f5f5f7;
+    --fader-edge: rgba(0, 0, 0, 0.20);
+    --fader-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+
+    --shadow-sm: 0 1px 4px rgba(0, 0, 0, 0.35);
+    --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.50);
+    --shadow-lg: 0 20px 56px rgba(0, 0, 0, 0.62);
+
+    --hud-bg-rgb: 14 14 14;
+    --hud-bg: rgba(14, 14, 14, 0.90);
+    --hud-bg-opaque: #111111;
+    --hud-border: #2c2c2c;
+    --hud-blur: 18px;
+    --hud-drop: 0 14px 36px rgba(0, 0, 0, 0.55);
+    --hud-shadow: 0 14px 36px rgba(0, 0, 0, 0.60), var(--specular-strong);
+  }
+
+  /* --- Theme: OLED (true black); anything not listed inherits the dark values above --- */
+  [data-theme="oled"] {
+    color-scheme: dark;
+    --bg-canvas: #000000;
+    --bg-sidebar: #080808;
+    --bg-inset: #080808;
+    --bg-surface: #101010;
+    --bg-elevated: #161616;
+    --bg-subtle: #1c1c1c;
+
+    --ink-primary: #ffffff;
+    --ink-body: #f5f5f7;
+    --ink-secondary: #a1a1a6;
+    --ink-muted: #78787d;
+    --ink-literal: #e0c994;
+    --ink-interim: rgba(255, 255, 255, 0.60);
+
+    --border-subtle: #1e1e1e;
+    --border-strong: #2c2c2c;
+    --border-hover: #4a4a4a;
+
+    --kbd-bg: #1f1f1f;
+    --cap-bg: #2c2c2e;
+
+    --hud-bg-rgb: 0 0 0;
+    --hud-bg: rgba(0, 0, 0, 0.94);
+    --hud-bg-opaque: #000000;
+    --hud-drop: 0 16px 40px rgba(0, 0, 0, 0.80);
+    --hud-shadow: 0 16px 40px rgba(0, 0, 0, 0.84), var(--specular-strong);
+  }
+
+  /* --- Theme: Light (warm Mac) --- */
+  [data-theme="light"] {
+    color-scheme: light;
+    --bg-canvas: #f5f5f7;
+    --bg-sidebar: #ecebe7;
+    --bg-inset: #ecebe7;
+    --bg-surface: #ffffff;
+    --bg-elevated: #f0efe9;
+    --bg-subtle: #e6e5e0;
+    --bg-hover: rgba(0, 0, 0, 0.04);
+    --bg-active: rgba(0, 0, 0, 0.07);
+
+    --ink-primary: #1d1d1f;
+    --ink-body: #1d1d1f;
+    --ink-secondary: #636366;
+    --ink-muted: #86868b;
+    --ink-literal: #7a550c;
+    --ink-interim: rgba(29, 29, 31, 0.64);
+
+    --border-subtle: #e0ded9;
+    --border-strong: #c8c5be;
+    --border-hover: #8e8e93;
+    --ring-focus: #1d1d1f;
+
+    --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.80);
+    --specular-strong: inset 0 1px 0 rgba(255, 255, 255, 0.90);
+
+    --kbd-bg: #ffffff;
+    --kbd-line: #c8c5be;
+    --kbd-shadow: 0 1px 0 rgba(0, 0, 0, 0.12);
+
+    --rail-bg: rgba(0, 0, 0, 0.06);
+    --rail-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.02);
+    --cap-bg: #ffffff;
+    --cap-border: rgba(0, 0, 0, 0.08);
+    --cap-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+
+    --fader-cap: #ffffff;
+    --fader-edge: rgba(0, 0, 0, 0.18);
+    --fader-shadow: 0 1px 3px rgba(0, 0, 0, 0.20);
+
+    --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.08);
+    --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.12);
+    --shadow-lg: 0 20px 48px rgba(0, 0, 0, 0.20);
+
+    --color-accent-ink: #b8162e;
+    --color-accent-soft: hsl(var(--accent-h) var(--accent-s) var(--accent-l) / 0.08);
+    --color-accent-glow: hsl(var(--accent-h) var(--accent-s) var(--accent-l) / 0.24);
+    --color-success: #147a53;
+    --color-success-ink: #0f6b48;
+    --color-success-soft: rgba(20, 122, 83, 0.10);
+    --color-warning: #8f6b18;
+    --color-warning-ink: #72510c;
+    --color-warning-soft: rgba(143, 107, 24, 0.13);
+    --color-danger: #c81933;
+    --color-danger-ink: #9e1227;
+    --color-danger-soft: rgba(200, 25, 51, 0.10);
+
+    --hud-bg-rgb: 255 255 255;
+    --hud-bg: rgba(255, 255, 255, 0.92);
+    --hud-bg-opaque: #ffffff;
+    --hud-border: #d4d1ca;
+    --hud-drop: 0 12px 30px rgba(0, 0, 0, 0.15);
+    --hud-shadow: 0 12px 30px rgba(0, 0, 0, 0.14), var(--specular-strong);
+  }
+
+  /* --- Theme: Blood (blood-lang.org "Printed Monospace Sheet") ---
+     Flat ink on obsidian: one monospace face, 2-3px machined corners, crisp hairlines, no gloss.
+     Component shapes live in base.css and studio.css; accents follow the presets below. */
+  [data-theme="blood"] {
+    color-scheme: dark;
+    --font-ui: "IBM Plex Mono", "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+    --font-mono: var(--font-ui);
+
+    --radius-xs: 2px;
+    --radius-sm: 2px;
+    --radius-md: 2px;
+    --radius-lg: 3px;
+    --radius-xl: 3px;
+    --radius-pill: 2px;
+
+    --bs-head-ink: #f2f2f2;
+    --bs-ink-body: #e3e1dd;
+    --bs-ink-2: #a2a2a2;
+    --bs-ink-3: #898989;
+
+    --bg-canvas: #0a0a0a;
+    --bg-sidebar: #0f0f0f;
+    --bg-inset: #080808;
+    --bg-surface: #141414;
+    --bg-elevated: #191919;
+    --bg-subtle: #222222;
+    --bg-hover: rgba(242, 242, 242, 0.05);
+    --bg-active: rgba(242, 242, 242, 0.09);
+
+    --ink-primary: #f2f2f2;
+    --ink-body: #e3e1dd;
+    --ink-secondary: #a2a2a2;
+    --ink-muted: #686868;  /* decoration only, never text */
+    --ink-literal: #d1bc8c;
+    --ink-interim: rgba(227, 225, 221, 0.62);
+
+    --border-subtle: #222222;
+    --border-strong: #303030;
+    --border-hover: #4a4a4a;
+    --ring-focus: #f2f2f2;
+
+    /* Zero-size shadows rather than "none": these tokens are also used inside shadow lists */
+    --specular-top: inset 0 0 0 0 transparent;
+    --specular-strong: inset 0 0 0 0 transparent;
+
+    --kbd-bg: #191919;
+    --kbd-line: #303030;
+    --kbd-shadow: inset 0 -1px 0 #303030;
+    --kbd-shadow-pressed: none;
+
+    --rail-bg: #080808;
+    --rail-shadow: inset 0 0 0 1px #303030;
+    --cap-bg: var(--color-accent);
+    --cap-ink: var(--color-on-accent);
+    --cap-border: transparent;
+    --cap-shadow: 0 0 0 0 transparent;
+
+    --fader-w: 10px;
+    --fader-h: 18px;
+    --fader-cap: #f2f2f2;
+    --fader-edge: #080808;
+    --fader-shadow: 0 0 0 0 transparent;
+
+    --shadow-sm: 0 0 0 0 transparent;
+    --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.60);
+    --shadow-lg: 0 20px 56px rgba(0, 0, 0, 0.72);
+
+    /* Printed diagonal hatch: solid ink for progress, faint for the void behind it */
+    --hatch-fill: repeating-linear-gradient(135deg, var(--color-accent) 0 3px, color-mix(in srgb, var(--color-accent) 58%, #080808) 3px 6px);
+    --hatch-void: repeating-linear-gradient(135deg, #303030 0 1px, #080808 1px 5px);
+
+    --hud-bg-rgb: 10 10 10;
+    --hud-bg: rgba(10, 10, 10, 0.94);
+    --hud-bg-opaque: #0f0f0f;
+    --hud-border: #303030;
+    --hud-blur: 14px;
+    --hud-drop: 0 12px 30px rgba(0, 0, 0, 0.62);
+    --hud-shadow: 0 12px 30px rgba(0, 0, 0, 0.66), var(--specular-strong);
+  }
+
+  /* --- Theme: Cyberpunk (Night City) ---
+     Indigo-black panels and cyan hairlines. Yellow is for fills, cyan for lines and links, magenta for live audio
+     and danger; each neon has that one job. */
+  [data-theme="cyberpunk"] {
+    color-scheme: dark;
+    --radius-xs: 2px;
+    --radius-sm: 2px;
+    --radius-md: 2px;
+    --radius-lg: 3px;
+    --radius-xl: 3px;
+    --radius-pill: 2px;
+
+    --bs-ground: #07080f;
+    --bs-red: #ff2a85;
+    --bs-red-deep: #d91a6a;
+    --bs-kick-ink: #ff7ab6;
+    --bs-head-ink: #eef6ff;
+    --bs-ink-body: #d6e4ff;
+    --bs-ink-2: #8ea4cc;
+    --bs-ink-3: #8ea4cc;
+    --bs-ink-type: #8ea4cc;
+    --bs-ink-literal: #fcee0a;
+
+    --bg-canvas: #07080f;
+    --bg-sidebar: #0b0d19;
+    --bg-inset: #090b16;
+    --bg-surface: #0f1224;
+    --bg-elevated: #151933;
+    --bg-subtle: #1c2242;
+    --bg-hover: rgba(0, 240, 255, 0.06);
+    --bg-active: rgba(0, 240, 255, 0.12);
+
+    --ink-primary: #eef6ff;
+    --ink-body: #d6e4ff;
+    --ink-secondary: #8ea4cc;
+    --ink-muted: #56658f;  /* decoration only, never text */
+    --ink-literal: #fcee0a;
+    --ink-interim: rgba(214, 228, 255, 0.62);
+
+    --border-subtle: rgba(0, 240, 255, 0.14);
+    --border-strong: rgba(0, 240, 255, 0.26);
+    --border-hover: rgba(0, 240, 255, 0.62);
+    --ring-focus: #00f0ff;
+
+    --specular-top: inset 0 1px 0 rgba(0, 240, 255, 0.05);
+    --specular-strong: inset 0 1px 0 rgba(0, 240, 255, 0.10);
+
+    --kbd-bg: #090b16;
+    --kbd-line: rgba(0, 240, 255, 0.42);
+    --kbd-shadow: 0 0 6px rgba(0, 240, 255, 0.12);
+    --kbd-shadow-pressed: 0 0 10px rgba(0, 240, 255, 0.40);
+
+    --rail-bg: #090b16;
+    --rail-shadow: inset 0 0 0 1px rgba(0, 240, 255, 0.26);
+    --cap-bg: var(--color-accent);
+    --cap-ink: var(--color-on-accent);
+    --cap-border: transparent;
+    --cap-shadow: 0 0 0 0 transparent;
+
+    --fader-w: 14px;
+    --fader-h: 18px;
+    --fader-cap: var(--color-accent);
+    --fader-edge: transparent;
+    --fader-shadow: 0 0 0 0 transparent;
+
+    --shadow-sm: 0 0 8px rgba(0, 240, 255, 0.08);
+    --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.60), 0 0 20px rgba(0, 240, 255, 0.10);
+    --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.70), 0 0 36px rgba(0, 240, 255, 0.14);
+    --glow-panel: 0 0 20px rgba(0, 240, 255, 0.06);
+    --glow-panel-hover: 0 0 24px rgba(0, 240, 255, 0.14);
+
+    --color-recording: #ff2a85;
+    --color-recording-soft: rgba(255, 42, 133, 0.18);
+    --color-success: #1fd6a2;
+    --color-success-ink: #3df0bd;
+    --color-success-soft: rgba(31, 214, 162, 0.14);
+    --color-warning: #fcee0a;
+    --color-warning-ink: #fcee0a;
+    --color-warning-soft: rgba(252, 238, 10, 0.12);
+    --color-danger: #ff2a85;
+    --color-danger-ink: #ff7ab6;
+    --color-danger-soft: rgba(255, 42, 133, 0.14);
+    --color-on-danger: #07080f;
+
+    /* Two opposite corners are cut; the cut diagonal flips with the reading direction */
+    --chamfer: polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px);
+    --chamfer-sm: polygon(5px 0, 100% 0, 100% calc(100% - 5px), calc(100% - 5px) 100%, 0 100%, 0 5px);
+    --bevel-angle: 135deg;
+
+    --hud-bg-rgb: 11 13 25;
+    --hud-bg: rgba(11, 13, 25, 0.92);
+    --hud-bg-opaque: #0b0d19;
+    --hud-border: rgba(0, 240, 255, 0.34);
+    --hud-blur: 18px;
+    --hud-drop: 0 14px 36px rgba(0, 0, 0, 0.62), 0 0 18px rgba(0, 240, 255, 0.10);
+    --hud-shadow: 0 14px 36px rgba(0, 0, 0, 0.66), 0 0 18px rgba(0, 240, 255, 0.12), var(--specular-strong);
+  }
+  [data-theme="cyberpunk"][dir="rtl"] {
+    --chamfer: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px));
+    --chamfer-sm: polygon(0 0, calc(100% - 5px) 0, 100% 5px, 100% 100%, 5px 100%, 0 calc(100% - 5px));
+    --bevel-angle: 225deg;
+  }
+
+  /* --- Accent presets --- */
+  [data-accent="ember"]   { --accent-h: 351; --accent-s: 75%; --accent-l: 49%; --color-accent-ink: #ff4258; --color-on-accent: #ffffff; }
+  [data-accent="crimson"] { --accent-h: 348; --accent-s: 82%; --accent-l: 50%; --color-accent-ink: #ff5770; --color-on-accent: #ffffff; }
+  [data-accent="cobalt"]  { --accent-h: 217; --accent-s: 86%; --accent-l: 52%; --color-accent-ink: #60a5fa; --color-on-accent: #ffffff; }
+  [data-accent="amber"]   { --accent-h: 38;  --accent-s: 72%; --accent-l: 56%; --color-accent-ink: #e4cf9b; --color-on-accent: #0a0a0a; }
+  [data-accent="emerald"] { --accent-h: 158; --accent-s: 68%; --accent-l: 39%; --color-accent-ink: #34d399; --color-on-accent: #0a0a0a; }
+  [data-accent="violet"]  { --accent-h: 258; --accent-s: 80%; --accent-l: 62%; --color-accent-ink: #a78bfa; --color-on-accent: #ffffff; }
+
+  [data-theme="light"][data-accent="ember"]   { --accent-s: 78%; --accent-l: 44%; --color-accent-ink: #b8162e; --color-on-accent: #ffffff; }
+  [data-theme="light"][data-accent="crimson"] { --accent-l: 40%; --color-accent-ink: #a6142c; --color-on-accent: #ffffff; }
+  [data-theme="light"][data-accent="cobalt"]  { --accent-l: 44%; --color-accent-ink: #1d4ed8; --color-on-accent: #ffffff; }
+  [data-theme="light"][data-accent="amber"]   { --accent-l: 35%; --color-accent-ink: #80410b; --color-on-accent: #ffffff; }
+  [data-theme="light"][data-accent="emerald"] { --accent-l: 28%; --color-accent-ink: #0d6242; --color-on-accent: #ffffff; }
+  [data-theme="light"][data-accent="violet"]  { --accent-l: 45%; --color-accent-ink: #5b21b6; --color-on-accent: #ffffff; }
+
+  /* --- Signature accents: Blood and Cyberpunk ---
+     These follow the presets on purpose: <html> always carries a data-accent, and both themes keep their own palette
+     whichever preset is stored. The first rule of each pair is the H/S/L ramp that the custom hue slider overrides
+     inline; literal colours stay in the second rule, which skips data-accent="custom". */
+  [data-theme="blood"],
+  [data-theme="blood"][data-accent]:not([data-accent="custom"]) {
+    --accent-h: 351.43;
+    --accent-s: 75.3%;
+    --accent-l: 49.22%;
+    --accent-hover-shift: -8%;
+    --color-accent-ink: #ff4258;
+    --color-on-accent: #ffffff;
+  }
+  [data-theme="blood"][data-accent]:not([data-accent="custom"]) {
+    --color-accent: #dc1f3a;
+    --color-accent-hover: #b8162e;
+  }
+
+  [data-theme="cyberpunk"],
+  [data-theme="cyberpunk"][data-accent]:not([data-accent="custom"]) {
+    --accent-h: 56.53;
+    --accent-s: 97.58%;
+    --accent-l: 51.37%;
+    --accent-hover-shift: 10%;
+    --color-accent-ink: #00f0ff;
+    --color-on-accent: #07080f;
+  }
+  [data-theme="cyberpunk"][data-accent]:not([data-accent="custom"]) {
+    --color-accent: #fcee0a;
+    --color-accent-hover: #fff45c;
+    --color-accent-soft: rgba(0, 240, 255, 0.12);
+    --color-accent-glow: rgba(0, 240, 255, 0.34);
+    --color-accent-rule: rgba(0, 240, 255, 0.62);
+  }
+
+  /* --- Density --- */
+  [data-density="compact"]     { --density-scale: 0.84; --text-base: 12px; }
+  [data-density="comfortable"] { --density-scale: 1; }
+  [data-density="spacious"]    { --density-scale: 1.18; --text-base: 14px; }
+
+  /* --- Reduced motion --- */
+  @media (prefers-reduced-motion: reduce) {
+    :root {
+      --dur-instant: 0ms;
+      --dur-tactile: 0ms;
+      --dur-fast: 0ms;
+      --dur-base: 0ms;
+      --dur-morph: 0ms;
+    }
+  }
+  [data-motion="reduced"],
+  [data-motion="none"] {
+    --dur-instant: 0ms;
+    --dur-tactile: 0ms;
+    --dur-fast: 0ms;
+    --dur-base: 0ms;
+    --dur-morph: 0ms;
+  }
+}

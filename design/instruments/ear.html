@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>the real engine, in the page</title>
+<style>body { font: 16px/1.5 monospace; max-width: 60ch; margin: 40px auto; padding: 0 16px } button { font: inherit; padding: 10px 16px } #guess { opacity: .5 }</style>
+<p>TinyASR in this page. Nothing you say leaves it. A test page: run <code>ear/build.sh</code> and <code>ear/fetch.sh</code>, then serve the repository over http.</p>
+<p><select id="lang" aria-label="language"><option>en<option>ru<option>uk</select> <button id="go">fetch the model and listen</button> <span id="say" role="status"></span></p>
+<p><span id="final"></span> <span id="guess"></span></p>
+<script src="kit/ear.js"></script>
+<script>
+{
+  const $ = (id) => document.getElementById(id), go = $("go"), MB = (n) => (n / 2 ** 20).toFixed(1); let ear = null, on = false;
+  const show = ({ final, guess }) => { $("final").textContent = final.join(" "); $("guess").textContent = guess.join(" "); };
+  if (!Ear.able()) { go.disabled = true; $("say").textContent = "this browser cannot do it, or the page is not on https"; }
+  $("lang").onchange = () => { ear?.free(); ear = null; go.textContent = "fetch the model and listen"; on = false; };
+  go.onclick = async () => {
+    go.disabled = true;
+    try {
+      if (on) { const t = performance.now(), text = await ear.stop(); on = false; show({ final: [text], guess: [] }); $("say").textContent = `${Math.round(performance.now() - t)} ms to the final text`; }
+      else {
+        ear ??= await Ear.load({ base: "../../website/ear/", lang: $("lang").value, onprogress: ({ done, total }) => { $("say").textContent = `${MB(done)} of ${MB(total)} MiB`; } });
+        show({ final: [], guess: [] }); await ear.start(show); on = true; $("say").textContent = "listening";
+      }
+      go.textContent = on ? "stop" : "listen";
+    } catch (e) { on = false; $("say").textContent = e.message; }
+    go.disabled = false;
+  };
+}
+</script>
+</html>

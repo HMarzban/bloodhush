@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+
+# Update origin once final repository / custom domain is published
+Sitemap: https://hmarzban.github.io/bloodhush/sitemap.xml

@@ -1,0 +1,54 @@
+name: Deploy GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "website/**"
+      - "design/instruments/ear/fetch.sh"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy static website
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Verify the website is built from its sources
+        run: |
+          for f in design/instruments/*.js design/instruments/kit/*.js; do node --check "$f"; done
+          python3 design/instruments/tools/bundle.py
+          git diff --exit-code -- website/index.html
+
+      - name: The public address is filled in
+        run: ./scripts/set-repo.sh --check
+
+      - name: Fetch the speech model visitors can load, checked against the app's catalog
+        run: ./design/instruments/ear/fetch.sh
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v6
+
+      - name: Upload website artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: website
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5

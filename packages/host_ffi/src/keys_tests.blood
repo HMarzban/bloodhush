@@ -1,0 +1,160 @@
+namespace host_ffi
+
+priv fn key_ev(is_down: bool, key_code: str, timestamp_ms: u64) -> core_shortcuts.RawKeyEvent {
+    core_shortcuts.RawKeyEvent { is_down, key_code: key_code.clone(), timestamp_ms }
+}
+
+test "macOS keycodes and single-bit FLAGS events translate to one canonical event" {
+    assert macos_keycode_to_name(61u16) == "AltRight"
+    assert macos_keycode_to_name(53u16) == "Escape"
+    assert macos_keycode_to_name(49u16) == "Space"
+    assert macos_keycode_to_name(36u16) == "Enter"
+    assert macos_keycode_to_name(29u16) == "Digit0"
+    assert macos_keycode_to_name(122u16) == "F1"
+    assert macos_keycode_to_name(111u16) == "F12"
+
+    let flag_down = translate_key_event(
+        core_protocol.Platform.Macos,
+        LedeKeyEventC { kind: LEDE_KEY_FLAGS, raw_keycode: 61u16, modifiers: LEDE_MOD_RALT, timestamp_ms: 500u64 },
+        0u32,
+    )
+    assert flag_down == [key_ev(true, "AltRight", 500u64)]
+
+    let flag_up = translate_key_event(
+        core_protocol.Platform.Macos,
+        LedeKeyEventC { kind: LEDE_KEY_FLAGS, raw_keycode: 61u16, modifiers: 0u32, timestamp_ms: 800u64 },
+        LEDE_MOD_RALT,
+    )
+    assert flag_up == [key_ev(false, "AltRight", 800u64)]
+
+    let key_down = translate_key_event(
+        core_protocol.Platform.Macos,
+        LedeKeyEventC { kind: LEDE_KEY_DOWN, raw_keycode: 49u16, modifiers: LEDE_MOD_LMETA, timestamp_ms: 900u64 },
+        LEDE_MOD_LMETA,
+    )
+    assert key_down == [key_ev(true, "Space", 900u64)]
+}
+
+test "FLAGS event with several changed modifier bits yields one event per bit in stable order" {
+    // Ctrl+Shift pressed together while RightAlt is released and LeftMeta stays held.
+    let evs = translate_key_event(
+        core_protocol.Platform.Macos,
+        LedeKeyEventC {
+            kind: LEDE_KEY_FLAGS
+            raw_keycode: 59u16
+            modifiers: LEDE_MOD_LCTRL | LEDE_MOD_LSHIFT | LEDE_MOD_LMETA
+            timestamp_ms: 42u64
+        },
+        LEDE_MOD_RALT | LEDE_MOD_LMETA,
+    )
+    assert evs == [
+        key_ev(false, "AltRight", 42u64),
+        key_ev(true, "ControlLeft", 42u64),
+        key_ev(true, "ShiftLeft", 42u64),
+    ]
+
+    // Every bit flips at once: all nine modifiers are reported, none dropped.
+    let all_mods = LEDE_MOD_LSHIFT | LEDE_MOD_RSHIFT | LEDE_MOD_LCTRL | LEDE_MOD_RCTRL | LEDE_MOD_LALT | LEDE_MOD_RALT | LEDE_MOD_LMETA | LEDE_MOD_RMETA | LEDE_MOD_FN
+    let all_up = translate_key_event(
+        core_protocol.Platform.Windows,
+        LedeKeyEventC { kind: LEDE_KEY_FLAGS, modifiers: 0u32, timestamp_ms: 7u64 },
+        all_mods,
+    )
+    assert all_up.len() == 9u64
+    let names: Vec<str> = []
+    for e in all_up {
+        assert !e.is_down
+        names.push(e.key_code.clone())
+    }
+    assert names == ["AltRight", "AltLeft", "MetaLeft", "MetaRight", "ControlLeft", "ControlRight", "ShiftLeft", "ShiftRight", "Fn"]
+
+    // No change and unknown kinds yield nothing.
+    let same = translate_key_event(
+        core_protocol.Platform.LinuxX11,
+        LedeKeyEventC { kind: LEDE_KEY_FLAGS, modifiers: LEDE_MOD_LCTRL, timestamp_ms: 1u64 },
+        LEDE_MOD_LCTRL,
+    )
+    assert same.len() == 0u64
+    let bogus = translate_key_event(core_protocol.Platform.Macos, LedeKeyEventC { kind: 9u8 }, 0u32)
+    assert bogus.len() == 0u64
+}
+
+test "Win32 virtual-key codes map to canonical DOM names" {
+    assert win32_vk_to_name(0xA5u16) == "AltRight"
+    assert win32_vk_to_name(0xA4u16) == "AltLeft"
+    assert win32_vk_to_name(0x5Bu16) == "MetaLeft"
+    assert win32_vk_to_name(0x5Cu16) == "MetaRight"
+    assert win32_vk_to_name(0xA2u16) == "ControlLeft"
+    assert win32_vk_to_name(0xA3u16) == "ControlRight"
+    assert win32_vk_to_name(0xA0u16) == "ShiftLeft"
+    assert win32_vk_to_name(0xA1u16) == "ShiftRight"
+    assert win32_vk_to_name(0x20u16) == "Space"
+    assert win32_vk_to_name(0x0Du16) == "Enter"
+    assert win32_vk_to_name(0x1Bu16) == "Escape"
+    assert win32_vk_to_name(0x09u16) == "Tab"
+    assert win32_vk_to_name(0x41u16) == "KeyA"
+    assert win32_vk_to_name(0x4Du16) == "KeyM"
+    assert win32_vk_to_name(0x5Au16) == "KeyZ"
+    assert win32_vk_to_name(0x30u16) == "Digit0"
+    assert win32_vk_to_name(0x39u16) == "Digit9"
+    assert win32_vk_to_name(0x70u16) == "F1"
+    assert win32_vk_to_name(0x7Bu16) == "F12"
+
+    let down = translate_key_event(
+        core_protocol.Platform.Windows,
+        LedeKeyEventC { kind: LEDE_KEY_DOWN, raw_keycode: 0xA5u16, timestamp_ms: 3u64 },
+        0u32,
+    )
+    assert down == [key_ev(true, "AltRight", 3u64)]
+    let up = translate_key_event(
+        core_protocol.Platform.Windows,
+        LedeKeyEventC { kind: LEDE_KEY_UP, raw_keycode: 0x4Bu16, timestamp_ms: 4u64 },
+        0u32,
+    )
+    assert up == [key_ev(false, "KeyK", 4u64)]
+}
+
+test "Linux evdev and X11 keycodes map to canonical DOM names" {
+    assert evdev_keycode_to_name(100u16) == "AltRight"
+    assert evdev_keycode_to_name(56u16) == "AltLeft"
+    assert evdev_keycode_to_name(125u16) == "MetaLeft"
+    assert evdev_keycode_to_name(126u16) == "MetaRight"
+    assert evdev_keycode_to_name(29u16) == "ControlLeft"
+    assert evdev_keycode_to_name(97u16) == "ControlRight"
+    assert evdev_keycode_to_name(42u16) == "ShiftLeft"
+    assert evdev_keycode_to_name(54u16) == "ShiftRight"
+    assert evdev_keycode_to_name(57u16) == "Space"
+    assert evdev_keycode_to_name(28u16) == "Enter"
+    assert evdev_keycode_to_name(1u16) == "Escape"
+    assert evdev_keycode_to_name(15u16) == "Tab"
+    assert evdev_keycode_to_name(30u16) == "KeyA"
+    assert evdev_keycode_to_name(44u16) == "KeyZ"
+    assert evdev_keycode_to_name(11u16) == "Digit0"
+    assert evdev_keycode_to_name(2u16) == "Digit1"
+    assert evdev_keycode_to_name(59u16) == "F1"
+    assert evdev_keycode_to_name(88u16) == "F12"
+
+    assert x11_keycode_to_name(108u16) == "AltRight"
+    assert x11_keycode_to_name(9u16) == "Escape"
+    assert x11_keycode_to_name(65u16) == "Space"
+    assert x11_keycode_to_name(38u16) == "KeyA"
+    assert x11_keycode_to_name(3u16) == "Key3"
+
+    let x11 = translate_key_event(
+        core_protocol.Platform.LinuxX11,
+        LedeKeyEventC { kind: LEDE_KEY_DOWN, raw_keycode: 108u16, timestamp_ms: 5u64 },
+        0u32,
+    )
+    assert x11 == [key_ev(true, "AltRight", 5u64)]
+    let wayland = translate_key_event(
+        core_protocol.Platform.LinuxWayland,
+        LedeKeyEventC { kind: LEDE_KEY_UP, raw_keycode: 36u16, timestamp_ms: 6u64 },
+        0u32,
+    )
+    assert wayland == [key_ev(false, "Enter", 6u64)]
+}
+
+test "Download temp file names are unique per job" {
+    assert download_part_name("en-ru-uk", 0u64) == "en-ru-uk.0.gz.part"
+    assert download_part_name("en-ru-uk", 1u64) != download_part_name("en-ru-uk", 0u64)
+}

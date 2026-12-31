@@ -1,0 +1,9 @@
+Package {
+    name: "core_store"
+    caps: [.Fs]
+    deps: [
+        Dep { name: "core_protocol" },
+        Dep { name: "core_shortcuts" },
+        Dep { name: "core_context" },
+    ]
+}

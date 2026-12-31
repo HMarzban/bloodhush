@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>bloodhush: the sound and the text it became</title>
+<link rel="stylesheet" href="kit/ink.css">
+<link rel="stylesheet" href="kit/parts.css">
+<style>
+/* the sheet on the left, the text on the right, one vein over both */
+.stage{position:relative;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.06fr);column-gap:clamp(64px,10vw,124px)}
+.stage>.vein{position:absolute;inset:0;z-index:1;pointer-events:none}
+.sheet{position:relative;padding-left:44px}
+.sheet canvas{cursor:pointer;touch-action:manipulation}
+.sheet i{position:absolute;left:0;font:inherit;font-size:var(--t1);line-height:1;color:var(--faint);transform:translateY(-50%)}
+.side{display:flex;flex-direction:column;justify-content:space-between;gap:36px}
+.doc{font-size:var(--t2);line-height:1.86;margin-top:-5px;color:var(--body);overflow-wrap:anywhere}
+.doc[data-f=json]{font-size:var(--t2);line-height:1.95}
+.doc p{min-height:1.86em}
+.doc p.in{padding-left:calc(var(--d)*2ch + 2ch);text-indent:-2ch}
+.doc s{color:var(--faint);text-decoration:none}
+.doc u{color:var(--soft);text-decoration:none}
+.doc em{color:var(--sand);font-style:normal}
+/* a word: no box of its own, so choosing one never moves the line */
+.w{position:relative;isolation:isolate;display:inline-block;text-indent:0;cursor:pointer;outline-offset:5px;transition:color .12s}
+.w::before{content:"";position:absolute;z-index:-1;inset:1px -.34em 1px -.6em;background:var(--stamp);filter:url(#torn-1);opacity:0}
+.w.on{color:var(--on-stamp);font-weight:600}
+.w.on::before{opacity:1}
+.row{cursor:pointer}
+.row.on,.row.on em,.row.on u{color:var(--ink)}
+/* replay: not heard yet, then the tentative tail, then settled */
+.play .late{visibility:hidden}
+.play .tail:not(.on){color:var(--faint);font-weight:200}
+.read{margin:0}
+.read .big span{font:400 var(--t2)/1 var(--mono);color:var(--soft);margin-left:.6em;letter-spacing:0}
+.read p{margin-top:16px}
+.read .stamp{margin-right:.5em}
+.acts .act{min-width:52px;text-align:right}
+/* the same thing, in the visitor's language. the sheet stands where the line begins, so it mirrors */
+.own{margin-top:clamp(64px,8vw,104px)}
+.own .stage{align-items:center}
+.own .line{font-size:var(--t3);line-height:2.1;color:var(--body)}
+.own .line[dir=rtl]{line-height:2.3}
+.own .line i{font-style:normal;margin-inline:-.12em -.2em}
+.own .w.on{font-weight:inherit}
+.own .w::before{inset:.22em -.25em .22em -.48em}
+.own [dir=rtl] .w::before{inset:.36em -.4em .2em -.22em;transform:scaleX(-1)}
+.own .solid .w{margin-inline-end:.7em}
+.own .read{margin-top:22px}
+.own .which{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;margin-bottom:26px}
+.own .cap{margin-bottom:14px}
+@media(max-width:820px){
+  .stage{grid-template-columns:minmax(0,1fr);row-gap:30px}
+  .stage>.vein{display:none}
+  .top{column-gap:12px}.tabs{column-gap:14px}.acts{gap:14px}.cap{min-height:3lh}.acts .act{text-align:left}.acts .act+.act{text-align:right}
+  .sheet{padding-left:36px}
+  .side{gap:28px}.doc{font-size:var(--t2);margin:0}.doc[data-f=json]{font-size:var(--t1)}
+  
+}
+</style>
+</head>
+<body>
+<main class="ink">
+  <h1 class="sr">the sound, and the text the engine wrote from it</h1>
+  <div class="top"><div class="tabs" id="tabs" aria-label="export format"></div><div class="acts"><button class="act" id="copy" type="button">copy</button><button class="act" id="replay" type="button">replay</button></div></div>
+  <p class="cap" id="cap"></p>
+  <section class="stage" id="stage" aria-label="the sound and its text">
+    <div class="sheet" id="sheet"><canvas id="sound" tabindex="0" role="slider" aria-orientation="vertical" aria-label="the sound, word by word, time runs down"></canvas></div>
+    <div class="side">
+      <div class="doc" id="doc" role="group" aria-label="the text, arrow keys move by word"></div>
+      <div class="read" id="read"><div class="big"><b id="len" style="font-weight:400"></b><span>ms long</span></div><p id="line" aria-live="polite"></p></div>
+    </div>
+    <canvas class="vein" aria-hidden="true"></canvas>
+  </section>
+
+  <section class="own" aria-label="a sentence in your language">
+    <p class="cap">a sample in your language, not engine output, so it has no sound. <b>point at a word, or choose another language.</b></p>
+    <div class="which"><select class="pick" id="which" aria-label="language of the sample"></select><span class="note" id="why"></span></div>
+    <div class="stage" id="own">
+      <div class="slip"><canvas id="slip" aria-hidden="true"></canvas></div>
+      <p class="line" id="ownline" role="group" aria-label="the sample, arrow keys move by word"></p>
+      <canvas class="vein" aria-hidden="true"></canvas>
+    </div>
+    <p class="read" id="ownread" aria-live="polite"></p>
+  </section>
+  <p class="sr" id="said" role="status"></p>
+</main>
+<script src="kit/ink.js"></script>
+<script src="kit/speech.js"></script>
+<script src="kit/languages.js"></script>
+<script src="kit/tongue.js"></script>
+<script src="reading.js"></script>
+</body>
+</html>

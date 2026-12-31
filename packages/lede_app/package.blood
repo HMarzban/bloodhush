@@ -1,0 +1,20 @@
+Package {
+    name: "lede_app"
+    entry: "lede_app.main"
+    version: "1.0.0"
+    deps: [
+        Dep { name: "core_protocol" },
+        Dep { name: "core_shortcuts" },
+        Dep { name: "core_context" },
+        Dep { name: "core_models" },
+        Dep { name: "core_store", caps: [.Fs] },
+        Dep { name: "lede_core", caps: [.Fs, .Clock], allow_ffi: true },
+        Dep { name: "host_ffi", caps: [.Fs, .Clock], allow_ffi: true },
+    ]
+    windows: Windows {
+        product: "Bloodhush"
+        description: "Private on-device voice dictation powered by TinyASR"
+        company: "Bloodhush"
+        copyright: "Apache-2.0"
+    }
+}

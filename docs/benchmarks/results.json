@@ -1,0 +1,984 @@
+{
+  "schema_version": "1.0.0",
+  "generated_at_utc": "2026-12-31T10:36:50Z",
+  "git_commit": "c780ff1",
+  "lede_version": "bloodhush 1.0.0 (tinyasr API v10, blood 0.0.28)",
+  "methodology": {
+    "cli_includes_model_load": true,
+    "warmup_runs_per_scenario": 1,
+    "measured_runs_per_transcribe": 5,
+    "measured_runs_per_selftest": 5,
+    "measured_runs_per_server": 3,
+    "peak_rss_tool": "/usr/bin/time -l (Darwin maximum resident set size in bytes / 1048576)",
+    "idle_rss_tool": "ps -o rss= (KiB / 1024 after 500 ms settle)",
+    "wer_normalization": "lowercase, hyphens/dashes -> space, strip punctuation, word Levenshtein edit distance",
+    "audio_fixtures_generator": "macOS say + afconvert -f WAVE -d LEI16@16000 -c 1 (16 kHz mono Int16 PCM)"
+  },
+  "hardware": {
+    "hw_model": "Mac17,6",
+    "cpu_brand": "Apple M5 Max",
+    "arch": "arm64",
+    "os_name": "macOS",
+    "os_version": "27.3.1",
+    "os_build": "26C91",
+    "ncpu_logical": 18,
+    "perflevel0_physicalcpu": 6,
+    "perflevel1_physicalcpu": 12,
+    "memory_bytes": 51539607552,
+    "memory_gib": 48.0
+  },
+  "footprint": {
+    "binary": {
+      "path": "out/bloodhush",
+      "bytes": 4826982,
+      "mib": 4.6,
+      "mb": 4.83,
+      "linked_libraries": [
+        "/usr/lib/libiconv.2.dylib",
+        "/usr/lib/libSystem.B.dylib",
+        "/System/Library/Frameworks/AudioUnit.framework/Versions/A/AudioUnit",
+        "/System/Library/Frameworks/CoreAudio.framework/Versions/A/CoreAudio",
+        "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
+        "/System/Library/Frameworks/Cocoa.framework/Versions/A/Cocoa",
+        "/System/Library/Frameworks/WebKit.framework/Versions/A/WebKit",
+        "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics",
+        "/System/Library/Frameworks/ApplicationServices.framework/Versions/A/ApplicationServices",
+        "/System/Library/Frameworks/AVFoundation.framework/Versions/A/AVFoundation",
+        "/System/Library/Frameworks/AudioToolbox.framework/Versions/A/AudioToolbox",
+        "/System/Library/Frameworks/QuartzCore.framework/Versions/A/QuartzCore",
+        "/System/Library/Frameworks/Carbon.framework/Versions/A/Carbon",
+        "/System/Library/Frameworks/ServiceManagement.framework/Versions/A/ServiceManagement",
+        "/System/Library/Frameworks/UniformTypeIdentifiers.framework/Versions/A/UniformTypeIdentifiers",
+        "/System/Library/Frameworks/CoreMedia.framework/Versions/A/CoreMedia",
+        "/System/Library/Frameworks/AVFAudio.framework/Versions/A/AVFAudio",
+        "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit",
+        "/System/Library/Frameworks/CoreServices.framework/Versions/A/CoreServices",
+        "/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation",
+        "/usr/lib/libobjc.A.dylib"
+      ],
+      "total_dylib_count": 21,
+      "non_system_dylibs": [],
+      "non_system_dylib_count": 0
+    },
+    "cdylib": {
+      "path": "out/liblede_core.dylib",
+      "bytes": 267663,
+      "mib": 0.26,
+      "mb": 0.27,
+      "linked_libraries": [
+        "/usr/lib/libSystem.B.dylib"
+      ],
+      "total_dylib_count": 1,
+      "non_system_dylibs": [],
+      "non_system_dylib_count": 0
+    },
+    "models": [
+      {
+        "id": "silero_vad",
+        "filename": "silero_vad.onnx",
+        "core_stack": true,
+        "role": "Silero VAD (required voice activity detector)",
+        "unpacked_bytes": 2204103,
+        "unpacked_mib": 2.1,
+        "unpacked_mb": 2.2,
+        "gz_bytes": 1936861,
+        "gz_mib": 1.85,
+        "gz_mb": 1.94
+      },
+      {
+        "id": "en-ru-uk",
+        "filename": "en-ru-uk.tzf",
+        "core_stack": true,
+        "role": "English, Russian, Ukrainian INT4 Zipformer2 pack",
+        "unpacked_bytes": 38257705,
+        "unpacked_mib": 36.49,
+        "unpacked_mb": 38.26,
+        "gz_bytes": 33400935,
+        "gz_mib": 31.85,
+        "gz_mb": 33.4
+      },
+      {
+        "id": "tinylid",
+        "filename": "tinylid.bin",
+        "core_stack": true,
+        "role": "TinyLID (78-language spoken language identification)",
+        "unpacked_bytes": 4443098,
+        "unpacked_mib": 4.24,
+        "unpacked_mb": 4.44,
+        "gz_bytes": 3877996,
+        "gz_mib": 3.7,
+        "gz_mb": 3.88
+      },
+      {
+        "id": "tinypar",
+        "filename": "tinypar.tpar",
+        "core_stack": true,
+        "role": "TinyPAR (all-language auto-paragraph segmentation)",
+        "unpacked_bytes": 809036,
+        "unpacked_mib": 0.77,
+        "unpacked_mb": 0.81,
+        "gz_bytes": 714826,
+        "gz_mib": 0.68,
+        "gz_mb": 0.71
+      }
+    ],
+    "core_stack_totals": {
+      "packs": [
+        "silero_vad",
+        "en-ru-uk",
+        "tinylid",
+        "tinypar"
+      ],
+      "unpacked_bytes": 45713942,
+      "unpacked_mib": 43.6,
+      "unpacked_mb": 45.71,
+      "gz_bytes": 39930618,
+      "gz_mib": 38.08,
+      "gz_mb": 39.93
+    }
+  },
+  "startup_and_idle": {
+    "self_test": {
+      "command": "./out/bloodhush --self-test",
+      "runs": 5,
+      "wall_ms_runs": [
+        6.88,
+        6.32,
+        5.83,
+        5.34,
+        5.27
+      ],
+      "median_wall_ms": 5.83,
+      "min_wall_ms": 5.27,
+      "max_wall_ms": 6.88,
+      "peak_rss_mib": 7.03,
+      "peak_footprint_mib": 2.5,
+      "stdout": "LEDE_SELF_TEST_OK tinyasr=10 asr=10 ping=1 platform=1 catalog=41 languages=94 perf_cores=6 snapshot=1.0.0 self_test_ms=0"
+    },
+    "ui_server_empty_home": {
+      "mode": "isolated_empty_home",
+      "models_autoloaded": false,
+      "runs": 3,
+      "url_ready_ms_runs": [
+        6.77,
+        7.59,
+        7.37
+      ],
+      "url_ready_ms_median": 7.37,
+      "first_http_200_snapshot_ms_runs": [
+        49.9,
+        52.61,
+        53.14
+      ],
+      "first_http_200_snapshot_ms_median": 52.61,
+      "first_http_200_snapshot_ms_min": 49.9,
+      "first_http_200_snapshot_ms_max": 53.14,
+      "idle_rss_kib_runs": [
+        13264,
+        13264,
+        13296
+      ],
+      "idle_rss_kib_median": 13264,
+      "idle_rss_mib_median": 12.95,
+      "idle_rss_mib_min": 12.95,
+      "idle_rss_mib_max": 12.98,
+      "snapshot_schema_version": "1.0.0",
+      "snapshot_language_count": 94
+    },
+    "ui_server_models_autoloaded": {
+      "mode": "isolated_models_autoloaded",
+      "models_autoloaded": true,
+      "runs": 3,
+      "url_ready_ms_runs": [
+        7.01,
+        6.9,
+        6.85
+      ],
+      "url_ready_ms_median": 6.9,
+      "first_http_200_snapshot_ms_runs": [
+        51.78,
+        51.69,
+        51.05
+      ],
+      "first_http_200_snapshot_ms_median": 51.69,
+      "first_http_200_snapshot_ms_min": 51.05,
+      "first_http_200_snapshot_ms_max": 51.78,
+      "idle_rss_kib_runs": [
+        78800,
+        78720,
+        78880
+      ],
+      "idle_rss_kib_median": 78800,
+      "idle_rss_mib_median": 76.95,
+      "idle_rss_mib_min": 76.88,
+      "idle_rss_mib_max": 77.03,
+      "snapshot_schema_version": "1.0.0",
+      "snapshot_language_count": 94
+    }
+  },
+  "audio_fixtures": {
+    "short": {
+      "filename": "short.wav",
+      "bytes": 176250,
+      "sample_rate_hz": 16000,
+      "channels": 1,
+      "sample_width_bytes": 2,
+      "frames": 86077,
+      "duration_sec": 5.38,
+      "reference_text": "Local speech recognition turns spoken notes into clean text in milliseconds without the cloud.",
+      "reference_words": 14,
+      "reference_chars": 94
+    },
+    "medium": {
+      "filename": "medium.wav",
+      "bytes": 907780,
+      "sample_rate_hz": 16000,
+      "channels": 1,
+      "sample_width_bytes": 2,
+      "frames": 451842,
+      "duration_sec": 28.24,
+      "reference_text": "Every morning the engineering team reviews the release checklist before shipping a new desktop build to customers. First they verify that the audio pipeline captures 16 kHz microphone frames without dropping packets under load. Next they confirm that offline voice activity detection filters out keyboard clicks and background fan noise cleanly. Finally they inspect memory usage across long dictation sessions to make sure the application stays lightweight and responsive on laptop batteries.",
+      "reference_words": 72,
+      "reference_chars": 493
+    },
+    "long": {
+      "filename": "long.wav",
+      "bytes": 1909168,
+      "sample_rate_hz": 16000,
+      "channels": 1,
+      "sample_width_bytes": 2,
+      "frames": 952536,
+      "duration_sec": 59.533,
+      "reference_text": "Modern desktop software often ships an entire web browser just to render a settings panel and a toolbar. That convenience carries a heavy hidden cost in disk footprint, startup latency, and background memory usage. Native host bindings paired with a small web view offer a far leaner path because the operating system already maintains the rendering engine. Switching topics to speech recognition architecture, quantized transducer models represent a major shift for personal computing. Instead of uploading every spoken sentence to a remote server cluster, a compact neural network runs directly on laptop processor cores with low latency. Voice activity detection trims silent pauses automatically so compute is spent strictly on real speech frames. Finally, when users dictate longer memos or meeting summaries, raw uninterrupted walls of text are tiring to read and edit. A lightweight paragraph segmentation model scans the completed transcript and inserts natural topic breaks in milliseconds.",
+      "reference_words": 149,
+      "reference_chars": 999
+    },
+    "context_tech": {
+      "filename": "context_tech.wav",
+      "bytes": 238602,
+      "sample_rate_hz": 16000,
+      "channels": 1,
+      "sample_width_bytes": 2,
+      "frames": 117253,
+      "duration_sec": 7.328,
+      "reference_text": "We built our desktop dictation tool in Blood using WKWebView and TinyASR with a quantized Zipformer transducer.",
+      "reference_words": 17,
+      "reference_chars": 111
+    }
+  },
+  "transcription_lede": [
+    {
+      "id": "short_beam4",
+      "engine": "bloodhush-tinyasr-v10",
+      "accelerator": "CPU-only (Apple Silicon NEON/P-cores)",
+      "includes_model_load": true,
+      "clip": "short",
+      "audio_duration_sec": 5.38,
+      "command": "./out/bloodhush --transcribe <audio>/short.wav --model-dir <models> --lang en --beam 4",
+      "warmup_runs": 1,
+      "measured_runs": 5,
+      "wall_ms_runs": [
+        158.77,
+        160.26,
+        159.72,
+        157.86,
+        156.89
+      ],
+      "median_wall_ms": 158.77,
+      "min_wall_ms": 156.89,
+      "max_wall_ms": 160.26,
+      "rtf": 0.02951,
+      "speed_x_realtime": 33.89,
+      "peak_rss_bytes_runs": [
+        98172928,
+        98189312,
+        97009664,
+        96878592,
+        97517568
+      ],
+      "peak_rss_mib_median": 93.0,
+      "peak_rss_mib_max": 93.64,
+      "peak_footprint_mib_median": 86.06,
+      "user_sec_median": 0.2,
+      "sys_sec_median": 0.06,
+      "lid_detected": null,
+      "paragraph_count": 1,
+      "char_count": 94,
+      "wer": {
+        "ref_words": 14,
+        "hyp_words": 14,
+        "edits": 0,
+        "substitutions": 0,
+        "deletions": 0,
+        "insertions": 0,
+        "wer_pct": 0.0,
+        "word_accuracy_pct": 100.0
+      },
+      "transcript": "Local speech recognition turns spoken notes into clean text in milliseconds without the cloud."
+    },
+    {
+      "id": "short_beam1",
+      "engine": "bloodhush-tinyasr-v10",
+      "accelerator": "CPU-only (Apple Silicon NEON/P-cores)",
+      "includes_model_load": true,
+      "clip": "short",
+      "audio_duration_sec": 5.38,
+      "command": "./out/bloodhush --transcribe <audio>/short.wav --model-dir <models> --lang en --beam 1",
+      "warmup_runs": 1,
+      "measured_runs": 5,
+      "wall_ms_runs": [
+        143.96,
+        146.33,
+        141.88,
+        140.82,
+        143.22
+      ],
+      "median_wall_ms": 143.22,
+      "min_wall_ms": 140.82,
+      "max_wall_ms": 146.33,
+      "rtf": 0.02662,
+      "speed_x_realtime": 37.56,
+      "peak_rss_bytes_runs": [
+        94879744,
+        94388224,
+        96043008,
+        94617600,
+        96190464
+      ],
+      "peak_rss_mib_median": 90.48,
+      "peak_rss_mib_max": 91.73,
+      "peak_footprint_mib_median": 83.61,
+      "user_sec_median": 0.18,
+      "sys_sec_median": 0.06,
+      "lid_detected": null,
+      "paragraph_count": 1,
+      "char_count": 94,
+      "wer": {
+        "ref_words": 14,
+        "hyp_words": 14,
+        "edits": 0,
+        "substitutions": 0,
+        "deletions": 0,
+        "insertions": 0,
+        "wer_pct": 0.0,
+        "word_accuracy_pct": 100.0
+      },
+      "transcript": "Local speech recognition turns spoken notes into clean text in milliseconds without the cloud."
+    },
+    {
+      "id": "short_lang_auto",
+      "engine": "bloodhush-tinyasr-v10",
+      "accelerator": "CPU-only (Apple Silicon NEON/P-cores)",
+      "includes_model_load": true,
+      "clip": "short",
+      "audio_duration_sec": 5.38,
+      "command": "./out/bloodhush --transcribe <audio>/short.wav --model-dir <models> --lang auto --beam 4",
+      "warmup_runs": 1,
+      "measured_runs": 5,
+      "wall_ms_runs": [
+        180.93,
+        183.06,
+        181.56,
+        183.13,
+        181.19
+      ],
+      "median_wall_ms": 181.56,
+      "min_wall_ms": 180.93,
+      "max_wall_ms": 183.13,
+      "rtf": 0.03375,
+      "speed_x_realtime": 29.63,
+      "peak_rss_bytes_runs": [
+        106528768,
+        107020288,
+        106971136,
+        106856448,
+        107216896
+      ],
+      "peak_rss_mib_median": 102.02,
+      "peak_rss_mib_max": 102.25,
+      "peak_footprint_mib_median": 95.02,
+      "user_sec_median": 0.23,
+      "sys_sec_median": 0.07,
+      "lid_detected": {
+        "lang": "en",
+        "confidence_pct": 62
+      },
+      "paragraph_count": 1,
+      "char_count": 94,
+      "wer": {
+        "ref_words": 14,
+        "hyp_words": 14,
+        "edits": 0,
+        "substitutions": 0,
+        "deletions": 0,
+        "insertions": 0,
+        "wer_pct": 0.0,
+        "word_accuracy_pct": 100.0
+      },
+      "transcript": "Local speech recognition turns spoken notes into clean text in milliseconds without the cloud."
+    },
+    {
+      "id": "medium_beam4",
+      "engine": "bloodhush-tinyasr-v10",
+      "accelerator": "CPU-only (Apple Silicon NEON/P-cores)",
+      "includes_model_load": true,
+      "clip": "medium",
+      "audio_duration_sec": 28.24,
+      "command": "./out/bloodhush --transcribe <audio>/medium.wav --model-dir <models> --lang en --beam 4",
+      "warmup_runs": 1,
+      "measured_runs": 5,
+      "wall_ms_runs": [
+        398.32,
+        402.6,
+        400.37,
+        406.59,
+        403.17
+      ],
+      "median_wall_ms": 402.6,
+      "min_wall_ms": 398.32,
+      "max_wall_ms": 406.59,
+      "rtf": 0.01426,
+      "speed_x_realtime": 70.14,
+      "peak_rss_bytes_runs": [
+        126992384,
+        123256832,
+        123813888,
+        120471552,
+        122257408
+      ],
+      "peak_rss_mib_median": 117.55,
+      "peak_rss_mib_max": 121.11,
+      "peak_footprint_mib_median": 110.44,
+      "user_sec_median": 0.77,
+      "sys_sec_median": 0.27,
+      "lid_detected": null,
+      "paragraph_count": 1,
+      "char_count": 498,
+      "wer": {
+        "ref_words": 72,
+        "hyp_words": 71,
+        "edits": 2,
+        "substitutions": 1,
+        "deletions": 1,
+        "insertions": 0,
+        "wer_pct": 2.78,
+        "word_accuracy_pct": 97.22
+      },
+      "transcript": "Every morning, the engineering team reviews the release checklist before shipping a new desktop build to customers. First, they verify that the audio pipeline captures 16Kherz microphone frames without dropping packets under load. Next, they confirm that offline voice activity detection filters out keyboard clicks and background fan noise cleanly. Finally, they inspect memory usage across long dictation sessions to make sure the application stays lightweight and responsive on laptop batteries."
+    },
+    {
+      "id": "medium_beam1",
+      "engine": "bloodhush-tinyasr-v10",
+      "accelerator": "CPU-only (Apple Silicon NEON/P-cores)",
+      "includes_model_load": true,
+      "clip": "medium",
+      "audio_duration_sec": 28.24,
+      "command": "./out/bloodhush --transcribe <audio>/medium.wav --model-dir <models> --lang en --beam 1",
+      "warmup_runs": 1,
+      "measured_runs": 5,
+      "wall_ms_runs": [
+        304.2,
+        303.09,
+        318.38,
+        315.16,
+        302.81
+      ],
+      "median_wall_ms": 304.2,
+      "min_wall_ms": 302.81,
+      "max_wall_ms": 318.38,
+      "rtf": 0.01077,
+      "speed_x_realtime": 92.83,
+      "peak_rss_bytes_runs": [
+        117325824,
+        118505472,
+        115933184,
+        119586816,
+        121061376
+      ],
+      "peak_rss_mib_median": 113.02,
+      "peak_rss_mib_max": 115.45,
+      "peak_footprint_mib_median": 105.91,
+      "user_sec_median": 0.67,
+      "sys_sec_median": 0.25,
+      "lid_detected": null,
+      "paragraph_count": 1,
+      "char_count": 498,
+      "wer": {
+        "ref_words": 72,
+        "hyp_words": 71,
+        "edits": 2,
+        "substitutions": 1,
+        "deletions": 1,
+        "insertions": 0,
+        "wer_pct": 2.78,
+        "word_accuracy_pct": 97.22
+      },
+      "transcript": "Every morning, the engineering team reviews the release checklist before shipping a new desktop build to customers. First, they verify that the audio pipeline captures 16Kherz microphone frames without dropping packets under load. Next, they confirm that offline voice activity detection filters out keyboard clicks and background fan noise cleanly. Finally, they inspect memory usage across long dictation sessions to make sure the application stays lightweight and responsive on laptop batteries."
+    },
+    {
+      "id": "medium_lang_auto",
+      "engine": "bloodhush-tinyasr-v10",
+      "accelerator": "CPU-only (Apple Silicon NEON/P-cores)",
+      "includes_model_load": true,
+      "clip": "medium",
+      "audio_duration_sec": 28.24,
+      "command": "./out/bloodhush --transcribe <audio>/medium.wav --model-dir <models> --lang auto --beam 4",
+      "warmup_runs": 1,
+      "measured_runs": 5,
+      "wall_ms_runs": [
+        469.06,
+        480.26,
+        472.87,
+        483.71,
+        494.7
+      ],
+      "median_wall_ms": 480.26,
+      "min_wall_ms": 469.06,
+      "max_wall_ms": 494.7,
+      "rtf": 0.01701,
+      "speed_x_realtime": 58.8,
+      "peak_rss_bytes_runs": [
+        129941504,
+        129925120,
+        130662400,
+        132448256,
+        134594560
+      ],
+      "peak_rss_mib_median": 124.61,
+      "peak_rss_mib_max": 128.36,
+      "peak_footprint_mib_median": 117.25,
+      "user_sec_median": 0.98,
+      "sys_sec_median": 0.35,
+      "lid_detected": {
+        "lang": "en",
+        "confidence_pct": 87
+      },
+      "paragraph_count": 1,
+      "char_count": 498,
+      "wer": {
+        "ref_words": 72,
+        "hyp_words": 71,
+        "edits": 2,
+        "substitutions": 1,
+        "deletions": 1,
+        "insertions": 0,
+        "wer_pct": 2.78,
+        "word_accuracy_pct": 97.22
+      },
+      "transcript": "Every morning, the engineering team reviews the release checklist before shipping a new desktop build to customers. First, they verify that the audio pipeline captures 16Kherz microphone frames without dropping packets under load. Next, they confirm that offline voice activity detection filters out keyboard clicks and background fan noise cleanly. Finally, they inspect memory usage across long dictation sessions to make sure the application stays lightweight and responsive on laptop batteries."
+    },
+    {
+      "id": "long_beam4_tinypar",
+      "engine": "bloodhush-tinyasr-v10",
+      "accelerator": "CPU-only (Apple Silicon NEON/P-cores)",
+      "includes_model_load": true,
+      "clip": "long",
+      "audio_duration_sec": 59.533,
+      "command": "./out/bloodhush --transcribe <audio>/long.wav --model-dir <models> --lang en --beam 4",
+      "warmup_runs": 1,
+      "measured_runs": 5,
+      "wall_ms_runs": [
+        819.59,
+        820.65,
+        811.84,
+        830.06,
+        814.83
+      ],
+      "median_wall_ms": 819.59,
+      "min_wall_ms": 811.84,
+      "max_wall_ms": 830.06,
+      "rtf": 0.01377,
+      "speed_x_realtime": 72.64,
+      "peak_rss_bytes_runs": [
+        130564096,
+        131416064,
+        131514368,
+        131694592,
+        133382144
+      ],
+      "peak_rss_mib_median": 125.42,
+      "peak_rss_mib_max": 127.2,
+      "peak_footprint_mib_median": 118.06,
+      "user_sec_median": 1.68,
+      "sys_sec_median": 0.62,
+      "lid_detected": null,
+      "paragraph_count": 2,
+      "char_count": 999,
+      "wer": {
+        "ref_words": 149,
+        "hyp_words": 149,
+        "edits": 1,
+        "substitutions": 1,
+        "deletions": 0,
+        "insertions": 0,
+        "wer_pct": 0.67,
+        "word_accuracy_pct": 99.33
+      },
+      "transcript": "Modern desktop software often ships an entire web browser just to render a settings panel and a toolbar, that convenience carries a heavy hidden cost in disk footprint, startup latency, and background memory usage. Native host bindings paired with a small web view offer a far leaner path because the operating system already maintains the rendering engine.\n\nSwitching topics to speech recognition architecture, quantized transducer models represent a major shift for personal computing. Instead of uploading every spoken sentence to a remote server cluster, a compact neural network runs directly on laptop processor cores with low latency, voice activity detection trim silent pauses automatically so compute is spent strictly on real speech frames. Finally, when users dictate longer memos or meeting summaries, raw uninterrupted walls of text are tiring to read and edit. A lightweight paragraph segmentation model scans the completed transcript and inserts natural topic breaks in milliseconds."
+    },
+    {
+      "id": "long_beam4_nopara",
+      "engine": "bloodhush-tinyasr-v10",
+      "accelerator": "CPU-only (Apple Silicon NEON/P-cores)",
+      "includes_model_load": true,
+      "clip": "long",
+      "audio_duration_sec": 59.533,
+      "command": "./out/bloodhush --transcribe <audio>/long.wav --model-dir <models> --lang en --beam 4 --no-para",
+      "warmup_runs": 1,
+      "measured_runs": 5,
+      "wall_ms_runs": [
+        816.83,
+        821.22,
+        800.46,
+        813.06,
+        811.34
+      ],
+      "median_wall_ms": 813.06,
+      "min_wall_ms": 800.46,
+      "max_wall_ms": 821.22,
+      "rtf": 0.01366,
+      "speed_x_realtime": 73.22,
+      "peak_rss_bytes_runs": [
+        124829696,
+        122896384,
+        121470976,
+        128434176,
+        126533632
+      ],
+      "peak_rss_mib_median": 119.05,
+      "peak_rss_mib_max": 122.48,
+      "peak_footprint_mib_median": 111.74,
+      "user_sec_median": 1.68,
+      "sys_sec_median": 0.61,
+      "lid_detected": null,
+      "paragraph_count": 1,
+      "char_count": 998,
+      "wer": {
+        "ref_words": 149,
+        "hyp_words": 149,
+        "edits": 1,
+        "substitutions": 1,
+        "deletions": 0,
+        "insertions": 0,
+        "wer_pct": 0.67,
+        "word_accuracy_pct": 99.33
+      },
+      "transcript": "Modern desktop software often ships an entire web browser just to render a settings panel and a toolbar, that convenience carries a heavy hidden cost in disk footprint, startup latency, and background memory usage. Native host bindings paired with a small web view offer a far leaner path because the operating system already maintains the rendering engine. Switching topics to speech recognition architecture, quantized transducer models represent a major shift for personal computing. Instead of uploading every spoken sentence to a remote server cluster, a compact neural network runs directly on laptop processor cores with low latency, voice activity detection trim silent pauses automatically so compute is spent strictly on real speech frames. Finally, when users dictate longer memos or meeting summaries, raw uninterrupted walls of text are tiring to read and edit. A lightweight paragraph segmentation model scans the completed transcript and inserts natural topic breaks in milliseconds."
+    },
+    {
+      "id": "long_beam1_tinypar",
+      "engine": "bloodhush-tinyasr-v10",
+      "accelerator": "CPU-only (Apple Silicon NEON/P-cores)",
+      "includes_model_load": true,
+      "clip": "long",
+      "audio_duration_sec": 59.533,
+      "command": "./out/bloodhush --transcribe <audio>/long.wav --model-dir <models> --lang en --beam 1",
+      "warmup_runs": 1,
+      "measured_runs": 5,
+      "wall_ms_runs": [
+        681.37,
+        671.29,
+        676.62,
+        680.66,
+        673.65
+      ],
+      "median_wall_ms": 676.62,
+      "min_wall_ms": 671.29,
+      "max_wall_ms": 681.37,
+      "rtf": 0.01137,
+      "speed_x_realtime": 87.99,
+      "peak_rss_bytes_runs": [
+        134676480,
+        139706368,
+        133349376,
+        134234112,
+        130990080
+      ],
+      "peak_rss_mib_median": 128.02,
+      "peak_rss_mib_max": 133.23,
+      "peak_footprint_mib_median": 120.67,
+      "user_sec_median": 1.65,
+      "sys_sec_median": 0.65,
+      "lid_detected": null,
+      "paragraph_count": 3,
+      "char_count": 1000,
+      "wer": {
+        "ref_words": 149,
+        "hyp_words": 149,
+        "edits": 1,
+        "substitutions": 1,
+        "deletions": 0,
+        "insertions": 0,
+        "wer_pct": 0.67,
+        "word_accuracy_pct": 99.33
+      },
+      "transcript": "Modern desktop software often ships an entire web browser just to render a settings panel and a toolbar. That convenience carries a heavy hidden cost in disk footprint, startup latency, and background memory usage. Native host bindings paired with a small web view offer a far leaner path because the operating system already maintains the rendering engine.\n\nSwitching topics to speech recognition architecture, quantized transducer models represent a major shift for personal computing. Instead of uploading every spoken sentence to a remote server cluster, a compact neural network runs directly on laptop processor cores with low latency, voice activity detection trim silent pauses automatically so compute is spent strictly on real speech frames. Finally, when users dictate longer memos or meeting summaries, raw uninterrupted walls of text are tiring to read and edit.\n\nA lightweight paragraph segmentation model scans the completed transcript and inserts natural topic breaks in milliseconds."
+    },
+    {
+      "id": "long_lang_auto",
+      "engine": "bloodhush-tinyasr-v10",
+      "accelerator": "CPU-only (Apple Silicon NEON/P-cores)",
+      "includes_model_load": true,
+      "clip": "long",
+      "audio_duration_sec": 59.533,
+      "command": "./out/bloodhush --transcribe <audio>/long.wav --model-dir <models> --lang auto --beam 4",
+      "warmup_runs": 1,
+      "measured_runs": 5,
+      "wall_ms_runs": [
+        890.45,
+        890.22,
+        898.13,
+        886.69,
+        888.82
+      ],
+      "median_wall_ms": 890.22,
+      "min_wall_ms": 886.69,
+      "max_wall_ms": 898.13,
+      "rtf": 0.01495,
+      "speed_x_realtime": 66.87,
+      "peak_rss_bytes_runs": [
+        140541952,
+        142704640,
+        141721600,
+        136642560,
+        147603456
+      ],
+      "peak_rss_mib_median": 135.16,
+      "peak_rss_mib_max": 140.77,
+      "peak_footprint_mib_median": 127.69,
+      "user_sec_median": 1.9,
+      "sys_sec_median": 0.68,
+      "lid_detected": {
+        "lang": "en",
+        "confidence_pct": 88
+      },
+      "paragraph_count": 2,
+      "char_count": 999,
+      "wer": {
+        "ref_words": 149,
+        "hyp_words": 149,
+        "edits": 1,
+        "substitutions": 1,
+        "deletions": 0,
+        "insertions": 0,
+        "wer_pct": 0.67,
+        "word_accuracy_pct": 99.33
+      },
+      "transcript": "Modern desktop software often ships an entire web browser just to render a settings panel and a toolbar, that convenience carries a heavy hidden cost in disk footprint, startup latency, and background memory usage. Native host bindings paired with a small web view offer a far leaner path because the operating system already maintains the rendering engine.\n\nSwitching topics to speech recognition architecture, quantized transducer models represent a major shift for personal computing. Instead of uploading every spoken sentence to a remote server cluster, a compact neural network runs directly on laptop processor cores with low latency, voice activity detection trim silent pauses automatically so compute is spent strictly on real speech frames. Finally, when users dictate longer memos or meeting summaries, raw uninterrupted walls of text are tiring to read and edit. A lightweight paragraph segmentation model scans the completed transcript and inserts natural topic breaks in milliseconds."
+    },
+    {
+      "id": "long_low_cpu",
+      "engine": "bloodhush-tinyasr-v10",
+      "accelerator": "CPU-only (Apple Silicon NEON/P-cores)",
+      "includes_model_load": true,
+      "clip": "long",
+      "audio_duration_sec": 59.533,
+      "command": "./out/bloodhush --transcribe <audio>/long.wav --model-dir <models> --lang en --low-cpu",
+      "warmup_runs": 1,
+      "measured_runs": 5,
+      "wall_ms_runs": [
+        1381.51,
+        1418.09,
+        1372.44,
+        1377.01,
+        1376.23
+      ],
+      "median_wall_ms": 1377.01,
+      "min_wall_ms": 1372.44,
+      "max_wall_ms": 1418.09,
+      "rtf": 0.02313,
+      "speed_x_realtime": 43.23,
+      "peak_rss_bytes_runs": [
+        115867648,
+        115539968,
+        115441664,
+        115343360,
+        115408896
+      ],
+      "peak_rss_mib_median": 110.09,
+      "peak_rss_mib_max": 110.5,
+      "peak_footprint_mib_median": 103.08,
+      "user_sec_median": 1.3,
+      "sys_sec_median": 0.06,
+      "lid_detected": null,
+      "paragraph_count": 3,
+      "char_count": 1000,
+      "wer": {
+        "ref_words": 149,
+        "hyp_words": 149,
+        "edits": 1,
+        "substitutions": 1,
+        "deletions": 0,
+        "insertions": 0,
+        "wer_pct": 0.67,
+        "word_accuracy_pct": 99.33
+      },
+      "transcript": "Modern desktop software often ships an entire web browser just to render a settings panel and a toolbar. That convenience carries a heavy hidden cost in disk footprint, startup latency, and background memory usage. Native host bindings paired with a small web view offer a far leaner path because the operating system already maintains the rendering engine.\n\nSwitching topics to speech recognition architecture, quantized transducer models represent a major shift for personal computing. Instead of uploading every spoken sentence to a remote server cluster, a compact neural network runs directly on laptop processor cores with low latency, voice activity detection trim silent pauses automatically so compute is spent strictly on real speech frames. Finally, when users dictate longer memos or meeting summaries, raw uninterrupted walls of text are tiring to read and edit.\n\nA lightweight paragraph segmentation model scans the completed transcript and inserts natural topic breaks in milliseconds."
+    },
+    {
+      "id": "context_tech_baseline",
+      "engine": "bloodhush-tinyasr-v10",
+      "accelerator": "CPU-only (Apple Silicon NEON/P-cores)",
+      "includes_model_load": true,
+      "clip": "context_tech",
+      "audio_duration_sec": 7.328,
+      "command": "./out/bloodhush --transcribe <audio>/context_tech.wav --model-dir <models> --lang en --beam 4",
+      "warmup_runs": 1,
+      "measured_runs": 5,
+      "wall_ms_runs": [
+        205.76,
+        185.89,
+        187.57,
+        184.31,
+        182.83
+      ],
+      "median_wall_ms": 185.89,
+      "min_wall_ms": 182.83,
+      "max_wall_ms": 205.76,
+      "rtf": 0.02537,
+      "speed_x_realtime": 39.42,
+      "peak_rss_bytes_runs": [
+        101400576,
+        102744064,
+        100319232,
+        100483072,
+        101548032
+      ],
+      "peak_rss_mib_median": 96.7,
+      "peak_rss_mib_max": 97.98,
+      "peak_footprint_mib_median": 89.8,
+      "user_sec_median": 0.25,
+      "sys_sec_median": 0.08,
+      "lid_detected": null,
+      "paragraph_count": 1,
+      "char_count": 115,
+      "wer": {
+        "ref_words": 17,
+        "hyp_words": 20,
+        "edits": 7,
+        "substitutions": 4,
+        "deletions": 0,
+        "insertions": 3,
+        "wer_pct": 41.18,
+        "word_accuracy_pct": 58.82
+      },
+      "transcript": "We built our desktop dictation tool in blood using WKWe view and tiny ASR with the quantized zip former transducer."
+    },
+    {
+      "id": "context_tech_biased",
+      "engine": "bloodhush-tinyasr-v10",
+      "accelerator": "CPU-only (Apple Silicon NEON/P-cores)",
+      "includes_model_load": true,
+      "clip": "context_tech",
+      "audio_duration_sec": 7.328,
+      "command": "./out/bloodhush --transcribe <audio>/context_tech.wav --model-dir <models> --lang en --beam 4 --context TinyASR Zipformer WKWebView Blood",
+      "warmup_runs": 1,
+      "measured_runs": 5,
+      "wall_ms_runs": [
+        185.63,
+        237.55,
+        194.67,
+        201.16,
+        209.19
+      ],
+      "median_wall_ms": 201.16,
+      "min_wall_ms": 185.63,
+      "max_wall_ms": 237.55,
+      "rtf": 0.02745,
+      "speed_x_realtime": 36.43,
+      "peak_rss_bytes_runs": [
+        99958784,
+        98451456,
+        100532224,
+        102727680,
+        102465536
+      ],
+      "peak_rss_mib_median": 95.88,
+      "peak_rss_mib_max": 97.97,
+      "peak_footprint_mib_median": 88.91,
+      "user_sec_median": 0.27,
+      "sys_sec_median": 0.08,
+      "lid_detected": null,
+      "paragraph_count": 1,
+      "char_count": 113,
+      "wer": {
+        "ref_words": 17,
+        "hyp_words": 17,
+        "edits": 1,
+        "substitutions": 1,
+        "deletions": 0,
+        "insertions": 0,
+        "wer_pct": 5.88,
+        "word_accuracy_pct": 94.12
+      },
+      "transcript": "We built our desktop dictation tool in blood using WKWebView and TinyASR with the quantized Zipformer transducer."
+    }
+  ],
+  "context_biasing_ab": {
+    "context_phrase": "TinyASR Zipformer WKWebView Blood",
+    "context_score": 1.3,
+    "reference": "We built our desktop dictation tool in Blood using WKWebView and TinyASR with a quantized Zipformer transducer.",
+    "baseline_transcript": "We built our desktop dictation tool in blood using WKWe view and tiny ASR with the quantized zip former transducer.",
+    "biased_transcript": "We built our desktop dictation tool in blood using WKWebView and TinyASR with the quantized Zipformer transducer.",
+    "baseline_wer_pct": 41.18,
+    "biased_wer_pct": 5.88,
+    "wer_delta_pp": -35.3,
+    "wer_relative_reduction_pct": 85.72,
+    "exact_case_term_hits_baseline": 0,
+    "exact_case_term_hits_biased": 3,
+    "exact_case_term_total": 4,
+    "exact_case_breakdown_baseline": {
+      "TinyASR": false,
+      "Zipformer": false,
+      "WKWebView": false,
+      "Blood": false
+    },
+    "exact_case_breakdown_biased": {
+      "TinyASR": true,
+      "Zipformer": true,
+      "WKWebView": true,
+      "Blood": false
+    },
+    "compound_jargon_hits_baseline": 0,
+    "compound_jargon_hits_biased": 3,
+    "compound_jargon_total": 3
+  },
+  "derived_metrics": {
+    "note": "Derived marginal throughput = (long_sec - short_sec) / (long_wall_sec - short_wall_sec), canceling per-process model-load overhead.",
+    "beam4_marginal_x_realtime": 81.9,
+    "beam1_marginal_x_realtime": 101.5,
+    "tinypar_long_latency_delta_ms": 6.53,
+    "tinypar_long_rss_delta_mib": 6.37,
+    "tinylid_short_latency_delta_ms": 22.79,
+    "tinylid_long_latency_delta_ms": 70.63
+  },
+  "local_alternatives": {
+    "detected_tools": {
+      "whisper-cli": {
+        "installed": true,
+        "path": "/opt/homebrew/bin/whisper-cli",
+        "version": "whisper.cpp version: 1.9.6"
+      },
+      "whisper-cpp": {
+        "installed": false,
+        "path": null
+      },
+      "whisper": {
+        "installed": true,
+        "path": "/opt/homebrew/bin/whisper",
+        "cached_models": [],
+        "benchmarked": false,
+        "note": "CLI present, zero local .pt models in ~/.cache/whisper (skipped to avoid downloading packages/weights)."
+      },
+      "mlx_whisper": {
+        "installed": false,
+        "path": null
+      },
+      "faster-whisper": {
+        "installed": false,
+        "path": null
+      }
+    },
+    "whisper_cli_benchmarks": []
+  }
+}

@@ -1,0 +1,385 @@
+namespace lede_app
+
+test "CLI argument parser handles all desktop, self-test, download, transcribe, and ui-server modes" {
+    assert parse_args([]) == CliMode.Desktop { ui_dir: .None }
+    assert parse_args(["--ui-dir", "./ui"]) == CliMode.Desktop { ui_dir: .Some("./ui") }
+    assert parse_args(["--self-test"]) == CliMode.SelfTest
+    assert parse_args(["--version"]) == CliMode.Version
+    assert parse_args(["--help"]) == CliMode.Help
+
+    assert parse_args(["--download-model", "all-core", "--model-dir", "/tmp/m"])
+        == CliMode.DownloadModel { target: "all-core", model_dir: .Some("/tmp/m") }
+
+    assert parse_args(["--transcribe", "a.wav", "--lang", "fa", "--profile", "code", "--format", "srt"])
+        == CliMode.Transcribe {
+            wav_path: "a.wav"
+            lang: "fa"
+            model_dir: .None
+            profile_id: "code"
+            format: core_context.ExportFormat.Srt
+            opts: TranscribeOptions {}
+        }
+
+    assert parse_args(["--ui-server", "--port", "8765", "--ui-dir", "ui"])
+        == CliMode.UiServer { port: 8765u16, ui_dir: .Some("ui") }
+
+    assert parse_args(["--bogus"]) is CliMode.Invalid { .. }
+}
+
+test "CLI --transcribe parses TinyASR v10 knobs and Auto-LID, rejecting out-of-range values" {
+    let m = parse_args([
+        "--transcribe", "talk.wav", "--lang", "auto", "--beam", "2", "--threads", "0", "--low-cpu",
+        "--no-para", "--context", "Bloodhush,TinyASR", "--context-score", "2.5", "--format", "json",
+    ])
+    assert m == CliMode.Transcribe {
+        wav_path: "talk.wav"
+        lang: "auto"
+        model_dir: .None
+        profile_id: "raw"
+        format: core_context.ExportFormat.Json
+        opts: TranscribeOptions { beam: 2u32, threads: 0u32, low_cpu: true, no_para: true, context: "Bloodhush,TinyASR", context_score: 2.5f32 }
+    }
+    assert parse_args(["--transcribe", "a.wav", "--beam", "5"]) is CliMode.Invalid { .. }
+    assert parse_args(["--transcribe", "a.wav", "--beam", "0"]) is CliMode.Invalid { .. }
+    assert parse_args(["--transcribe", "a.wav", "--threads", "65"]) is CliMode.Invalid { .. }
+    assert parse_args(["--transcribe", "a.wav", "--context-score", "11"]) is CliMode.Invalid { .. }
+    assert parse_args(["--transcribe", "a.wav", "--context"]) is CliMode.Invalid { .. }
+    assert parse_args(["--transcribe", "a.wav", "--context-score", "nan"]) is CliMode.Invalid { .. }
+    assert parse_args(["--transcribe", "a.wav", "--format", "docx"]) is CliMode.Invalid { .. }
+    assert parse_args(["--transcribe", "a.wav", "--format", "TXT"]) is CliMode.Transcribe { .. }
+}
+
+test "CLI record carries real WAV duration, word timestamps and word-derived SRT/VTT/JSON segments" {
+    let res = lede_core.AsrFinishResult {
+        text: "Hello there. General Kenobi."
+        words: [
+            core_protocol.WordTimestamp { text: "Hello", start_ms: 120u64, end_ms: 480u64 },
+            core_protocol.WordTimestamp { text: "there.", start_ms: 500u64, end_ms: 900u64 },
+            core_protocol.WordTimestamp { text: "General", start_ms: 1500u64, end_ms: 1900u64 },
+            core_protocol.WordTimestamp { text: "Kenobi.", start_ms: 1950u64, end_ms: 2600u64 },
+        ]
+        detected_lang: .Some("en")
+        duration_ms: 3200u64
+    }
+    let prof = core_context.match_profile(core_context.default_profiles().view_of(), "", "", "", .Some("raw"))
+    let rec = build_cli_record(res, "en", prof)
+    assert rec.duration_ms == 3200u64
+    assert rec.words.len() == 4u64
+    assert rec.segments.len() == 2u64
+    assert rec.segments[0u64].start_ms == 120u64
+    assert rec.segments[0u64].end_ms == 900u64
+    assert rec.segments[1u64].start_ms == 1500u64
+    let srt = core_context.export_transcript(rec, core_context.ExportFormat.Srt)
+    assert srt.contains("00:00:01,500 --> 00:00:02,600")
+    let vtt = core_context.export_transcript(rec, core_context.ExportFormat.Vtt)
+    assert vtt.contains("00:00:00.120 --> 00:00:00.900")
+}
+
+test "Auto UI-dir discovery checks --ui-dir, ./ui, macOS .app Resources/ui, and sibling exe/ui in order" {
+    let html: Vec<u8> = [60u8, 104u8, 116u8, 109u8, 108u8, 62u8]
+
+    // 1. Fallback when nothing exists
+    provide { std.sys.MemFs } {
+        assert resolve_ui_dir_with_exe(.None, .Some("/opt/bloodhush/bloodhush")) == "./ui"
+        assert resolve_ui_dir_with_exe(.Some("/explicit/ui"), .Some("/opt/bloodhush/bloodhush")) == "/explicit/ui"
+    }
+
+    // 2. Sibling <exe_dir>/ui (Linux/Windows tarball/zip layout)
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/opt/bloodhush/ui") catch { _ => assert false }
+        std.sys.Fs.write("/opt/bloodhush/ui/index.html", html) catch { _ => assert false }
+        assert resolve_ui_dir_with_exe(.None, .Some("/opt/bloodhush/bloodhush")) == "/opt/bloodhush/ui"
+    }
+
+    // 3. macOS .app bundle (<exe_dir>/../Resources/ui) wins over sibling <exe_dir>/ui
+    provide { std.sys.MemFs } {
+        let exe = "/Applications/Bloodhush.app/Contents/MacOS/bloodhush"
+        std.sys.Fs.make_dir_all("/Applications/Bloodhush.app/Contents/Resources/ui") catch { _ => assert false }
+        std.sys.Fs.write("/Applications/Bloodhush.app/Contents/Resources/ui/index.html", html) catch { _ => assert false }
+        std.sys.Fs.make_dir_all("/Applications/Bloodhush.app/Contents/MacOS/ui") catch { _ => assert false }
+        std.sys.Fs.write("/Applications/Bloodhush.app/Contents/MacOS/ui/index.html", html) catch { _ => assert false }
+        assert resolve_ui_dir_with_exe(.None, .Some(exe.clone())) == "/Applications/Bloodhush.app/Contents/Resources/ui"
+
+        // 4. ./ui wins over bundle/sibling when present in CWD; explicit --ui-dir still wins over all
+        std.sys.Fs.make_dir_all("ui") catch { _ => assert false }
+        std.sys.Fs.write("ui/index.html", html) catch { _ => assert false }
+        assert resolve_ui_dir_with_exe(.None, .Some(exe.clone())) == "./ui"
+        assert resolve_ui_dir_with_exe(.Some("/custom/ui"), .Some(exe)) == "/custom/ui"
+    }
+}
+
+test "CLI --doctor parser handles plain/json/invalid flags and exit codes 0/1/2" {
+    assert LEDE_VERSION == "1.0.0"
+
+    assert parse_args(["--doctor"]) == CliMode.Doctor { format: DoctorFormat.Plain }
+    assert parse_args(["--doctor", "--plain"]) == CliMode.Doctor { format: DoctorFormat.Plain }
+    assert parse_args(["--doctor", "--json"]) == CliMode.Doctor { format: DoctorFormat.Json }
+
+    // Invalid flag combinations -> CliMode.Invalid (exit code 2)
+    assert parse_args(["--doctor", "--json", "--plain"]) is CliMode.Invalid { .. }
+    assert parse_args(["--json"]) is CliMode.Invalid { .. }
+    assert parse_args(["--plain"]) is CliMode.Invalid { .. }
+    assert parse_args(["--doctor", "--bogus"]) is CliMode.Invalid { .. }
+    assert parse_args(["--doctor", "--port", "8080"]) is CliMode.Invalid { .. }
+    assert parse_args(["--doctor", "--self-test"]) is CliMode.Invalid { .. }
+
+    let base_host = host_ffi.DoctorHostSnapshot {
+        platform: core_protocol.Platform.Macos
+        permissions: core_protocol.PermissionsSnapshot {
+            microphone: core_protocol.PermissionState.Granted
+            accessibility: core_protocol.PermissionState.Granted
+            input_monitoring: core_protocol.PermissionState.Granted
+            system_audio: core_protocol.PermissionState.NotDetermined
+            wayland_global_shortcuts: core_protocol.PermissionState.NotApplicable
+        }
+        codesign_status: host_ffi.LEDE_CODESIGN_ADHOC
+        login_item_status: host_ffi.LEDE_LOGIN_NOT_REGISTERED
+        data_dir: "/Users/alice/Library/Application Support/app.bloodhush.desktop"
+        mic_count: 2u64
+        has_non_bt_mic: true
+    }
+    let ok_runtime = DoctorRuntimeInfo {
+        tinyasr_version: 10u32
+        asr_version: 10u32
+        shim_ping: 1i32
+        perf_cores: 10u32
+    }
+
+    provide { std.sys.MemFs } {
+        // Exit 0: healthy uninitialized data_dir
+        let healthy = build_doctor_report(base_host, ok_runtime, .Some("/Users/alice"))
+        assert doctor_exit_code(healthy) == 0u8
+        assert healthy.healthy
+        assert healthy.status == "ok"
+
+        // Exit 1: microphone permission denied
+        let denied_host = base_host.clone()
+        denied_host.permissions.microphone = core_protocol.PermissionState.Denied
+        let denied_rep = build_doctor_report(denied_host, ok_runtime, .Some("/Users/alice"))
+        assert doctor_exit_code(denied_rep) == 1u8
+        assert !denied_rep.healthy
+        assert denied_rep.issues.contains("microphone_permission_denied")
+
+        // Exit 1: corrupt settings.json
+        std.sys.Fs.make_dir_all(base_host.data_dir) catch { _ => assert false }
+        let bad_json: Vec<u8> = [123u8, 33u8, 33u8] // "{!!"
+        std.sys.Fs.write(std.path.join(base_host.data_dir, "settings.json"), bad_json) catch { _ => assert false }
+        let corrupt_rep = build_doctor_report(base_host, ok_runtime, .Some("/Users/alice"))
+        assert doctor_exit_code(corrupt_rep) == 1u8
+        assert corrupt_rep.store.settings_corrupt
+        assert corrupt_rep.issues.contains("store_settings_corrupt")
+    }
+}
+
+test "CLI --doctor is strictly zero-write, zero-PII, home-redacted, and 7-bit ASCII" {
+    // 1. Real SystemFs zero-write check on an empty temporary $HOME
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.with_prefix("bloodhush-doctor-zerowrite-") catch { _ => { assert false; return } }
+        let home_dir = tmp.path()
+        let app_dir = std.path.join(std.path.join(std.path.join(home_dir, "Library"), "Application Support"), "app.bloodhush.desktop")
+        let host = host_ffi.DoctorHostSnapshot {
+            platform: core_protocol.Platform.Macos
+            permissions: core_protocol.PermissionsSnapshot {
+                microphone: core_protocol.PermissionState.NotDetermined
+            }
+            codesign_status: host_ffi.LEDE_CODESIGN_ADHOC
+            login_item_status: host_ffi.LEDE_LOGIN_NOT_REGISTERED
+            data_dir: app_dir.clone()
+            mic_count: 1u64
+            has_non_bt_mic: true
+        }
+        let rep = build_doctor_report(host, DoctorRuntimeInfo { perf_cores: 8u32 }, .Some(home_dir.clone()))
+        assert doctor_exit_code(rep) == 0u8
+        assert !rep.store.dir_exists
+        assert rep.data_dir == "~/Library/Application Support/app.bloodhush.desktop"
+
+        let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(home_dir) catch { _ => { assert false; [] } }
+        assert entries.len() == 0u64
+
+        let plain = format_doctor_plain(rep)
+        let json = format_doctor_json(rep)
+        assert is_strict_plain_ascii(plain)
+        assert !plain.contains(home_dir)
+        assert !json.contains(home_dir)
+
+        tmp.close()?
+    }
+
+    // 2. Populated store zero-PII & model inspection check (no username, history, dict, prompts, or lock file)
+    provide { std.sys.MemFs } {
+        let home_dir = "/Users/alice_secret_user"
+        let app_dir = "${home_dir}/Library/Application Support/app.bloodhush.desktop"
+        let models_dir = std.path.join(app_dir, "models")
+        std.sys.Fs.make_dir_all(models_dir) catch { _ => assert false }
+
+        let settings = core_store.PersistedSettings.defaults(core_protocol.Platform.Macos)
+        settings.dictionary.push(core_protocol.DictionaryTerm {
+            id: "d1"
+            spoken: "secret spoken"
+            replacement: "SECRET_DICT_TERM"
+        })
+        settings.snippets.push(core_protocol.VoiceSnippet {
+            id: "s1"
+            trigger: "secret trig"
+            template: "SECRET_SNIPPET_EXPANSION"
+        })
+        settings.rewrite_config.system_prompt = "SECRET_SYSTEM_PROMPT_TEXT"
+
+        let settings_json = std.json.encode(settings)
+        std.sys.Fs.write(std.path.join(app_dir, "settings.json"), std.bytes.of_str(settings_json)) catch { _ => assert false }
+
+        let rec = core_protocol.TranscriptRecord {
+            id: "t1"
+            created_at_ms: 1000u64
+            duration_ms: 500u64
+            source: "mic"
+            lang: "en"
+            rtl: false
+            profile_id: "raw"
+            raw_text: "SECRET_TRANSCRIPT_RAW"
+            cleaned_text: "SECRET_TRANSCRIPT_CLEAN"
+            word_count: 1u64
+            segments: []
+            words: []
+        }
+        let hist_line = "${std.json.encode(rec)}\n"
+        std.sys.Fs.write(std.path.join(app_dir, "history.ndjson"), std.bytes.of_str(hist_line)) catch { _ => assert false }
+
+        let dummy: Vec<u8> = [1u8, 2u8, 3u8, 4u8]
+        std.sys.Fs.write(std.path.join(models_dir, "silero_vad.onnx"), dummy) catch { _ => assert false }
+        std.sys.Fs.write(std.path.join(models_dir, "en-ru-uk.tzf"), dummy) catch { _ => assert false }
+
+        let host = host_ffi.DoctorHostSnapshot {
+            platform: core_protocol.Platform.Macos
+            permissions: core_protocol.PermissionsSnapshot {
+                microphone: core_protocol.PermissionState.Granted
+            }
+            codesign_status: host_ffi.LEDE_CODESIGN_DEVELOPER_ID
+            login_item_status: host_ffi.LEDE_LOGIN_ENABLED
+            data_dir: app_dir.clone()
+            mic_count: 1u64
+            has_non_bt_mic: true
+        }
+
+        let rep = build_doctor_report(host, DoctorRuntimeInfo { perf_cores: 10u32 }, .Some(home_dir))
+        assert doctor_exit_code(rep) == 0u8
+        assert rep.store.settings_valid
+        assert rep.store.history_count == 1u64
+        assert rep.models.silero_vad_installed
+        assert rep.models.installed_asr_pack_count == 1u64
+        assert !(std.sys.Fs.exists(std.path.join(app_dir, "bloodhush.lock")) ?? true)
+        assert !(std.sys.Fs.exists(std.path.join(app_dir, ".bloodhush.lock.lock")) ?? true)
+
+        let plain = format_doctor_plain(rep)
+        let json = format_doctor_json(rep)
+        assert is_strict_plain_ascii(plain)
+        assert plain.contains("data_dir: ~/Library/Application Support/app.bloodhush.desktop")
+        assert plain.contains("history_records=1")
+        assert plain.contains("silero_vad=true")
+        assert plain.contains("asr_packs=1")
+
+        // Verify zero PII leakage in BOTH --plain and --json
+        for forbidden in [
+            "alice_secret_user",
+            "SECRET_DICT_TERM",
+            "SECRET_SNIPPET_EXPANSION",
+            "SECRET_SYSTEM_PROMPT_TEXT",
+            "SECRET_TRANSCRIPT_RAW",
+            "SECRET_TRANSCRIPT_CLEAN",
+        ] {
+            assert !plain.contains(forbidden)
+            assert !json.contains(forbidden)
+        }
+
+        // Verify --json round-trips cleanly
+        let decoded = std.json.decode<DoctorReport>(json) catch { _ => { assert false; rep } }
+        assert decoded.version == "1.0.0"
+        assert decoded.status == "ok"
+        assert decoded.store.history_count == 1u64
+    }
+}
+
+priv fn assert_instance_lock_cycle(app_dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let first = acquire_instance_lock(app_dir)?
+    let .Some(lock1) = move first else {
+        assert false
+        return
+    }
+    // Lock sentinel created and second acquisition must fail with .None while held
+    assert std.sys.Fs.exists(std.path.join(app_dir, ".bloodhush.lock.lock")) ?? false
+    let second = acquire_instance_lock(app_dir) catch {
+        e => {
+            std.sys.Fs.Lock.release(move lock1)
+            fail e
+        }
+    }
+    match move second {
+        .Some(unexpected) => {
+            std.sys.Fs.Lock.release(move unexpected)
+            std.sys.Fs.Lock.release(move lock1)
+            assert false
+            return
+        }
+        .None => {}
+    }
+
+    // Releasing lock1 allows immediate re-acquisition
+    std.sys.Fs.Lock.release(move lock1)
+    let third = acquire_instance_lock(app_dir)?
+    let .Some(lock2) = move third else {
+        assert false
+        return
+    }
+    std.sys.Fs.Lock.release(move lock2)
+}
+
+test "Single-instance try_lock_path enforces contention and allows re-acquisition after release on SystemFs" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.with_prefix("bloodhush-lock-test-")?
+        let app_dir = std.path.join(tmp.path(), "bloodhush-app-data")
+        let ok = try {
+            assert_instance_lock_cycle(app_dir)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        tmp.close()?
+        assert ok
+    }
+}
+
+test "First start under the new name moves the old data folder once, and never over a new one" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.with_prefix("bloodhush-former-test-")?
+        let now = std.path.join(tmp.path(), "app.bloodhush.desktop")
+        let former = std.path.join(tmp.path(), "app.lede.desktop")
+        let ok = try {
+            let nothing = adopt_former_data(now)
+            std.sys.Fs.make_dir_all(std.path.join(former, "models"))?
+            std.sys.Fs.write(std.path.join(former, "settings.json"), [123u8, 125u8])?
+            let elsewhere = adopt_former_data(std.path.join(tmp.path(), "other"))
+            let moved = adopt_former_data(now)
+            let there = std.sys.Fs.exists(std.path.join(now, "settings.json"))? && std.sys.Fs.exists(std.path.join(now, "models"))?
+            let gone = !std.sys.Fs.exists(former)?
+            std.sys.Fs.make_dir_all(former)?
+            let again = adopt_former_data(now)
+            !nothing && !elsewhere && moved && there && gone && !again
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        tmp.close()?
+        assert ok
+    }
+}
+
+test "split_cli_context_phrases handles comma-separated phrases vs plain text" {
+    let comma = split_cli_context_phrases("TinyASR, WKWebView, , Zipformer, Blood")
+    assert comma.len() == 4u64
+    assert comma[0u64] == "TinyASR"
+    assert comma[1u64] == "WKWebView"
+    assert comma[2u64] == "Zipformer"
+    assert comma[3u64] == "Blood"
+
+    let plain = split_cli_context_phrases("TinyASR Zipformer WKWebView Blood")
+    assert plain.len() == 0u64
+}

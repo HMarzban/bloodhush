@@ -1,0 +1,22 @@
+[package]
+name = "ear"
+version = "1.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+description = "The vendored TinyASR engine as one WebAssembly file for the website."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+tinyasr = { path = "../../../native/host/vendor/tinyasr", features = ["c-api"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[workspace]

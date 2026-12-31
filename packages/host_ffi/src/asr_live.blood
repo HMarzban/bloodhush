@@ -1,0 +1,1125 @@
+/// TinyASR v10 + TinyLID + TinyPAR live layer (`AsrEngine.Live`) backed by `liblede_host.a`.
+/// Word-level timestamps, two-pass partials, TinyPAR `replace`, `eou`, `beam`/`low_cpu`/`threads`,
+/// 3-slot Aho-Corasick context, streaming file transcription with real progress/position, and
+/// Silero-gated TinyLID. Poll-only C99 boundary, zero `std.Unsafe`.
+namespace host_ffi
+
+/// 16 kHz mono PCM pushed per `file_step` (4 s keeps the UI tick responsive).
+pub const FILE_CHUNK_SAMPLES: u64 = 64_000u64
+/// TinyLID only hears the first 30 s.
+pub const LID_MAX_SAMPLES: u64 = 480_000u64
+pub const SAMPLE_RATE_HZ: u64 = 16_000u64
+/// Reusable 64 KiB JSON polling scratch buffer size for TinyASR session/file calls.
+pub const ASR_JSON_SCRATCH_BYTES: u64 = 65_536u64
+
+// -----------------------------------------------------------------------------
+// TinyASR v10 JSON Word & Event Parsers (pure Blood, unit-testable)
+// -----------------------------------------------------------------------------
+
+priv fn sec_to_ms(s: f64) -> u64 {
+    if s <= 0.0 { return 0u64 }
+    (s * 1000.0 + 0.5).to_u64()
+}
+
+priv fn num_field(v: std.json.Value, key: str) -> f64 {
+    match v.get_view(key) {
+        .Some(n) => n.as_f64() ?? 0.0
+        .None => 0.0
+    }
+}
+
+/// Parse one TinyASR Word (`{"text","start","end","join"?}`, seconds) into a `WordTimestamp`.
+pub fn parse_tinyasr_word(w: std.json.Value) -> Option<core_protocol.WordTimestamp> {
+    let .Some(tv) = w.get_view("text") else { return .None }
+    let .Some(text) = tv.as_str() else { return .None }
+    if text == "" { return .None }
+    let join = match w.get_view("join") {
+        .Some(jv) => jv.as_bool() ?? false
+        .None => false
+    }
+    .Some(core_protocol.WordTimestamp {
+        text
+        start_ms: sec_to_ms(num_field(w, "start"))
+        end_ms: sec_to_ms(num_field(w, "end"))
+        join
+    })
+}
+
+/// Parse a JSON array of TinyASR Word objects.
+pub fn parse_tinyasr_words_value(arr: std.json.Value) -> Vec<core_protocol.WordTimestamp> {
+    let out: Vec<core_protocol.WordTimestamp> = []
+    if !arr.is_array() { return out }
+    for i in 0..arr.len() {
+        if arr.at_view(i) is .Some(w) {
+            if parse_tinyasr_word(w.clone()) is .Some(word) { out.push(word) }
+        }
+    }
+    out
+}
+
+/// Join a JSON array of TinyASR Word objects honoring `join` (CJK, Khmer, punctuation, `\n\n`).
+pub fn join_tinyasr_words_value(arr: std.json.Value) -> str {
+    let words = parse_tinyasr_words_value(arr)
+    lede_core.join_word_timestamps(words.view_of())
+}
+
+/// Parse a `lede_asr_file_next` JSON word array string into word timestamps.
+pub fn parse_tinyasr_file_word_list(json_str: str) -> Vec<core_protocol.WordTimestamp> {
+    if json_str == "" || json_str == "[]" { return [] }
+    let val = std.json.Value.parse(json_str) catch { std.json.Bad { .. } => return [] }
+    parse_tinyasr_words_value(val)
+}
+
+/// Parse a `lede_asr_file_next` JSON word array string into joined text.
+pub fn parse_tinyasr_file_words(json_str: str) -> str {
+    let words = parse_tinyasr_file_word_list(json_str)
+    lede_core.join_word_timestamps(words.view_of())
+}
+
+@derive(Eq, Show)
+pub struct ParsedSessionEvents {
+    pub committed_delta: str = ""
+    pub committed_words: Vec<core_protocol.WordTimestamp> = []
+    pub replace_all: Option<str> = .None
+    pub replace_words: Option<Vec<core_protocol.WordTimestamp>> = .None
+    pub open_text: str = ""
+    pub tail_text: str = ""
+    pub saw_partial: bool = false
+    pub saw_eou: bool = false
+    pub eou_prob: Option<f32> = .None
+    pub eou_at_sec: Option<f32> = .None
+    pub vad_prob: Option<f32> = .None
+}
+
+/// Parse a `lede_asr_session_push` / `lede_asr_session_finish` JSON event array string.
+/// Fast-paths `""` and `"[]"` to skip JSON parsing on quiet sub-chunk ticks.
+pub fn parse_tinyasr_session_events(json_str: str) -> ParsedSessionEvents {
+    let res = ParsedSessionEvents {}
+    if json_str == "" || json_str == "[]" { return res }
+    let val = std.json.Value.parse(json_str) catch { std.json.Bad { .. } => return res }
+    if !val.is_array() { return res }
+    for i in 0..val.len() {
+        let .Some(ev) = val.at_view(i) else { continue }
+        let ev_type = match ev.get_view("type") {
+            .Some(tv) => tv.as_str() ?? ""
+            .None => ""
+        }
+        match ev_type {
+            "partial" => {
+                res.saw_partial = true
+                if ev.get_view("open") is .Some(ov) {
+                    res.open_text = join_tinyasr_words_value(ov.clone())
+                }
+                if ev.get_view("tail") is .Some(tv2) {
+                    res.tail_text = join_tinyasr_words_value(tv2.clone())
+                }
+            }
+            // `commit` / `replace` fold in event order: a `replace` resets the word list,
+            // later `commit`s append to the replaced paragraphs.
+            "commit" => {
+                if ev.get_view("words") is .Some(wv) {
+                    let words = parse_tinyasr_words_value(wv.clone())
+                    for w in words { res.committed_words.push(w.clone()) }
+                    if res.replace_words is .Some(_) {
+                        let merged = res.replace_words ?? []
+                        for w in words { merged.push(w.clone()) }
+                        res.replace_all = .Some(lede_core.join_word_timestamps(merged.view_of()))
+                        res.replace_words = .Some(merged)
+                    }
+                    res.committed_delta = lede_core.join_word_timestamps(res.committed_words.view_of())
+                }
+            }
+            "replace" => {
+                if ev.get_view("words") is .Some(wv) {
+                    let words = parse_tinyasr_words_value(wv.clone())
+                    res.replace_all = .Some(lede_core.join_word_timestamps(words.view_of()))
+                    res.replace_words = .Some(words)
+                    res.committed_words.clear()
+                    res.committed_delta = ""
+                }
+            }
+            "eou" => {
+                res.saw_eou = true
+                res.eou_prob = .Some(num_field(ev.clone(), "p").to_f32())
+                res.eou_at_sec = .Some(num_field(ev.clone(), "at").to_f32())
+            }
+            "vad" => {
+                let p = num_field(ev.clone(), "vad_prob").to_f32()
+                res.vad_prob = .Some(std.num.clamp(p, 0.0f32, 1.0f32))
+            }
+            _ => {}
+        }
+    }
+    res
+}
+
+// -----------------------------------------------------------------------------
+// Native buffer & streaming media helpers
+// -----------------------------------------------------------------------------
+
+priv fn is_empty_json_array_bytes(buf: [u8], len: u64) -> bool {
+    len == 0u64 || (len == 2u64 && buf.len >= 2u64 && buf[0u64] == 0x5Bu8 && buf[1u64] == 0x5Du8)
+}
+
+priv fn session_json(h: AsrSessionHandle, rc0: i32, mut buf: Vec<u8>, needed: std.ffi.CSize) -> Option<str> needs { HostRaw } {
+    let rc = rc0
+    if rc == LEDE_ERR_BUF_TOO_SMALL {
+        buf = Vec.filled<u8>(needed.to_u64() + 64u64, 0u8)
+        let again = std.ffi.CSize.from_u64(0u64)
+        rc = HostRaw.asr_session_read_last_json(h, mut buf, mut again)
+    }
+    if rc < 0i32 { return .None }
+    if is_empty_json_array_bytes(buf.view_of(), rc.to_u64()) { return .Some("[]") }
+    .Some(cbuf_to_str(buf.view_of(), rc.to_u64()))
+}
+
+/// Drain every ready `lede_asr_file_next` batch into `words` using reusable `buf`.
+priv fn drain_file_words(f: AsrFileHandle, mut buf: Vec<u8>, mut words: Vec<core_protocol.WordTimestamp>) needs { HostRaw } {
+    loop {
+        let needed = std.ffi.CSize.from_u64(0u64)
+        let rc = HostRaw.asr_file_next(f, mut buf, mut needed)
+        if rc == LEDE_ERR_BUF_TOO_SMALL {
+            buf = Vec.filled<u8>(needed.to_u64() + 64u64, 0u8)
+            let again = std.ffi.CSize.from_u64(0u64)
+            rc = HostRaw.asr_file_read_last_json(f, mut buf, mut again)
+        }
+        if rc <= 0i32 { break }
+        if is_empty_json_array_bytes(buf.view_of(), rc.to_u64()) { continue }
+        for w in parse_tinyasr_file_word_list(cbuf_to_str(buf.view_of(), rc.to_u64())) { words.push(w.clone()) }
+    }
+}
+
+/// Open a streaming 16 kHz mono f32 media decoder (`lede_asr_media_open`).
+priv fn media_open(path: str) -> (AsrMediaDecoderHandle, u64) needs { HostRaw } fails { lede_core.AsrHostError } {
+    provide { std.mem.Arena } {
+        let c_path = std.ffi.CStr.from_str(path) catch {
+            std.Malformed { .. } => fail lede_core.AsrHostError.AudioError { reason: "invalid media path" }
+        }
+        let duration_ms: u64 = 0u64
+        let err = Vec.filled<u8>(512u64, 0u8)
+        let .Some(dec) = HostRaw.asr_media_open(c_path, mut duration_ms, mut err) else {
+            let msg = cbuf_to_str(err.view_of(), err.len())
+            fail lede_core.AsrHostError.AudioError { reason: if msg != "" { msg } else { "failed to open audio file" } }
+        }
+        (dec, duration_ms)
+    }
+}
+
+/// Stream up to `max_samples` 16 kHz mono f32 samples from `dec`, returning `(pcm, hit_eof)`.
+priv fn media_read_up_to(dec: AsrMediaDecoderHandle, max_samples: u64) -> (Vec<f32>, bool) needs { HostRaw } fails { lede_core.AsrHostError } {
+    let out: Vec<f32> = []
+    if max_samples == 0u64 { return (out, false) }
+    let chunk_cap = std.num.min(max_samples, FILE_CHUNK_SAMPLES)
+    let tmp = Vec.filled<f32>(chunk_cap, 0.0f32)
+    let err = Vec.filled<u8>(512u64, 0u8)
+    let hit_eof = false
+    while out.len() < max_samples {
+        let rem = max_samples - out.len()
+        let req = std.num.min(rem, chunk_cap)
+        let rc = if req == tmp.len() {
+            HostRaw.asr_media_read(dec, mut tmp, mut err)
+        } else {
+            let tail = Vec.filled<f32>(req, 0.0f32)
+            let n_rc = HostRaw.asr_media_read(dec, mut tail, mut err)
+            if n_rc > 0i64 {
+                let got = std.num.min(n_rc.to_u64(), req)
+                for i in 0u64..got { out.push(tail[i]) }
+            }
+            if n_rc < 0i64 {
+                let msg = cbuf_to_str(err.view_of(), err.len())
+                fail lede_core.AsrHostError.AudioError { reason: if msg != "" { msg } else { "failed to decode audio ($n_rc)" } }
+            }
+            if n_rc == 0i64 {
+                hit_eof = true
+                break
+            }
+            continue
+        }
+        if rc < 0i64 {
+            let msg = cbuf_to_str(err.view_of(), err.len())
+            fail lede_core.AsrHostError.AudioError { reason: if msg != "" { msg } else { "failed to decode audio ($rc)" } }
+        }
+        if rc == 0i64 {
+            hit_eof = true
+            break
+        }
+        let got = std.num.min(rc.to_u64(), tmp.len())
+        if out.len() == 0u64 && got == max_samples {
+            return (tmp.slice(0u64, got), false)
+        }
+        for i in 0u64..got { out.push(tmp[i]) }
+    }
+    (out, hit_eof)
+}
+
+/// Read a RIFF WAVE file as 16 kHz mono f32 (`lede_asr_load_wav_16k`, size query then read).
+pub fn load_wav_16k(wav_path: str) -> Vec<f32> needs { HostRaw } fails { lede_core.AsrHostError } {
+    provide { std.mem.Arena } {
+        let c_wav = std.ffi.CStr.from_str(wav_path) catch {
+            std.Malformed { .. } => fail lede_core.AsrHostError.AudioError { reason: "invalid wav path" }
+        }
+        let empty: Vec<f32> = []
+        let total = std.ffi.CSize.from_u64(0u64)
+        let err = Vec.filled<u8>(512u64, 0u8)
+        let rc = HostRaw.asr_load_wav_16k(c_wav, mut empty, mut total, mut err)
+        if rc != LEDE_OK {
+            let msg = cbuf_to_str(err.view_of(), err.len())
+            fail lede_core.AsrHostError.AudioError { reason: if msg != "" { msg } else { "failed to inspect wav ($rc)" } }
+        }
+        let n = total.to_u64()
+        let pcm = Vec.filled<f32>(n, 0.0f32)
+        if n == 0u64 { return pcm }
+        let got = std.ffi.CSize.from_u64(0u64)
+        let rc2 = HostRaw.asr_load_wav_16k(c_wav, mut pcm, mut got, mut err)
+        if rc2 != LEDE_OK {
+            let msg = cbuf_to_str(err.view_of(), err.len())
+            fail lede_core.AsrHostError.AudioError { reason: if msg != "" { msg } else { "failed to read wav ($rc2)" } }
+        }
+        pcm
+    }
+}
+
+/// `tinylid_detect` over the first 30 s, restricted to `candidates_csv` (empty = all 78 languages).
+/// Returns `.None` when there is no speech or none of the candidates is known.
+pub fn lid_detect_pcm(lid: LidModelHandle, pcm: [f32], candidates_csv: str) -> Option<(str, f32)> needs { HostRaw } {
+    let n = if pcm.len() > LID_MAX_SAMPLES { LID_MAX_SAMPLES } else { pcm.len() }
+    if n == 0u64 { return .None }
+    provide { std.mem.Arena } {
+        let cands: Option<std.ffi.CStr> = if candidates_csv == "" { .None } else { (try std.ffi.CStr.from_str(candidates_csv)).ok() }
+        let lang_buf = Vec.filled<u8>(32u64, 0u8)
+        let prob: f32 = 0.0f32
+        let rc = HostRaw.lid_detect(lid, pcm[0u64..n], cands, mut lang_buf, mut prob)
+        if rc != 1i32 { return .None }
+        let lang = cbuf_to_str(lang_buf.view_of(), lang_buf.len())
+        if lang == "" { return .None }
+        .Some((lang, prob))
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Live AsrEngine Layer (`AsrEngine.Live`)
+// -----------------------------------------------------------------------------
+
+priv struct LiveModelEntry {
+    pack_id: str
+    handle: AsrModelsHandle
+    model_path: str
+    vad_path: str
+    para_loaded: bool
+    chunk_ms: u32
+    langs: Vec<str>
+}
+
+@derive(Copy)
+priv struct LiveSessionEntry {
+    id: u64
+    handle: AsrSessionHandle
+    model: AsrModelsHandle
+}
+
+priv struct LiveFileEntry {
+    id: u64
+    handle: AsrFileHandle
+    model: AsrModelsHandle
+    decoder: Option<AsrMediaDecoderHandle>
+    prefetch: Vec<f32>
+    prefetch_pos: u64
+    samples_pushed: u64
+    decoder_eof: bool
+    finished: bool
+    lang: str
+    total_duration_sec: f32
+}
+
+priv struct LiveAsrState {
+    models: Vec<LiveModelEntry>
+    sessions: Vec<LiveSessionEntry>
+    files: Vec<LiveFileEntry>
+    next_id: u64
+    lid: Option<LidModelHandle>
+    json_scratch: Vec<u8>
+}
+
+priv fn empty_live_asr_state() -> LiveAsrState {
+    LiveAsrState {
+        models: []
+        sessions: []
+        files: []
+        next_id: 1u64
+        lid: .None
+        json_scratch: Vec.filled<u8>(ASR_JSON_SCRATCH_BYTES, 0u8)
+    }
+}
+
+priv fn take_json_scratch(state: std.sync.Shared<std.sync.Mutex<LiveAsrState>>) -> Vec<u8> {
+    let buf = state.with_mutex { mut st => std.mem.replace(mut st.json_scratch, []) }
+    if buf.len() >= ASR_JSON_SCRATCH_BYTES { return buf }
+    Vec.filled<u8>(ASR_JSON_SCRATCH_BYTES, 0u8)
+}
+
+priv fn return_json_scratch(state: std.sync.Shared<std.sync.Mutex<LiveAsrState>>, move buf: Vec<u8>) {
+    if buf.len() == 0u64 { return }
+    let kept = if buf.len() > 262_144u64 {
+        Vec.filled<u8>(ASR_JSON_SCRATCH_BYTES, 0u8)
+    } else {
+        move buf
+    }
+    state.with_mutex { mut st =>
+        if st.json_scratch.len() == 0u64 {
+            st.json_scratch = move kept
+        }
+    }
+}
+
+/// `threads = 0` auto-selects performance cores natively; macOS runs TinyASR on a GCD pool.
+priv fn apply_asr_threads(h: AsrModelsHandle, threads: u32) needs { HostRaw } {
+    if HostRaw.shim_platform_id() == LEDE_PLATFORM_MACOS {
+        let _ = HostRaw.asr_use_gcd_pool(h, threads)
+    } else {
+        HostRaw.asr_set_threads(h, threads)
+    }
+}
+
+priv fn apply_lid_threads(h: LidModelHandle, threads: u32) needs { HostRaw } {
+    if HostRaw.shim_platform_id() == LEDE_PLATFORM_MACOS {
+        let _ = HostRaw.lid_use_gcd_pool(h, threads)
+    } else {
+        HostRaw.lid_set_threads(h, threads)
+    }
+}
+
+/// Attach or detach TinyPAR in-place (`lede_asr_set_para_file(h, path_or_NULL)`).
+priv fn apply_para(h: AsrModelsHandle, para_path: Option<str>) -> i32 needs { HostRaw } {
+    provide { std.mem.Arena } {
+        let err = Vec.filled<u8>(256u64, 0u8)
+        match para_path {
+            .Some(pp) => {
+                if pp == "" {
+                    return HostRaw.asr_set_para_file(h, .None, mut err)
+                }
+                let .Some(c_para) = (try std.ffi.CStr.from_str(pp)).ok() else { return LEDE_ERR_INVALID_ARG }
+                HostRaw.asr_set_para_file(h, .Some(c_para), mut err)
+            }
+            .None => HostRaw.asr_set_para_file(h, .None, mut err)
+        }
+    }
+}
+
+/// `tinyasr_load_file` + threads + optional TinyPAR, returning the model's entry.
+priv fn native_load_model(
+    pack_id: str,
+    model_path: str,
+    vad_path: str,
+    para_path: Option<str>,
+    threads: u32,
+) -> LiveModelEntry needs { HostRaw } fails { lede_core.AsrHostError } {
+    provide { std.mem.Arena } {
+        let c_asr = std.ffi.CStr.from_str(model_path) catch {
+            std.Malformed { .. } => fail lede_core.AsrHostError.ModelLoadFailed { reason: "invalid model path" }
+        }
+        let c_vad = std.ffi.CStr.from_str(vad_path) catch {
+            std.Malformed { .. } => fail lede_core.AsrHostError.ModelLoadFailed { reason: "invalid vad path" }
+        }
+        let err = Vec.filled<u8>(512u64, 0u8)
+        let .Some(h) = HostRaw.asr_load_file(c_asr, c_vad, mut err) else {
+            let msg = cbuf_to_str(err.view_of(), err.len())
+            fail lede_core.AsrHostError.ModelLoadFailed { reason: if msg != "" { msg } else { "tinyasr_load_file returned NULL (corrupt or missing model)" } }
+        }
+        apply_asr_threads(h, threads)
+        let para_loaded = match para_path {
+            .Some(pp) => pp != "" && apply_para(h, .Some(pp.clone())) == LEDE_OK
+            .None => false
+        }
+        let langs: Vec<str> = []
+        let lbuf = Vec.filled<u8>(64u64, 0u8)
+        for i in 0u32..HostRaw.asr_lang_count(h) {
+            if HostRaw.asr_lang(h, i, mut lbuf) >= 0i32 {
+                let code = cbuf_to_str(lbuf.view_of(), lbuf.len())
+                if code != "" { langs.push(code) }
+            }
+        }
+        LiveModelEntry {
+            pack_id: pack_id.clone()
+            handle: h
+            model_path: model_path.clone()
+            vad_path: vad_path.clone()
+            para_loaded
+            chunk_ms: HostRaw.asr_chunk_ms(h)
+            langs
+        }
+    }
+}
+
+/// Model for `pack_id`, else the loaded model that recognizes `lang` (case-insensitive), else the first.
+priv fn pick_model(st: LiveAsrState, pack_id: str, lang: str) -> Option<AsrModelsHandle> {
+    for m in st.models {
+        if pack_id != "" && m.pack_id == pack_id { return .Some(m.handle) }
+    }
+    let want = std.text.ascii_lower_str(lang)
+    for m in st.models {
+        for l in m.langs {
+            if std.text.ascii_lower_str(l) == want { return .Some(m.handle) }
+        }
+    }
+    match st.models.get_view(0u64) {
+        .Some(m) => .Some(m.handle)
+        .None => .None
+    }
+}
+
+priv fn model_busy(st: LiveAsrState, h: AsrModelsHandle) -> bool {
+    for s in st.sessions { if s.model == h { return true } }
+    for f in st.files { if f.model == h { return true } }
+    false
+}
+
+priv fn loaded_info(m: LiveModelEntry) -> core_protocol.LoadedModelInfo {
+    core_protocol.LoadedModelInfo {
+        pack_id: m.pack_id.clone()
+        chunk_ms: m.chunk_ms
+        model_langs: m.langs.clone()
+        para_loaded: m.para_loaded
+    }
+}
+
+priv fn join_phrases_nl(phrases: [str]) -> str {
+    let out: str = ""
+    for i in 0..phrases.len {
+        let p = phrases[i].trim()
+        if p == "" { continue }
+        if out.len() > 0u64 { out.push("\n") }
+        out.push(p)
+    }
+    out
+}
+
+/// Apply the 3-slot Aho-Corasick context (`title`, `description`, `caption`, `phrases`, `score`).
+priv fn session_context(s: AsrSessionHandle, title: str, description: str, caption: str, phrases: [str], score: f32) needs { HostRaw } {
+    if title == "" && description == "" && caption == "" && phrases.len == 0u64 { return }
+    let phrases_nl = join_phrases_nl(phrases)
+    provide { std.mem.Arena } {
+        let t: Option<std.ffi.CStr> = if title == "" { .None } else { (try std.ffi.CStr.from_str(title)).ok() }
+        let d: Option<std.ffi.CStr> = if description == "" { .None } else { (try std.ffi.CStr.from_str(description)).ok() }
+        let c: Option<std.ffi.CStr> = if caption == "" { .None } else { (try std.ffi.CStr.from_str(caption)).ok() }
+        let p: Option<std.ffi.CStr> = if phrases_nl == "" { .None } else { (try std.ffi.CStr.from_str(phrases_nl)).ok() }
+        HostRaw.asr_session_set_context(s, t, d, c, p, score)
+    }
+}
+
+priv fn file_context(f: AsrFileHandle, title: str, description: str, caption: str, phrases: [str], score: f32) needs { HostRaw } {
+    if title == "" && description == "" && caption == "" && phrases.len == 0u64 { return }
+    let phrases_nl = join_phrases_nl(phrases)
+    provide { std.mem.Arena } {
+        let t: Option<std.ffi.CStr> = if title == "" { .None } else { (try std.ffi.CStr.from_str(title)).ok() }
+        let d: Option<std.ffi.CStr> = if description == "" { .None } else { (try std.ffi.CStr.from_str(description)).ok() }
+        let c: Option<std.ffi.CStr> = if caption == "" { .None } else { (try std.ffi.CStr.from_str(caption)).ok() }
+        let p: Option<std.ffi.CStr> = if phrases_nl == "" { .None } else { (try std.ffi.CStr.from_str(phrases_nl)).ok() }
+        HostRaw.asr_file_set_context(f, t, d, c, p, score)
+    }
+}
+
+// ---- Shared-state operations (callable from several layer ops) ----
+
+priv fn live_load_model(
+    state: std.sync.Shared<std.sync.Mutex<LiveAsrState>>,
+    pack_id: str,
+    model_path: str,
+    vad_path: str,
+    para_path: Option<str>,
+    threads: u32,
+) -> core_protocol.LoadedModelInfo needs { HostRaw } fails { lede_core.AsrHostError } {
+    let entry = native_load_model(pack_id, model_path, vad_path, para_path, threads)?
+    let info = loaded_info(entry)
+    let stale: Option<AsrModelsHandle> = state.with_mutex { mut st =>
+        for i in 0..st.models.len() {
+            if st.models[i].pack_id == pack_id && !model_busy(st, st.models[i].handle) {
+                let old = st.models[i].handle
+                st.models[i] = entry.clone()
+                return .Some(old)
+            }
+        }
+        st.models.push(entry.clone())
+        .None
+    }
+    if stale is .Some(h) { HostRaw.asr_free(h) }
+    info
+}
+
+priv fn live_file_start(state: std.sync.Shared<std.sync.Mutex<LiveAsrState>>, cfg: lede_core.AsrFileConfig) -> u64 needs { HostRaw } fails { lede_core.AsrHostError } {
+    let (dec, duration_ms) = media_open(cfg.wav_path)?
+    let dec_opt: Option<AsrMediaDecoderHandle> = .Some(dec)
+    let prefetch: Vec<f32> = []
+    let decoder_eof = false
+
+    // `lang == "auto"`: stream at most 30 s (`LID_MAX_SAMPLES`) for TinyLID without loading whole file.
+    let lang = if cfg.lang == "auto" || cfg.lang == "" {
+        let (buf, hit_eof) = media_read_up_to(dec, LID_MAX_SAMPLES) catch {
+            e => {
+                HostRaw.asr_media_close(dec)
+                fail e
+            }
+        }
+        prefetch = move buf
+        if hit_eof {
+            HostRaw.asr_media_close(dec)
+            dec_opt = .None
+            decoder_eof = true
+        }
+        let probe = state.with_mutex { mut st =>
+            let cands: Vec<str> = []
+            for m in st.models { for l in m.langs { if !cands.contains(l) { cands.push(l.clone()) } } }
+            (st.lid, std.text.join(cands, ","))
+        }
+        let guess: Option<(str, f32)> = match probe.0 {
+            .Some(lid) => lid_detect_pcm(lid, prefetch.view_of(), probe.1)
+            .None => .None
+        }
+        match guess {
+            .Some((l, _p)) => core_models.canonical_tinyasr_lang(l)
+            .None => "en"
+        }
+    } else {
+        cfg.lang.clone()
+    }
+
+    let model_opt = state.with_mutex { mut st => pick_model(st, cfg.pack_id, lang) }
+    let .Some(m) = model_opt else {
+        if dec_opt is .Some(d) { HostRaw.asr_media_close(d) }
+        fail lede_core.AsrHostError.ModelNotLoaded
+    }
+    let f = provide { std.mem.Arena } {
+        let c_lang = std.ffi.CStr.from_str(lang) catch {
+            std.Malformed { .. } => {
+                if dec_opt is .Some(d) { HostRaw.asr_media_close(d) }
+                fail lede_core.AsrHostError.SessionFailed { reason: "invalid lang" }
+            }
+        }
+        let err = Vec.filled<u8>(512u64, 0u8)
+        let .Some(f) = HostRaw.asr_file_new(m, c_lang, cfg.beam, mut err) else {
+            if dec_opt is .Some(d) { HostRaw.asr_media_close(d) }
+            let msg = cbuf_to_str(err.view_of(), err.len())
+            fail lede_core.AsrHostError.SessionFailed { reason: if msg != "" { msg } else { "tinyasr_file_new failed for '$lang'" } }
+        }
+        f
+    }
+    file_context(f, cfg.ctx_title, cfg.ctx_description, cfg.ctx_caption, cfg.ctx_phrases.view_of(), cfg.ctx_score)
+    let total_duration_sec = if duration_ms > 0u64 {
+        (duration_ms.to_f64() / 1000.0).to_f32()
+    } else if decoder_eof {
+        (prefetch.len().to_f64() / SAMPLE_RATE_HZ.to_f64()).to_f32()
+    } else {
+        0.0f32
+    }
+    state.with_mutex { mut st =>
+        let id = st.next_id
+        st.next_id += 1u64
+        st.files.push(LiveFileEntry {
+            id
+            handle: f
+            model: m
+            decoder: dec_opt
+            prefetch: move prefetch
+            prefetch_pos: 0u64
+            samples_pushed: 0u64
+            decoder_eof
+            finished: false
+            lang: lang.clone()
+            total_duration_sec
+        })
+        id
+    }
+}
+
+priv fn live_file_step(state: std.sync.Shared<std.sync.Mutex<LiveAsrState>>, file_handle: u64) -> lede_core.FileProgressState needs { HostRaw } fails { lede_core.AsrHostError } {
+    // Either take the next slice from `prefetch`, or detach `decoder` briefly to stream one 4 s chunk.
+    let plan: Option<(AsrFileHandle, Vec<f32>, Option<AsrMediaDecoderHandle>, bool, str, f32, u64)> = state.with_mutex { mut st =>
+        for i in 0..st.files.len() {
+            if st.files[i].id == file_handle {
+                let f = st.files[i].handle
+                let lang = st.files[i].lang.clone()
+                let total_dur = st.files[i].total_duration_sec
+                let pushed = st.files[i].samples_pushed
+                if st.files[i].prefetch_pos < st.files[i].prefetch.len() {
+                    let start = st.files[i].prefetch_pos
+                    let end = std.num.min(start + FILE_CHUNK_SAMPLES, st.files[i].prefetch.len())
+                    let chunk = st.files[i].prefetch.slice(start, end)
+                    st.files[i].prefetch_pos = end
+                    if end >= st.files[i].prefetch.len() {
+                        st.files[i].prefetch.clear()
+                        st.files[i].prefetch_pos = 0u64
+                    }
+                    let finishing = st.files[i].prefetch.len() == 0u64 && st.files[i].decoder_eof && !st.files[i].finished
+                    if finishing { st.files[i].finished = true }
+                    return .Some((f, move chunk, .None, finishing, lang, total_dur, pushed))
+                }
+                if !st.files[i].decoder_eof {
+                    let dec = std.mem.replace(mut st.files[i].decoder, .None)
+                    if dec is .Some(d) {
+                        return .Some((f, [], .Some(d), false, lang, total_dur, pushed))
+                    }
+                    st.files[i].decoder_eof = true
+                }
+                let finishing = !st.files[i].finished
+                if finishing { st.files[i].finished = true }
+                return .Some((f, [], .None, finishing, lang, total_dur, pushed))
+            }
+        }
+        .None
+    }
+    let .Some((f, chunk, dec_opt, finishing, lang, total_duration_sec, prev_pushed)) = plan else {
+        fail lede_core.AsrHostError.SessionFailed { reason: "unknown file handle" }
+    }
+    if dec_opt is .Some(dec) {
+        let (streamed, hit_eof) = media_read_up_to(dec, FILE_CHUNK_SAMPLES) catch {
+            e => {
+                HostRaw.asr_media_close(dec)
+                live_file_cancel(state, file_handle)
+                fail e
+            }
+        }
+        chunk = move streamed
+        if hit_eof {
+            HostRaw.asr_media_close(dec)
+            let fin_opt: Option<bool> = state.with_mutex { mut st =>
+                for i in 0..st.files.len() {
+                    if st.files[i].id == file_handle {
+                        st.files[i].decoder_eof = true
+                        let fin = !st.files[i].finished
+                        if fin { st.files[i].finished = true }
+                        return .Some(fin)
+                    }
+                }
+                .None
+            }
+            let .Some(fin) = fin_opt else {
+                fail lede_core.AsrHostError.SessionFailed { reason: "file job cancelled" }
+            }
+            finishing = fin
+        } else {
+            let kept = state.with_mutex { mut st =>
+                for i in 0..st.files.len() {
+                    if st.files[i].id == file_handle {
+                        st.files[i].decoder = .Some(dec)
+                        return true
+                    }
+                }
+                false
+            }
+            if !kept {
+                HostRaw.asr_media_close(dec)
+                fail lede_core.AsrHostError.SessionFailed { reason: "file job cancelled" }
+            }
+        }
+    }
+    if chunk.len() > 0u64 { HostRaw.asr_file_push(f, chunk.view_of()) }
+    let samples_pushed = prev_pushed + chunk.len()
+    let done = state.with_mutex { mut st =>
+        for i in 0..st.files.len() {
+            if st.files[i].id == file_handle {
+                st.files[i].samples_pushed = samples_pushed
+                return st.files[i].finished
+            }
+        }
+        true
+    }
+    if finishing { HostRaw.asr_file_finish(f) }
+    let words: Vec<core_protocol.WordTimestamp> = []
+    let scratch = take_json_scratch(state)
+    drain_file_words(f, mut scratch, mut words)
+    return_json_scratch(state, move scratch)
+    let position = HostRaw.asr_file_position(f)
+    let pushed_sec = (samples_pushed.to_f64() / SAMPLE_RATE_HZ.to_f64()).to_f32()
+    let duration_sec = if total_duration_sec > 0.0f32 { total_duration_sec } else { pushed_sec }
+    let progress: f32 = if done {
+        1.0f32
+    } else if total_duration_sec > 0.0f32 {
+        std.num.clamp(std.num.max(position, 0.0f32) / total_duration_sec, 0.0f32, 0.99f32)
+    } else {
+        std.num.clamp(HostRaw.asr_file_progress(f), 0.0f32, 0.99f32)
+    }
+    let position_sec: f32 = if done {
+        if duration_sec > 0.0f32 { duration_sec } else { std.num.max(position, 0.0f32) }
+    } else {
+        std.num.max(position, 0.0f32)
+    }
+    if done { live_file_cancel(state, file_handle) }
+    lede_core.FileProgressState {
+        progress
+        position_sec
+        text_delta: lede_core.join_word_timestamps(words.view_of())
+        words_delta: words
+        done
+        detected_lang: .Some(lang)
+        duration_sec
+    }
+}
+
+priv fn live_file_cancel(state: std.sync.Shared<std.sync.Mutex<LiveAsrState>>, file_handle: u64) needs { HostRaw } {
+    let pair: (Option<AsrFileHandle>, Option<AsrMediaDecoderHandle>) = state.with_mutex { mut st =>
+        let found_f: Option<AsrFileHandle> = .None
+        let found_d: Option<AsrMediaDecoderHandle> = .None
+        for e in st.files {
+            if e.id == file_handle {
+                found_f = .Some(e.handle)
+                found_d = e.decoder
+                break
+            }
+        }
+        st.files.retain { e => e.id != file_handle }
+        (found_f, found_d)
+    }
+    if pair.1 is .Some(d) { HostRaw.asr_media_close(d) }
+    if pair.0 is .Some(f) { HostRaw.asr_file_free(f) }
+}
+
+pub layer AsrEngine.Live: lede_core.AsrEngine needs { HostRaw } {
+    let state: std.sync.Shared<std.sync.Mutex<LiveAsrState>> = std.sync.Shared.new_mutex(empty_live_asr_state())
+
+    fn version() -> u32 {
+        HostRaw.asr_version()
+    }
+
+    fn perf_cores() -> u32 {
+        HostRaw.asr_perf_cores()
+    }
+
+    fn load_model(
+        pack_id: str,
+        model_path: str,
+        vad_path: str,
+        para_path: Option<str>,
+        threads: u32,
+    ) -> core_protocol.LoadedModelInfo fails { lede_core.AsrHostError } {
+        live_load_model(state, pack_id, model_path, vad_path, para_path, threads)?
+    }
+
+    fn unload_model(pack_id: str) {
+        let to_free: Option<AsrModelsHandle> = state.with_mutex { mut st =>
+            for i in 0..st.models.len() {
+                let h = st.models[i].handle
+                if st.models[i].pack_id == pack_id && !model_busy(st, h) {
+                    st.models.retain { m => m.handle != h }
+                    return .Some(h)
+                }
+            }
+            .None
+        }
+        if to_free is .Some(h) { HostRaw.asr_free(h) }
+    }
+
+    fn inspect_loaded_models() -> Vec<core_protocol.LoadedModelInfo> {
+        state.with_mutex { mut st =>
+            let out: Vec<core_protocol.LoadedModelInfo> = []
+            for m in st.models { out.push(loaded_info(m)) }
+            out
+        }
+    }
+
+    fn set_para(pack_id: str, para_path: Option<str>) fails { lede_core.AsrHostError } {
+        let found: Option<(AsrModelsHandle, bool)> = state.with_mutex { mut st =>
+            for m in st.models {
+                if m.pack_id == pack_id { return .Some((m.handle, model_busy(st, m.handle))) }
+            }
+            .None
+        }
+        let .Some((h, busy)) = found else { fail lede_core.AsrHostError.ModelNotLoaded }
+        if busy { fail lede_core.AsrHostError.SessionFailed { reason: "model busy: stop dictation before changing tinypar" } }
+        let enabling = match para_path {
+            .Some(pp) => pp != ""
+            .None => false
+        }
+        let rc = apply_para(h, para_path)
+        if rc == LEDE_ERR_DEVICE_UNAVAIL {
+            fail lede_core.AsrHostError.SessionFailed { reason: "model busy: stop dictation before changing tinypar" }
+        }
+        if rc != LEDE_OK {
+            fail lede_core.AsrHostError.ModelLoadFailed { reason: "tinypar update failed (rc=$rc)" }
+        }
+        state.with_mutex { mut st =>
+            for i in 0..st.models.len() {
+                if st.models[i].pack_id == pack_id { st.models[i].para_loaded = enabling }
+            }
+        }
+    }
+
+    fn set_threads(pack_id: str, threads: u32) {
+        let h_opt: Option<AsrModelsHandle> = state.with_mutex { mut st =>
+            for m in st.models {
+                if m.pack_id == pack_id { return .Some(m.handle) }
+            }
+            .None
+        }
+        if h_opt is .Some(h) { apply_asr_threads(h, threads) }
+        let lid_opt = state.with_mutex { mut st => st.lid }
+        if lid_opt is .Some(lid) { apply_lid_threads(lid, threads) }
+    }
+
+    fn load_lid(lid_path: str, vad_path: str, threads: u32) fails { lede_core.AsrHostError } {
+        let lid = provide { std.mem.Arena } {
+            let c_lid = std.ffi.CStr.from_str(lid_path) catch {
+                std.Malformed { .. } => fail lede_core.AsrHostError.ModelLoadFailed { reason: "invalid tinylid path" }
+            }
+            let c_vad = std.ffi.CStr.from_str(vad_path) catch {
+                std.Malformed { .. } => fail lede_core.AsrHostError.ModelLoadFailed { reason: "invalid vad path" }
+            }
+            let err = Vec.filled<u8>(512u64, 0u8)
+            let .Some(h) = HostRaw.lid_load_file(c_lid, mut err) else {
+                let msg = cbuf_to_str(err.view_of(), err.len())
+                fail lede_core.AsrHostError.ModelLoadFailed { reason: if msg != "" { msg } else { "tinylid_load_file returned NULL" } }
+            }
+            let verr = Vec.filled<u8>(512u64, 0u8)
+            if HostRaw.lid_set_vad_file(h, c_vad, mut verr) != LEDE_OK {
+                HostRaw.lid_free(h)
+                fail lede_core.AsrHostError.ModelLoadFailed { reason: "tinylid_set_vad: ${cbuf_to_str(verr.view_of(), verr.len())}" }
+            }
+            h
+        }
+        apply_lid_threads(lid, threads)
+        let old = state.with_mutex { mut st => std.mem.replace(mut st.lid, .Some(lid)) }
+        if old is .Some(o) { HostRaw.lid_free(o) }
+    }
+
+    fn detect_language(pcm: [f32], candidates_csv: str) -> Option<(str, f32)> {
+        let lid_opt = state.with_mutex { mut st => st.lid }
+        let .Some(lid) = lid_opt else { return .None }
+        lid_detect_pcm(lid, pcm, candidates_csv)
+    }
+
+    fn detect_language_detailed(pcm: [f32], candidates_csv: str) -> lede_core.LidDetailedResult {
+        let lid_opt = state.with_mutex { mut st => st.lid }
+        let .Some(lid) = lid_opt else { return lede_core.LidDetailedResult {} }
+        let unrestricted = lid_detect_pcm(lid, pcm, "")
+        let restricted = if candidates_csv == "" {
+            unrestricted.clone()
+        } else {
+            lid_detect_pcm(lid, pcm, candidates_csv)
+        }
+        let (r_lang, r_prob): (Option<str>, f32) = match restricted {
+            .Some((l, p)) => (Option<str>.Some(l), p)
+            .None => (Option<str>.None, 0.0f32)
+        }
+        let (u_lang, u_prob): (Option<str>, f32) = match unrestricted {
+            .Some((l, p)) => (Option<str>.Some(l), p)
+            .None => (Option<str>.None, 0.0f32)
+        }
+        lede_core.LidDetailedResult {
+            restricted_lang: r_lang
+            restricted_prob: r_prob
+            unrestricted_lang: u_lang
+            unrestricted_prob: u_prob
+        }
+    }
+
+    fn lid_speech_samples(pcm: [f32]) -> u64 {
+        let lid_opt = state.with_mutex { mut st => st.lid }
+        let .Some(lid) = lid_opt else { return 0u64 }
+        if pcm.len() == 0u64 { return 0u64 }
+        let out = Vec.filled<f32>(pcm.len(), 0.0f32)
+        let n = HostRaw.lid_speech(lid, pcm, mut out)
+        if n < 0i64 { return pcm.len() }
+        n.to_u64()
+    }
+
+    fn detect_wav_language(wav_path: str, candidates_csv: str) -> Option<(str, f32)> fails { lede_core.AsrHostError } {
+        let lid_opt = state.with_mutex { mut st => st.lid }
+        let .Some(lid) = lid_opt else { return .None }
+        let (dec, _dur_ms) = media_open(wav_path)?
+        defer HostRaw.asr_media_close(dec)
+        let (pcm, _eof) = media_read_up_to(dec, LID_MAX_SAMPLES)?
+        lid_detect_pcm(lid, pcm.view_of(), candidates_csv)
+    }
+
+    fn session_start(cfg: lede_core.AsrSessionConfig) -> u64 fails { lede_core.AsrHostError } {
+        let model_opt = state.with_mutex { mut st => pick_model(st, cfg.pack_id, cfg.lang) }
+        let .Some(m) = model_opt else { fail lede_core.AsrHostError.ModelNotLoaded }
+        let s = provide { std.mem.Arena } {
+            let c_lang = std.ffi.CStr.from_str(cfg.lang) catch {
+                std.Malformed { .. } => fail lede_core.AsrHostError.SessionFailed { reason: "invalid lang" }
+            }
+            let err = Vec.filled<u8>(512u64, 0u8)
+            let low: i32 = if cfg.low_cpu { 1i32 } else { 0i32 }
+            let .Some(s) = HostRaw.asr_session_new(m, c_lang, cfg.beam, low, mut err) else {
+                let msg = cbuf_to_str(err.view_of(), err.len())
+                fail lede_core.AsrHostError.SessionFailed { reason: if msg != "" { msg } else { "tinyasr_session_new failed for '${cfg.lang}'" } }
+            }
+            s
+        }
+        session_context(s, cfg.ctx_title, cfg.ctx_description, cfg.ctx_caption, cfg.ctx_phrases.view_of(), cfg.ctx_score)
+        state.with_mutex { mut st =>
+            let id = st.next_id
+            st.next_id += 1u64
+            st.sessions.push(LiveSessionEntry { id, handle: s, model: m })
+            id
+        }
+    }
+
+    fn session_push(session_handle: u64, pcm: [f32]) -> lede_core.AsrStepResult fails { lede_core.AsrHostError } {
+        let s_opt: Option<AsrSessionHandle> = state.with_mutex { mut st =>
+            for s in st.sessions {
+                if s.id == session_handle { return .Some(s.handle) }
+            }
+            .None
+        }
+        let .Some(h) = s_opt else {
+            fail lede_core.AsrHostError.SessionFailed { reason: "unknown session handle" }
+        }
+        let buf = take_json_scratch(state)
+        let needed = std.ffi.CSize.from_u64(0u64)
+        let rc = HostRaw.asr_session_push(h, pcm, mut buf, mut needed)
+        let json_opt = session_json(h, rc, mut buf, needed)
+        return_json_scratch(state, move buf)
+        let .Some(json) = json_opt else {
+            fail lede_core.AsrHostError.SessionFailed { reason: "tinyasr_session_push rc=$rc" }
+        }
+        if json == "[]" {
+            return lede_core.AsrStepResult {}
+        }
+        let evs = parse_tinyasr_session_events(json)
+        let replaced = evs.replace_words is .Some(_)
+        let delta: Vec<core_protocol.WordTimestamp> = match evs.replace_words {
+            .Some(rw) => rw.clone()
+            .None => evs.committed_words.clone()
+        }
+        let stable_delta = match evs.replace_all {
+            .Some(ra) => ra.clone()
+            .None => evs.committed_delta.clone()
+        }
+        let interim = if evs.open_text != "" && evs.tail_text != "" {
+            "${evs.open_text} ${evs.tail_text}"
+        } else {
+            "${evs.open_text}${evs.tail_text}"
+        }
+        lede_core.AsrStepResult {
+            stable_text: stable_delta
+            interim_text: interim
+            open_text: evs.open_text.clone()
+            tail_text: evs.tail_text.clone()
+            has_partial: evs.saw_partial
+            words: delta
+            eou_prob: evs.eou_prob
+            eou_at_sec: evs.eou_at_sec
+            vad_prob: evs.vad_prob
+            is_eou: match evs.eou_prob { .Some(p) => p > 0.5f32, .None => false }
+            replaced
+        }
+    }
+
+    fn session_finish(session_handle: u64) -> lede_core.AsrFinishResult fails { lede_core.AsrHostError } {
+        let h_opt: Option<AsrSessionHandle> = state.with_mutex { mut st =>
+            let found: Option<AsrSessionHandle> = .None
+            for s in st.sessions {
+                if s.id == session_handle {
+                    found = .Some(s.handle)
+                    break
+                }
+            }
+            st.sessions.retain { s => s.id != session_handle }
+            found
+        }
+        let .Some(h) = h_opt else {
+            fail lede_core.AsrHostError.SessionFailed { reason: "unknown session handle" }
+        }
+        defer HostRaw.asr_session_free(h)
+        let buf = take_json_scratch(state)
+        let needed = std.ffi.CSize.from_u64(0u64)
+        let rc = HostRaw.asr_session_finish(h, mut buf, mut needed)
+        let json_opt = session_json(h, rc, mut buf, needed)
+        return_json_scratch(state, move buf)
+        let .Some(json) = json_opt else {
+            fail lede_core.AsrHostError.SessionFailed { reason: "tinyasr_session_finish rc=$rc" }
+        }
+        let evs = parse_tinyasr_session_events(json)
+        let replaced = evs.replace_words is .Some(_)
+        let words: Vec<core_protocol.WordTimestamp> = match evs.replace_words {
+            .Some(rw) => rw.clone()
+            .None => evs.committed_words.clone()
+        }
+        let lbuf = Vec.filled<u8>(64u64, 0u8)
+        let lang = if HostRaw.asr_session_lang(h, mut lbuf) >= 0i32 { cbuf_to_str(lbuf.view_of(), lbuf.len()) } else { "" }
+        let last_ms = match words.get_view(words.len() - std.num.min(words.len(), 1u64)) {
+            .Some(w) => w.end_ms
+            .None => 0u64
+        }
+        lede_core.AsrFinishResult {
+            text: lede_core.join_word_timestamps(words.view_of()).trim()
+            words
+            replaced
+            detected_lang: if lang != "" { .Some(lang) } else { .None }
+            duration_ms: last_ms
+        }
+    }
+
+    fn session_cancel(session_handle: u64) {
+        let h_opt: Option<AsrSessionHandle> = state.with_mutex { mut st =>
+            let found: Option<AsrSessionHandle> = .None
+            for s in st.sessions {
+                if s.id == session_handle {
+                    found = .Some(s.handle)
+                    break
+                }
+            }
+            st.sessions.retain { s => s.id != session_handle }
+            found
+        }
+        if h_opt is .Some(h) { HostRaw.asr_session_free(h) }
+    }
+
+    fn file_start(cfg: lede_core.AsrFileConfig) -> u64 fails { lede_core.AsrHostError } {
+        live_file_start(state, cfg)?
+    }
+
+    fn file_step(file_handle: u64) -> lede_core.FileProgressState fails { lede_core.AsrHostError } {
+        live_file_step(state, file_handle)?
+    }
+
+    fn file_cancel(file_handle: u64) {
+        live_file_cancel(state, file_handle)
+    }
+
+    fn transcribe_wav_file(cfg: lede_core.AsrFileConfig) -> lede_core.AsrFinishResult fails { lede_core.AsrHostError } {
+        let h = live_file_start(state, cfg)?
+        let words: Vec<core_protocol.WordTimestamp> = []
+        let res = loop {
+            let st = live_file_step(state, h) catch {
+                e => {
+                    live_file_cancel(state, h)
+                    fail e
+                }
+            }
+            for w in st.words_delta { words.push(w.clone()) }
+            if st.done { break st }
+        }
+        lede_core.AsrFinishResult {
+            text: lede_core.join_word_timestamps(words.view_of()).trim()
+            words
+            replaced: false
+            detected_lang: res.detected_lang.clone()
+            duration_ms: (res.duration_sec.to_f64() * 1000.0 + 0.5).to_u64()
+        }
+    }
+
+    fn shutdown_all() {
+        let (sessions, files, decoders, models, lid_opt) = state.with_mutex { mut st =>
+            let ss: Vec<AsrSessionHandle> = []
+            for s in st.sessions { ss.push(s.handle) }
+            st.sessions.clear()
+            let fs: Vec<AsrFileHandle> = []
+            let ds: Vec<AsrMediaDecoderHandle> = []
+            for f in st.files {
+                fs.push(f.handle)
+                if f.decoder is .Some(d) { ds.push(d) }
+            }
+            st.files.clear()
+            let ms: Vec<AsrModelsHandle> = []
+            for m in st.models { ms.push(m.handle) }
+            st.models.clear()
+            let l = std.mem.replace(mut st.lid, .None)
+            (ss, fs, ds, ms, l)
+        }
+        for s in sessions { HostRaw.asr_session_free(s) }
+        for d in decoders { HostRaw.asr_media_close(d) }
+        for f in files { HostRaw.asr_file_free(f) }
+        for m in models { HostRaw.asr_free(m) }
+        if lid_opt is .Some(l) { HostRaw.lid_free(l) }
+    }
+}

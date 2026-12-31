@@ -1,0 +1,417 @@
+/**
+ * Shared UI fragments + speech-engine controls.
+ *
+ * Pure HTML-string renderers + delegated wiring, shared by Studio (views.js) and the HUD (presets.js):
+ *   - range slider, searchable language picker, collapsed word timestamps, detected-language pill
+ *   - engine settings (AsrConfig via asr.setConfig), shown inside Languages > Advanced
+ * Explanations belong in `title` tooltips, never in visible copy.
+ */
+
+import { icon } from "./icons.js";
+import { store, resolveAccent, resolveCustomHudAccent, STUDIO_HUE_SL } from "./store.js";
+import { rpc, mutate } from "./ipc.js";
+
+export function escapeHtml(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+/* ==========================================================================
+   Range slider: one renderer + one in-place sync shared by every view
+   ========================================================================== */
+const RANGE_FORMATS = {
+  int: (v) => String(v),
+  px: (v) => `${v} px`,
+  pct: (v) => `${v}%`,
+  deg: (v) => `${v}°`,
+  ms: (v) => `${v} ms`,
+  score: (v) => Number(v).toFixed(2),
+  threads: (v) => (Number(v) === 0 ? "Auto" : String(v)),
+};
+
+/** Thumb position as a CSS percentage, clamped to 0%-100% for any min/max. */
+export function rangePct(value, min, max) {
+  const span = Number(max) - Number(min);
+  const pct = span > 0 ? ((Number(value) - Number(min)) / span) * 100 : 0;
+  return `${Math.max(0, Math.min(100, Number.isFinite(pct) ? pct : 0)).toFixed(2)}%`;
+}
+
+/** The colour a hue really paints after contrast clamping ("hud" = Custom HUD, "studio" = Studio accent). */
+function hueFill(kind, hue, sl = STUDIO_HUE_SL) {
+  const isLight = store.resolveEffectiveTheme() === "light";
+  if (kind === "hud") {
+    const onIsland = store.getState().customHud.config.base === "island";
+    return resolveCustomHudAccent(hue, isLight && !onIsland).fill;
+  }
+  return resolveAccent(hue, sl.s, sl.l, isLight).fill;
+}
+
+/**
+ * `hint` becomes the field's tooltip.
+ * @param {{ id: string, label: string, value: number, min: number, max: number, step?: number, format?: string,
+ *           data?: Record<string, string>, hue?: "" | "hud" | "studio", hueSl?: { s: number, l: number }, hint?: string }} o
+ */
+export function rangeField({ id, label, value, min, max, step = 1, format = "int", data = {}, hue = "", hueSl, hint = "" }) {
+  const text = (RANGE_FORMATS[format] || RANGE_FORMATS.int)(value);
+  const fill = hue ? hueFill(hue, value, hueSl) : "";
+  const hooks = Object.entries(data).map(([k, v]) => `data-${k}="${escapeHtml(v)}"`).join(" ");
+  const hueStyle = hue ? `--range-ink:${fill}` : "";
+  return `
+    <div class="range-field" ${hint ? `title="${escapeHtml(hint)}"` : ""}>
+      <div class="range-head">
+        <label class="ui-prose" for="${escapeHtml(id)}">${escapeHtml(label)}</label>
+        <span class="range-readout mono ltr-isolate">
+          ${hue ? `<span class="hue-chip" data-hue-chip="${escapeHtml(id)}" style="--hue-now:${fill}" aria-hidden="true"></span>` : ""}
+          <span data-range-readout="${escapeHtml(id)}">${escapeHtml(text)}</span>
+        </span>
+      </div>
+      <input type="range" id="${escapeHtml(id)}" class="${hue ? "range-hue" : ""}" min="${Number(min)}" max="${Number(max)}" step="${Number(step)}" value="${Number(value)}"
+        style="--range-pct:${rangePct(value, min, max)};${hueStyle}" data-range-format="${escapeHtml(format)}" ${hue ? `data-range-hue="${escapeHtml(hue)}"` : ""} aria-valuetext="${escapeHtml(text)}" ${hooks} />
+    </div>
+  `;
+}
+
+/** Repaint one fader in place (fill, readout, swatch, aria) without re-rendering the view around it. */
+export function syncRange(input) {
+  const { rangeFormat = "int", rangeHue = "" } = input.dataset;
+  const text = (RANGE_FORMATS[rangeFormat] || RANGE_FORMATS.int)(input.value);
+  input.style.setProperty("--range-pct", rangePct(input.value, input.min || 0, input.max || 100));
+  input.setAttribute("aria-valuetext", text);
+  const field = input.closest(".range-field");
+  const readout = field?.querySelector("[data-range-readout]");
+  if (readout) readout.textContent = text;
+  if (rangeHue) {
+    const fill = hueFill(rangeHue, Number(input.value));
+    input.style.setProperty("--range-ink", fill);
+    field?.querySelector("[data-hue-chip]")?.style.setProperty("--hue-now", fill);
+  }
+}
+
+/* ==========================================================================
+   Searchable language picker
+   ========================================================================== */
+export function matchLanguage(opt, q) {
+  if (!q) return true;
+  const hay = `${opt.code} ${opt.labelEn} ${opt.labelNative} ${opt.packId} ${opt.rtl ? "rtl" : ""} ${opt.isVariant ? "variant dialect script" : ""}`.toLowerCase();
+  return q.toLowerCase().split(/\s+/).filter(Boolean).every((t) => hay.includes(t));
+}
+
+export function languageLabel(state, code) {
+  if (!code || code === "auto") return "Auto-Detect";
+  const o = state.languageOptions.find((l) => l.code === code);
+  return o ? `${o.labelEn} (${o.code})` : code;
+}
+
+/** Drops a model-version note ("(v2 …)") from a language name; dialect and script notes stay. */
+function langName(o) {
+  return o.labelEn.replace(/\s*\(v\d[^)]*\)/i, "");
+}
+
+/** Searchable list panel shared by Studio pickers and the HUD language chip. */
+export function renderLanguagePanel(state, { scope, query, value, includeAuto = true }) {
+  const matches = state.languageOptions.filter((o) => matchLanguage(o, query));
+  const showAuto = includeAuto && matchLanguage({ code: "auto", labelEn: "auto detect", labelNative: "", packId: "", rtl: false }, query);
+  return `
+        <div class="lang-picker-panel" role="dialog" aria-label="Choose language">
+          <input type="search" class="input" id="lang-search-${escapeHtml(scope)}" data-lang-search="${escapeHtml(scope)}" placeholder="Search languages…" value="${escapeHtml(query)}" aria-label="Search languages" autocomplete="off" />
+          <div class="lang-picker-list" data-keep-scroll="lang-${escapeHtml(scope)}-${escapeHtml(query)}" role="listbox" aria-label="Languages">
+            ${showAuto ? `
+              <button type="button" class="lang-option-btn" role="option" aria-selected="${value === "auto"}" data-lang-pick="auto" data-lang-scope="${escapeHtml(scope)}">
+                <span class="ui-prose">Auto-Detect</span>
+              </button>` : ""}
+            ${matches.map((o) => `
+              <button type="button" class="lang-option-btn" role="option" aria-selected="${value === o.code}" data-lang-pick="${escapeHtml(o.code)}" data-lang-scope="${escapeHtml(scope)}" title="${escapeHtml(o.packId)}">
+                <span class="col" style="gap:0;min-inline-size:0">
+                  <span class="truncate ui-prose">${escapeHtml(langName(o))}</span>
+                  <span class="truncate muted bidi-text" dir="auto">${escapeHtml(o.labelNative)}</span>
+                </span>
+                <span class="row" style="gap:4px;flex-shrink:0">
+                  ${o.rtl ? `<span class="badge">RTL</span>` : ""}
+                  <span class="mono muted ltr-isolate">${escapeHtml(o.code)}</span>
+                </span>
+              </button>`).join("")}
+            ${!showAuto && !matches.length ? `<div class="text-xs muted ui-prose">No matches</div>` : ""}
+          </div>
+        </div>
+  `;
+}
+
+export function renderLanguagePicker(state, { scope, query, open, value, includeAuto = true }) {
+  const current = value === "auto" ? null : state.languageOptions.find((o) => o.code === value);
+  return `
+    <div class="lang-picker" data-lang-scope="${escapeHtml(scope)}">
+      <button type="button" class="btn lang-pill" data-lang-toggle="${escapeHtml(scope)}" aria-expanded="${Boolean(open)}" aria-haspopup="dialog" title="Language">
+        ${icon("globe", { size: 13 })}
+        <span class="bidi-text">${value === "auto" ? "Auto-Detect" : escapeHtml(current ? langName(current) : value)}</span>
+        ${current?.rtl ? `<span class="badge">RTL</span>` : ""}
+      </button>
+      ${open ? renderLanguagePanel(state, { scope, query, value, includeAuto }) : ""}
+    </div>
+  `;
+}
+
+export function wireLanguagePickers(root, ui, { onPick, rerender }) {
+  root.querySelectorAll("[data-lang-toggle]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const scope = btn.dataset.langToggle;
+      ui.langOpen = ui.langOpen === scope ? null : scope;
+      ui.langQuery = "";
+      rerender();
+    });
+  });
+  root.querySelectorAll("[data-lang-search]").forEach((input) => {
+    input.addEventListener("input", () => {
+      ui.langQuery = input.value;
+      rerender();
+    });
+    input.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") { ui.langOpen = null; rerender(); }
+    });
+  });
+  root.querySelectorAll("[data-lang-pick]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const code = btn.dataset.langPick;
+      const scope = btn.dataset.langScope;
+      ui.langOpen = null;
+      ui.langQuery = "";
+      onPick(scope, code);
+      rerender();
+    });
+  });
+  const open = ui.langOpen;
+  if (open) {
+    const input = root.querySelector(`#lang-search-${CSS.escape(open)}`);
+    if (input && document.activeElement !== input) {
+      input.focus({ preventScroll: true });
+      const n = input.value.length;
+      try { input.setSelectionRange(n, n); } catch { /* ignore */ }
+    }
+  }
+}
+
+/* ==========================================================================
+   Word timestamps, detected language, two-pass text
+   ========================================================================== */
+export function fmtSec(ms) {
+  return `${(Math.max(0, ms || 0) / 1000).toFixed(2)}s`;
+}
+
+/** Collapsed "Timestamps N" disclosure. `id` must be unique per view: open state is carried across renders by id. */
+export function renderWordChips(words, { id = "word-timestamps", limit = 400 } = {}) {
+  if (!Array.isArray(words) || !words.length) return "";
+  return `
+    <details class="disclosure-compact" id="${escapeHtml(id)}">
+      <summary>Timestamps <span class="mono muted ltr-isolate">${words.length}</span> ${icon("chevron-down", { size: 13, className: "disclosure-chevron" })}</summary>
+      <div class="disclosure-body">
+        <div class="word-chips bidi-text" dir="auto" data-keep-scroll="${escapeHtml(id)}">
+          ${words.slice(0, limit).map((w) => {
+            const start = typeof w.startMs === "number" ? w.startMs : Math.round((w.start || 0) * 1000);
+            const end = typeof w.endMs === "number" ? w.endMs : Math.round((w.end || 0) * 1000);
+            const range = `${fmtSec(start)}–${fmtSec(end)}`;
+            return `<button type="button" class="word-chip" data-copy-word="${escapeHtml(`${w.text} [${range}]`)}" title="${escapeHtml(range)}"><span>${escapeHtml(w.text)}</span><span class="word-chip-ts mono">${fmtSec(start)}</span></button>`;
+          }).join("")}
+          ${words.length > limit ? `<span class="text-xs muted ltr-isolate">+${words.length - limit}</span>` : ""}
+        </div>
+      </div>
+    </details>
+  `;
+}
+
+export function wireWordChips(root) {
+  root.querySelectorAll("[data-copy-word]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const val = btn.dataset.copyWord || "";
+      navigator.clipboard?.writeText(val).catch(() => {});
+      store.pushToast(`Copied ${val}`, "info");
+    });
+  });
+}
+
+export function lidPill(dictation) {
+  const code = (dictation.detectedLang || "en").toUpperCase();
+  const c = dictation.detectedLangConfidence;
+  const title = typeof c === "number" ? `Detected language: ${code} (${Math.round(c * 100)}%)` : `Detected language: ${code}`;
+  return `<span class="lid-pill mono" title="${escapeHtml(title)}">${escapeHtml(code)}</span>`;
+}
+
+/**
+ * Compose what the user sees while dictating: committed `finalText` + current crisp `openText`
+ * + volatile `tailText`, de-duplicating when the backend echoes the same words in several fields.
+ */
+export function liveText(d) {
+  const committed = d.finalText || "";
+  const open = d.openText || "";
+  let tail = d.tailText || (open ? "" : d.interimText || "");
+  let body = committed;
+  if (open) {
+    if (!committed || open.startsWith(committed)) body = open;
+    else if (committed === open || committed.endsWith(open)) body = committed;
+    else body = `${committed} ${open}`;
+  }
+  if (tail && body) {
+    if (body.endsWith(tail)) tail = "";
+    else if (tail.startsWith(body)) tail = tail.slice(body.length).trim();
+  }
+  return { body, tail, full: [body, tail].filter(Boolean).join(" ").trim() };
+}
+
+/** Reset every live dictation field (Clear button). */
+export function clearLiveText(s) {
+  s.dictation.finalText = "";
+  s.dictation.interimText = "";
+  s.dictation.openText = "";
+  s.dictation.tailText = "";
+  s.dictation.words = [];
+  s.dictation.eouProb = null;
+  s.dictation.elapsedMs = 0;
+}
+
+/* ==========================================================================
+   Engine settings (AsrConfig via asr.setConfig), rendered inside Languages > Advanced
+   ========================================================================== */
+function asrSwitch(id, checked, label, title) {
+  return `
+    <div class="inset-row" title="${escapeHtml(title)}">
+      <label class="ui-prose" for="${id}">${label}</label>
+      <button type="button" role="switch" class="switch" id="${id}" aria-checked="${Boolean(checked)}" data-asr-switch></button>
+    </div>
+  `;
+}
+
+export function renderAsrControls(state) {
+  const a = state.asr;
+  const packs = state.models.packs.filter((p) => p.status === "installed" && !p.legacy);
+  const cand = new Set(a.lidCandidates || []);
+  const loaded = state.models.loadedInfo || [];
+  const vadReady = state.models.core?.sileroVad === "installed";
+
+  return `
+    <div class="col">
+      <div class="asr-grid">
+        ${rangeField({
+          id: "asr-beam", label: "Beam width", value: a.beam, min: 1, max: 4, data: { "asr-range": "beam" },
+          hint: "1 is fastest, 4 is most accurate",
+        })}
+        ${rangeField({
+          id: "asr-threads", label: "CPU threads", value: a.threads, min: 0, max: 16, format: "threads", data: { "asr-range": "threads" },
+          hint: "Auto uses the performance cores",
+        })}
+      </div>
+
+      <div class="inset-group">
+        ${asrSwitch("asr-lowcpu", a.lowCpu, "Low-CPU", "Smaller chunks and a lower duty cycle, for battery and long meetings")}
+        ${asrSwitch("asr-tinylid", a.enableTinylid, "Auto Language-ID", "Detects the spoken language")}
+        ${asrSwitch("asr-tinypar", a.enableTinypar, "Auto Punctuation", "Adds punctuation, casing and paragraphs")}
+        <div class="inset-row" title="Detects speech before transcribing">
+          <span class="ui-prose">Silero VAD</span>
+          <span class="badge ${vadReady ? "badge-success" : "badge-warning"}">${vadReady ? "Ready" : "Missing"}</span>
+        </div>
+      </div>
+
+      ${packs.length ? `
+        <div>
+          <h3 class="group-label ui-prose" title="Limits detection to these languages. With none selected, every installed language counts.">Language-ID Candidates</h3>
+          <div class="region-pills">
+            ${packs.map((p) => `
+              <button type="button" aria-pressed="${p.languages.some((l) => cand.has(l))}" data-lid-pack="${escapeHtml(p.id)}" ${a.enableTinylid ? "" : "disabled"} title="${escapeHtml(p.languages.join(", "))}">${escapeHtml(p.nameEn.split(/[,(]/)[0].trim())}</button>
+            `).join("")}
+            ${cand.size ? `<button type="button" data-lid-clear>Clear</button>` : ""}
+          </div>
+        </div>
+      ` : ""}
+
+      ${rangeField({
+        id: "asr-ctx-score", label: "Context Bias", value: a.contextScore, min: 0, max: 3, step: 0.05,
+        format: "score", data: { "asr-range": "contextScore" }, hint: "How strongly vocabulary and context terms are favoured",
+      })}
+      <div class="field-label">
+        <label class="ui-prose" for="asr-ctx-desc">Context Terms</label>
+        <textarea class="textarea" id="asr-ctx-desc" rows="2" placeholder="Kubernetes, GraphQL, …" data-asr-text="contextDescription">${escapeHtml(a.contextDescription || "")}</textarea>
+      </div>
+
+      ${loaded.length ? `
+        <div>
+          <h3 class="group-label ui-prose">Loaded Models</h3>
+          <div class="inset-group">
+            ${loaded.map((l) => `
+              <div class="inset-row" title="${escapeHtml((l.modelLangs || []).join(", "))}">
+                <span class="mono text-xs ltr-isolate">${escapeHtml(l.packId)}</span>
+                <span class="mono text-xs muted ltr-isolate">${Number(l.chunkMs) || 0} ms</span>
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      ` : ""}
+
+      <div class="row-wrap">
+        <button type="button" class="btn btn-sm" data-asr-inspect title="List models in memory">${icon("cpu", { size: 13 })} Inspect</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-asr-reset title="Restore engine defaults">${icon("rotate-ccw", { size: 13 })} Reset</button>
+      </div>
+    </div>
+  `;
+}
+
+export const ASR_DEFAULTS = Object.freeze({
+  beam: 4, lowCpu: false, threads: 0, enableTinypar: true, enableTinylid: true,
+  lidCandidates: [], contextScore: 1.3, contextDescription: "",
+});
+
+/** Set the dictation language (Studio + HUD): optimistic local update, awaited RPC, backend re-sync. */
+export function setDictationLanguage(code) {
+  return mutate("dictation.setLanguage", { lang: code }, {
+    optimistic: (s) => {
+      s.dictation.activeLangSetting = code;
+      if (code !== "auto") {
+        const o = s.languageOptions.find((l) => l.code === code);
+        s.dictation.detectedLang = code;
+        s.dictation.detectedLangRtl = Boolean(o?.rtl);
+      }
+    },
+  });
+}
+
+function pushAsr(patch) {
+  store.update((s) => { Object.assign(s.asr, patch); });
+  rpc("asr.setConfig", { ...store.getState().asr }).catch(() => {});
+}
+
+export function wireAsrControls(root) {
+  root.querySelectorAll("[data-asr-range]").forEach((el) => {
+    el.addEventListener("change", () => {
+      const key = el.dataset.asrRange;
+      const v = key === "contextScore" ? Number(el.value) : parseInt(el.value, 10);
+      pushAsr({ [key]: v });
+    });
+  });
+  const flags = { "asr-lowcpu": "lowCpu", "asr-tinylid": "enableTinylid", "asr-tinypar": "enableTinypar" };
+  root.querySelectorAll("[data-asr-switch]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const key = flags[el.id];
+      if (key) pushAsr({ [key]: el.getAttribute("aria-checked") !== "true" });
+    });
+  });
+  root.querySelector("[data-asr-text]")?.addEventListener("change", (ev) => {
+    pushAsr({ contextDescription: ev.target.value });
+  });
+  root.querySelectorAll("[data-lid-pack]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const s = store.getState();
+      const pack = s.models.packs.find((p) => p.id === btn.dataset.lidPack);
+      if (!pack) return;
+      const cur = new Set(s.asr.lidCandidates || []);
+      const on = pack.languages.some((l) => cur.has(l));
+      for (const l of pack.languages) { if (on) cur.delete(l); else cur.add(l); }
+      pushAsr({ lidCandidates: [...cur] });
+    });
+  });
+  root.querySelector("[data-lid-clear]")?.addEventListener("click", () => pushAsr({ lidCandidates: [] }));
+  root.querySelector("[data-asr-reset]")?.addEventListener("click", () => pushAsr({ ...ASR_DEFAULTS, lidCandidates: [] }));
+  root.querySelector("[data-asr-inspect]")?.addEventListener("click", async () => {
+    try {
+      const res = await rpc("models.inspectLoaded", {});
+      const list = res?.models || res?.loaded;
+      if (Array.isArray(list)) store.update((s) => { s.models.loadedInfo = list; });
+    } catch (err) {
+      store.pushToast(`Inspect failed: ${err.message}`, "error");
+    }
+  });
+}

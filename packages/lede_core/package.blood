@@ -1,0 +1,14 @@
+Package {
+    name: "lede_core"
+    caps: [.Fs, .Clock]
+    deps: [
+        Dep { name: "core_protocol" },
+        Dep { name: "core_shortcuts" },
+        Dep { name: "core_context" },
+        Dep { name: "core_models" },
+        Dep { name: "core_store", caps: [.Fs] },
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["lede_core_*"]
+    } }
+}

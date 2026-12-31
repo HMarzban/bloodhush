@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>what you download</title>
+<link rel="stylesheet" href="kit/ink.css">
+<style>
+.plate{position:relative;touch-action:pan-y}
+.plate canvas{cursor:default}
+.plate.on canvas{cursor:pointer}
+.slab{position:absolute;left:0;top:0;min-height:44px;text-align:start;line-height:1.35;color:var(--soft);white-space:nowrap;font-size:var(--t2)}
+.slab{display:flex;flex-direction:column;justify-content:flex-end;padding-bottom:5px;transition:opacity .18s}
+.slab b{display:block;font-weight:400;color:var(--ink);font-size:var(--t2)}
+.slab.end{text-align:end}
+.slab.hot b{color:var(--hot)}
+.away .slab{opacity:0}
+.total{position:absolute;left:0;bottom:0;line-height:1.4;pointer-events:none}
+.total span{display:block;color:var(--soft)}
+.total .big{display:inline-block;margin-top:6px}
+.total i{font-style:normal;color:var(--soft);margin-inline-start:8px}
+.read{min-height:5.3em}
+.read .stamp{margin-inline-end:3px}
+@media(max-width:800px){.slab{font-size:var(--t1)}.slab b{font-size:var(--t1)}.read{min-height:9em}}
+@media(max-width:385px){.slab{font-size:12px}.slab b{font-size:12px}}
+</style>
+<main class="ink">
+  <h1 class="sr">what you download, drawn to scale</h1>
+  <div class="top">
+    <div class="tabs" id="packs" aria-label="language pack"></div>
+  </div>
+  <p class="cap" id="cap">everything that is downloaded, thickness to scale: one line on a side is one MiB. <b>point at a slab.</b></p>
+  <div class="plate away" id="plate">
+    <canvas id="pic" role="img"></canvas>
+    <div id="slabs" role="radiogroup" aria-label="what is downloaded, top to bottom"></div>
+    <p class="total"><span>the whole download</span><b class="big" id="total"></b><i>MiB</i></p>
+  </div>
+  <p class="read" id="read" aria-live="polite"></p>
+</main>
+<script src="kit/ink.js"></script>
+<script src="kit/speech.js"></script>
+<script src="anatomy.js"></script>
+</html>

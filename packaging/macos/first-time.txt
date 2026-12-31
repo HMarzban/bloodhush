@@ -1,0 +1,23 @@
+Opening Bloodhush the first time
+================================
+
+1. Drag Bloodhush to Applications, then open it from there.
+2. macOS says it could not verify Bloodhush. Press Done, not Move to Trash.
+   This build is signed, but not by a developer registered with Apple.
+3. Open System Settings, Privacy & Security, and scroll down to Security.
+   Press Open Anyway next to Bloodhush and confirm. The button goes away
+   after about an hour: open the app again to bring it back.
+
+macOS asks once. Then Bloodhush asks for three permissions: the microphone
+to hear you, Input Monitoring to notice its key in other apps, and
+Accessibility to put the text at your cursor. Without the last one the text
+goes to the clipboard.
+
+It needs a Mac with Apple silicon and macOS 15 or later, and the internet
+once, for the language you choose.
+
+Installing a newer version: quit Bloodhush and replace it in Applications.
+macOS then treats it as a new app. If the key or the pasting stops working,
+remove Bloodhush under Privacy & Security in Accessibility and in Input
+Monitoring with the minus button, open it again and allow it again. Your
+texts, settings and languages stay.

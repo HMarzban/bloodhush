@@ -1,0 +1,4 @@
+Package {
+    name: "core_protocol"
+    caps: []
+}

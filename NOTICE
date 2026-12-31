@@ -1,0 +1,25 @@
+Bloodhush
+Copyright 2026 The Bloodhush authors
+
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+This product includes software from TinyASR (https://github.com/dkaraush/tinyasr), Apache License 2.0,
+taken at commit c2e03f26442ab2e4b9e14c3919a85eede2f86d84 and changed by the Bloodhush authors.
+The changed files, all under native/host/vendor/tinyasr/src:
+
+    ffi.rs  file.rs  kernels.rs  lib.rs  lid/ffi.rs  lid/mod.rs  model.rs  session.rs
+
+and one file was added there: hear.rs
+
+The app downloads speech models that are not part of this product: TinyASR, TinyLID and TinyPAR
+(Apache License 2.0, https://huggingface.co/TelegramMessenger/TinyASR) and Silero VAD (MIT License,
+https://github.com/snakers4/silero-vad).
+
+The website carries the fonts Anton, OpenMono Kinky and Vazirmatn under the SIL Open Font License 1.1.
+See website/OFL.txt.
+
+The licences of all other included works are in packaging/THIRD-PARTY-LICENSES.txt in the source, and in
+THIRD-PARTY-LICENSES.txt next to this file in every download.
+
+Bloodhush is an independent project. It is not made, endorsed or supported by Telegram, by the authors of
+TinyASR or by the makers of the Blood language. Their names are used only to say what the app is built with.

@@ -1,0 +1,975 @@
+/// Smart & Dynamic Shortcut FSM, cross-platform OS conflict detector, and 11 per-action defaults.
+/// Pure Blood (`caps: []`, zero `std.Unsafe`).
+namespace core_shortcuts
+
+pub const DEFAULT_HOLD_THRESHOLD_MS: u32 = 220u32
+pub const DEFAULT_DOUBLE_TAP_WINDOW_MS: u32 = 320u32
+pub const DEFAULT_PTT_DEBOUNCE_MS: u32 = 120u32
+
+@derive(Eq, Show)
+pub struct RawKeyEvent {
+    pub is_down: bool
+    pub key_code: str
+    pub timestamp_ms: u64
+}
+
+@derive(Eq, Copy, Show)
+pub enum DictationTriggerKind {
+    HybridArmed
+    HoldPtt
+    ToggleHandsFree
+    DoubleTapToggle
+    DoubleTapHold
+    Chord
+}
+
+@derive(Eq, Show)
+pub enum FsmAction {
+    None
+    StartDictation { kind: DictationTriggerKind, action_id: str }
+    PromoteToToggle
+    CommitDictation { send_return: bool }
+    CancelDictation
+    FireAction { action_id: str }
+    CapturedKey { is_down: bool, key_code: str, active_keys: Vec<str> }
+}
+
+@derive(Eq, Copy, Show)
+pub enum ActiveSessionState {
+    Idle
+    HybridHolding
+    HandsFreeListening
+    PttHolding
+    DoubleTapHolding
+}
+
+@derive(Eq, Copy, Show)
+priv enum DoubleTapPhase {
+    Idle
+    FirstDown
+    AwaitingSecond
+}
+
+pub struct ShortcutFsm {
+    pub bindings: Vec<core_protocol.KeyBinding>
+    pub capturing: bool = false
+    pub session: ActiveSessionState = ActiveSessionState.Idle
+    pub active_keys: Vec<str> = []
+    priv press_start_ms: u64 = 0u64
+    priv active_binding_action: str = ""
+    priv dt_phase: DoubleTapPhase = DoubleTapPhase.Idle
+    priv dt_key: str = ""
+    priv dt_first_up_ms: u64 = 0u64
+    priv dt_second_down_ms: u64 = 0u64
+    priv chord_latched_action: str = ""
+}
+
+pub fn ShortcutFsm.new(move bindings: Vec<core_protocol.KeyBinding>) -> ShortcutFsm {
+    ShortcutFsm { bindings: move bindings }
+}
+
+pub fn ShortcutFsm.begin_capture(mut fsm: ShortcutFsm) {
+    fsm.capturing = true
+    fsm.active_keys.clear()
+    fsm.dt_phase = DoubleTapPhase.Idle
+    fsm.dt_key = ""
+    fsm.chord_latched_action = ""
+}
+
+pub fn ShortcutFsm.end_capture(mut fsm: ShortcutFsm) {
+    fsm.capturing = false
+    fsm.active_keys.clear()
+}
+
+pub fn ShortcutFsm.reset_session(mut fsm: ShortcutFsm) {
+    fsm.session = ActiveSessionState.Idle
+    fsm.active_keys.clear()
+    fsm.press_start_ms = 0u64
+    fsm.active_binding_action = ""
+    fsm.dt_phase = DoubleTapPhase.Idle
+    fsm.dt_key = ""
+    fsm.chord_latched_action = ""
+}
+
+pub fn is_modifier_key(code: str) -> bool {
+    match code {
+        "AltLeft" | "AltRight" | "ControlLeft" | "ControlRight"
+        | "ShiftLeft" | "ShiftRight" | "MetaLeft" | "MetaRight" | "Fn" => true
+        _ => false
+    }
+}
+
+priv fn keys_contains(keys: [str], code: str) -> bool {
+    for k in keys {
+        if k == code { return true }
+    }
+    false
+}
+
+priv fn keys_exact_match(a: [str], b: [str]) -> bool {
+    if a.len != b.len { return false }
+    for k in a {
+        if !keys_contains(b, k) { return false }
+    }
+    true
+}
+
+priv fn add_active_key(mut active: Vec<str>, code: str) -> bool {
+    if keys_contains(active.view_of(), code) { return false }
+    active.push(code.clone())
+    true
+}
+
+priv fn remove_active_key(mut active: Vec<str>, code: str) {
+    let i: u64 = 0u64
+    while i < active.len() {
+        if active[i] == code {
+            let _ = active.remove(i) ?? ""
+            return
+        }
+        i += 1u64
+    }
+}
+
+priv fn find_primary_binding(bindings: [core_protocol.KeyBinding]) -> Option<core_protocol.KeyBinding> {
+    for b in bindings {
+        if b.enabled && b.action_id == "dictate.primary" {
+            return .Some(b.clone())
+        }
+    }
+    .None
+}
+
+priv fn is_recording(s: ActiveSessionState) -> bool {
+    !(s is ActiveSessionState.Idle)
+}
+
+/// Feed one physical key transition (`is_down`, `key_code`, `timestamp_ms`) into the FSM.
+pub fn ShortcutFsm.on_key(mut fsm: ShortcutFsm, ev: RawKeyEvent) -> FsmAction {
+    let is_fresh_down = if ev.is_down {
+        add_active_key(mut fsm.active_keys, ev.key_code)
+    } else {
+        remove_active_key(mut fsm.active_keys, ev.key_code)
+        false
+    }
+
+    if fsm.capturing {
+        if ev.is_down && !is_fresh_down { return FsmAction.None }
+        return FsmAction.CapturedKey {
+            is_down: ev.is_down
+            key_code: ev.key_code.clone()
+            active_keys: fsm.active_keys.clone()
+        }
+    }
+
+    // Ignore OS auto-repeat keydown events for already-held keys.
+    if ev.is_down && !is_fresh_down {
+        return FsmAction.None
+    }
+
+    // Clear chord latch once any key in the latched chord lifts.
+    if !ev.is_down && fsm.chord_latched_action != "" {
+        fsm.chord_latched_action = ""
+    }
+
+    // Contextual keys active while recording: Escape cancels, Enter commits & sends.
+    if is_recording(fsm.session) && ev.is_down && fsm.active_keys.len() == 1u64 {
+        if ev.key_code == "Escape" {
+            fsm.reset_session()
+            return FsmAction.CancelDictation
+        }
+        if ev.key_code == "Enter" {
+            fsm.reset_session()
+            return FsmAction.CommitDictation { send_return: true }
+        }
+    }
+
+    // Handle active primary dictation trigger if present.
+    if find_primary_binding(fsm.bindings.view_of()) is .Some(primary) {
+        let primary_out = handle_primary(mut fsm, primary, ev)
+        if !(primary_out is FsmAction.None) {
+            return primary_out
+        }
+    }
+
+    // Check secondary global bindings on fresh key-down (chords / non-primary actions).
+    if ev.is_down {
+        for b in fsm.bindings {
+            if !b.enabled || b.action_id == "dictate.primary" || b.action_id == "dictate.cancel" || b.action_id == "dictate.send" {
+                continue
+            }
+            if b.keys.len() > 0u64 && keys_exact_match(fsm.active_keys.view_of(), b.keys.view_of()) {
+                if fsm.chord_latched_action == b.action_id {
+                    return FsmAction.None
+                }
+                fsm.chord_latched_action = b.action_id.clone()
+                if b.action_id == "dictate.toggle" {
+                    if is_recording(fsm.session) {
+                        fsm.session = ActiveSessionState.Idle
+                        return FsmAction.CommitDictation { send_return: false }
+                    } else {
+                        fsm.session = ActiveSessionState.HandsFreeListening
+                        fsm.active_binding_action = b.action_id.clone()
+                        return FsmAction.StartDictation {
+                            kind: DictationTriggerKind.ToggleHandsFree
+                            action_id: b.action_id.clone()
+                        }
+                    }
+                }
+                return FsmAction.FireAction { action_id: b.action_id.clone() }
+            }
+        }
+    }
+
+    FsmAction.None
+}
+
+priv fn handle_primary(
+    mut fsm: ShortcutFsm,
+    binding: core_protocol.KeyBinding,
+    ev: RawKeyEvent,
+) -> FsmAction {
+    if binding.keys.len() == 0u64 { return FsmAction.None }
+    let single_key = binding.keys.len() == 1u64
+    let is_target_single = single_key && ev.key_code == binding.keys[0u64]
+    let hold_ms = binding.hold_threshold_ms.to_u64()
+    let dt_win_ms = binding.double_tap_window_ms.to_u64()
+
+    match binding.mode {
+        core_protocol.TriggerMode.Hybrid => {
+            if ev.is_down {
+                let matched = if single_key {
+                    is_target_single && fsm.active_keys.len() == 1u64
+                } else {
+                    keys_exact_match(fsm.active_keys.view_of(), binding.keys.view_of())
+                }
+                if !matched {
+                    // Intervening key while holding hybrid key before threshold cancels false hybrid arming if single modifier.
+                    if single_key && fsm.session is ActiveSessionState.HybridHolding && !is_target_single {
+                        fsm.session = ActiveSessionState.Idle
+                        return FsmAction.CancelDictation
+                    }
+                    return FsmAction.None
+                }
+                match fsm.session {
+                    ActiveSessionState.Idle => {
+                        fsm.session = ActiveSessionState.HybridHolding
+                        fsm.press_start_ms = ev.timestamp_ms
+                        fsm.active_binding_action = binding.action_id.clone()
+                        return FsmAction.StartDictation {
+                            kind: DictationTriggerKind.HybridArmed
+                            action_id: binding.action_id.clone()
+                        }
+                    }
+                    ActiveSessionState.HandsFreeListening => {
+                        fsm.session = ActiveSessionState.Idle
+                        return FsmAction.CommitDictation { send_return: false }
+                    }
+                    _ => return FsmAction.None
+                }
+            } else {
+                // Key up
+                let was_trigger = keys_contains(binding.keys.view_of(), ev.key_code)
+                if was_trigger && fsm.session is ActiveSessionState.HybridHolding {
+                    let held = if ev.timestamp_ms >= fsm.press_start_ms {
+                        ev.timestamp_ms - fsm.press_start_ms
+                    } else {
+                        0u64
+                    }
+                    if held >= hold_ms {
+                        fsm.session = ActiveSessionState.Idle
+                        return FsmAction.CommitDictation { send_return: false }
+                    } else {
+                        fsm.session = ActiveSessionState.HandsFreeListening
+                        return FsmAction.PromoteToToggle
+                    }
+                }
+            }
+            FsmAction.None
+        }
+
+        core_protocol.TriggerMode.Hold => {
+            if ev.is_down {
+                let matched = if single_key {
+                    is_target_single && fsm.active_keys.len() == 1u64
+                } else {
+                    keys_exact_match(fsm.active_keys.view_of(), binding.keys.view_of())
+                }
+                if matched && fsm.session is ActiveSessionState.Idle {
+                    fsm.session = ActiveSessionState.PttHolding
+                    fsm.press_start_ms = ev.timestamp_ms
+                    fsm.active_binding_action = binding.action_id.clone()
+                    return FsmAction.StartDictation {
+                        kind: DictationTriggerKind.HoldPtt
+                        action_id: binding.action_id.clone()
+                    }
+                }
+            } else {
+                let was_trigger = keys_contains(binding.keys.view_of(), ev.key_code)
+                if was_trigger && fsm.session is ActiveSessionState.PttHolding {
+                    let held = if ev.timestamp_ms >= fsm.press_start_ms {
+                        ev.timestamp_ms - fsm.press_start_ms
+                    } else {
+                        0u64
+                    }
+                    fsm.session = ActiveSessionState.Idle
+                    if held < DEFAULT_PTT_DEBOUNCE_MS.to_u64() {
+                        return FsmAction.CancelDictation
+                    }
+                    return FsmAction.CommitDictation { send_return: false }
+                }
+            }
+            FsmAction.None
+        }
+
+        core_protocol.TriggerMode.Toggle => {
+            if ev.is_down {
+                let matched = if single_key {
+                    is_target_single && fsm.active_keys.len() == 1u64
+                } else {
+                    keys_exact_match(fsm.active_keys.view_of(), binding.keys.view_of())
+                }
+                if !matched { return FsmAction.None }
+                if is_recording(fsm.session) {
+                    fsm.session = ActiveSessionState.Idle
+                    return FsmAction.CommitDictation { send_return: false }
+                } else {
+                    fsm.session = ActiveSessionState.HandsFreeListening
+                    fsm.active_binding_action = binding.action_id.clone()
+                    return FsmAction.StartDictation {
+                        kind: DictationTriggerKind.ToggleHandsFree
+                        action_id: binding.action_id.clone()
+                    }
+                }
+            }
+            FsmAction.None
+        }
+
+        core_protocol.TriggerMode.DoubleTap => {
+            if !single_key { return FsmAction.None }
+            let target = binding.keys[0u64].clone()
+
+            // Any intervening non-target key immediately aborts double-tap state!
+            if ev.key_code != target {
+                if ev.is_down && !is_modifier_key(ev.key_code) {
+                    fsm.dt_phase = DoubleTapPhase.Idle
+                    fsm.dt_key = ""
+                } else if ev.is_down {
+                    fsm.dt_phase = DoubleTapPhase.Idle
+                    fsm.dt_key = ""
+                }
+                return FsmAction.None
+            }
+
+            if ev.is_down {
+                // If already listening hands-free, a single tap stops.
+                if fsm.session is ActiveSessionState.HandsFreeListening {
+                    fsm.session = ActiveSessionState.Idle
+                    fsm.dt_phase = DoubleTapPhase.Idle
+                    return FsmAction.CommitDictation { send_return: false }
+                }
+
+                match fsm.dt_phase {
+                    DoubleTapPhase.Idle => {
+                        fsm.dt_phase = DoubleTapPhase.FirstDown
+                        fsm.dt_key = target
+                        fsm.press_start_ms = ev.timestamp_ms
+                        return FsmAction.None
+                    }
+                    DoubleTapPhase.AwaitingSecond => {
+                        let gap = if ev.timestamp_ms >= fsm.dt_first_up_ms {
+                            ev.timestamp_ms - fsm.dt_first_up_ms
+                        } else {
+                            dt_win_ms + 1u64
+                        }
+                        if fsm.dt_key == target && gap <= dt_win_ms {
+                            fsm.dt_phase = DoubleTapPhase.Idle
+                            fsm.dt_second_down_ms = ev.timestamp_ms
+                            fsm.session = ActiveSessionState.DoubleTapHolding
+                            fsm.active_binding_action = binding.action_id.clone()
+                            return FsmAction.StartDictation {
+                                kind: DictationTriggerKind.DoubleTapHold
+                                action_id: binding.action_id.clone()
+                            }
+                        } else {
+                            // Window expired; start a fresh first tap.
+                            fsm.dt_phase = DoubleTapPhase.FirstDown
+                            fsm.dt_key = target
+                            fsm.press_start_ms = ev.timestamp_ms
+                            return FsmAction.None
+                        }
+                    }
+                    DoubleTapPhase.FirstDown => return FsmAction.None
+                }
+            } else {
+                // Target key up
+                if fsm.session is ActiveSessionState.DoubleTapHolding {
+                    let held = if ev.timestamp_ms >= fsm.dt_second_down_ms {
+                        ev.timestamp_ms - fsm.dt_second_down_ms
+                    } else {
+                        0u64
+                    }
+                    if held >= hold_ms {
+                        fsm.session = ActiveSessionState.Idle
+                        return FsmAction.CommitDictation { send_return: false }
+                    } else {
+                        fsm.session = ActiveSessionState.HandsFreeListening
+                        return FsmAction.PromoteToToggle
+                    }
+                }
+                if fsm.dt_phase is DoubleTapPhase.FirstDown && fsm.dt_key == target {
+                    let first_held = if ev.timestamp_ms >= fsm.press_start_ms {
+                        ev.timestamp_ms - fsm.press_start_ms
+                    } else {
+                        0u64
+                    }
+                    if first_held <= dt_win_ms {
+                        fsm.dt_phase = DoubleTapPhase.AwaitingSecond
+                        fsm.dt_first_up_ms = ev.timestamp_ms
+                    } else {
+                        fsm.dt_phase = DoubleTapPhase.Idle
+                        fsm.dt_key = ""
+                    }
+                }
+            }
+            FsmAction.None
+        }
+
+        core_protocol.TriggerMode.Chord => {
+            if ev.is_down && keys_exact_match(fsm.active_keys.view_of(), binding.keys.view_of()) {
+                if fsm.chord_latched_action == binding.action_id { return FsmAction.None }
+                fsm.chord_latched_action = binding.action_id.clone()
+                if is_recording(fsm.session) {
+                    fsm.session = ActiveSessionState.Idle
+                    return FsmAction.CommitDictation { send_return: false }
+                } else {
+                    fsm.session = ActiveSessionState.HandsFreeListening
+                    fsm.active_binding_action = binding.action_id.clone()
+                    return FsmAction.StartDictation {
+                        kind: DictationTriggerKind.Chord
+                        action_id: binding.action_id.clone()
+                    }
+                }
+            }
+            FsmAction.None
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Cross-Platform OS Conflict Detector
+// -----------------------------------------------------------------------------
+
+priv fn has_meta(keys: [str]) -> bool {
+    keys_contains(keys, "MetaLeft") || keys_contains(keys, "MetaRight")
+}
+
+priv fn has_ctrl(keys: [str]) -> bool {
+    keys_contains(keys, "ControlLeft") || keys_contains(keys, "ControlRight")
+}
+
+priv fn has_alt(keys: [str]) -> bool {
+    keys_contains(keys, "AltLeft") || keys_contains(keys, "AltRight")
+}
+
+priv fn has_shift(keys: [str]) -> bool {
+    keys_contains(keys, "ShiftLeft") || keys_contains(keys, "ShiftRight")
+}
+
+priv fn safe_suggestions(platform: core_protocol.Platform, has_altgr_layout: bool) -> Vec<core_protocol.SuggestedBinding> {
+    match platform {
+        core_protocol.Platform.Macos => [
+            core_protocol.SuggestedBinding {
+                keys: ["AltRight"]
+                display_label: "Right ⌥"
+                mode: core_protocol.TriggerMode.Hybrid
+            },
+            core_protocol.SuggestedBinding {
+                keys: ["AltLeft", "Space"]
+                display_label: "⌥ + Space"
+                mode: core_protocol.TriggerMode.Chord
+            },
+            core_protocol.SuggestedBinding {
+                keys: ["AltRight"]
+                display_label: "Right ⌥ × 2"
+                mode: core_protocol.TriggerMode.DoubleTap
+            },
+        ]
+        core_protocol.Platform.Windows => {
+            if has_altgr_layout {
+                [
+                    core_protocol.SuggestedBinding {
+                        keys: ["ControlLeft", "MetaLeft"]
+                        display_label: "Ctrl + Win"
+                        mode: core_protocol.TriggerMode.Hold
+                    },
+                    core_protocol.SuggestedBinding {
+                        keys: ["ControlRight"]
+                        display_label: "Right Ctrl × 2"
+                        mode: core_protocol.TriggerMode.DoubleTap
+                    },
+                    core_protocol.SuggestedBinding {
+                        keys: ["AltLeft", "ShiftLeft", "Space"]
+                        display_label: "Alt + Shift + Space"
+                        mode: core_protocol.TriggerMode.Chord
+                    },
+                ]
+            } else {
+                [
+                    core_protocol.SuggestedBinding {
+                        keys: ["AltRight"]
+                        display_label: "Right Alt"
+                        mode: core_protocol.TriggerMode.Hybrid
+                    },
+                    core_protocol.SuggestedBinding {
+                        keys: ["ControlLeft", "MetaLeft"]
+                        display_label: "Ctrl + Win"
+                        mode: core_protocol.TriggerMode.Hold
+                    },
+                    core_protocol.SuggestedBinding {
+                        keys: ["ControlRight"]
+                        display_label: "Right Ctrl × 2"
+                        mode: core_protocol.TriggerMode.DoubleTap
+                    },
+                ]
+            }
+        }
+        core_protocol.Platform.LinuxX11 => {
+            if has_altgr_layout {
+                [
+                    core_protocol.SuggestedBinding {
+                        keys: ["MetaLeft", "AltLeft", "Space"]
+                        display_label: "Super + Alt + Space"
+                        mode: core_protocol.TriggerMode.Chord
+                    },
+                    core_protocol.SuggestedBinding {
+                        keys: ["ControlRight"]
+                        display_label: "Right Ctrl × 2"
+                        mode: core_protocol.TriggerMode.DoubleTap
+                    },
+                ]
+            } else {
+                [
+                    core_protocol.SuggestedBinding {
+                        keys: ["AltRight"]
+                        display_label: "Right Alt"
+                        mode: core_protocol.TriggerMode.Hybrid
+                    },
+                    core_protocol.SuggestedBinding {
+                        keys: ["MetaLeft", "AltLeft", "Space"]
+                        display_label: "Super + Alt + Space"
+                        mode: core_protocol.TriggerMode.Chord
+                    },
+                ]
+            }
+        }
+        core_protocol.Platform.LinuxWayland => [
+            core_protocol.SuggestedBinding {
+                keys: ["MetaLeft", "AltLeft", "Space"]
+                display_label: "Super + Alt + Space (Portal)"
+                mode: core_protocol.TriggerMode.Chord
+            },
+            core_protocol.SuggestedBinding {
+                keys: ["MetaLeft", "ShiftLeft", "KeyD"]
+                display_label: "Super + Shift + D (Portal)"
+                mode: core_protocol.TriggerMode.Toggle
+            },
+        ]
+    }
+}
+
+priv fn blocked_report(
+    platform: core_protocol.Platform,
+    has_altgr_layout: bool,
+    with: str,
+    reason: str,
+) -> core_protocol.ConflictReport {
+    core_protocol.ConflictReport {
+        severity: core_protocol.ConflictSeverity.Blocked
+        conflict_with: .Some(with.clone())
+        reason: .Some(reason.clone())
+        suggested_alternatives: safe_suggestions(platform, has_altgr_layout)
+    }
+}
+
+priv fn warning_report(
+    platform: core_protocol.Platform,
+    has_altgr_layout: bool,
+    with: str,
+    reason: str,
+) -> core_protocol.ConflictReport {
+    core_protocol.ConflictReport {
+        severity: core_protocol.ConflictSeverity.Warning
+        conflict_with: .Some(with.clone())
+        reason: .Some(reason.clone())
+        suggested_alternatives: safe_suggestions(platform, has_altgr_layout)
+    }
+}
+
+/// Inspect a candidate key combination on `platform` and report blocked/warning/clean conflicts.
+pub fn check_conflict(
+    platform: core_protocol.Platform,
+    keys: [str],
+    mode: core_protocol.TriggerMode,
+    has_altgr_layout: bool,
+) -> core_protocol.ConflictReport {
+    if keys.len == 0u64 {
+        return blocked_report(platform, has_altgr_layout, "Empty shortcut", "Bind at least one physical key.")
+    }
+
+    let meta = has_meta(keys)
+    let ctrl = has_ctrl(keys)
+    let alt = has_alt(keys)
+    let shift = has_shift(keys)
+
+    match platform {
+        core_protocol.Platform.Macos => {
+            if meta && keys_contains(keys, "Tab") && !ctrl && !alt {
+                return blocked_report(platform, false, "macOS App Switcher (⌘+Tab)", "Reserved by WindowServer and cannot be overridden.")
+            }
+            if meta && keys_contains(keys, "KeyQ") && !ctrl && !alt && !shift {
+                return blocked_report(platform, false, "macOS Quit Application (⌘+Q)", "Reserved for quitting the focused application.")
+            }
+            if meta && keys_contains(keys, "KeyH") && !ctrl && !alt && !shift {
+                return blocked_report(platform, false, "macOS Hide Application (⌘+H)", "Reserved by AppKit for hiding windows.")
+            }
+            if meta && keys_contains(keys, "Space") && !ctrl && !alt && !shift {
+                return warning_report(platform, false, "macOS Spotlight (⌘+Space)", "Conflicts with Spotlight search unless remapped in System Settings.")
+            }
+            if ctrl && keys_contains(keys, "Space") && !meta && !alt && !shift {
+                return warning_report(platform, false, "macOS Input Source Switch (⌃+Space)", "Conflicts with keyboard layout switching (especially bilingual/RTL setups).")
+            }
+            if keys.len == 1u64 && keys[0u64] == "Fn" {
+                return warning_report(platform, false, "macOS Dictation / Emoji Picker (Fn/Globe)", "Disable Globe key Emoji/Dictation in System Settings -> Keyboard to avoid double triggers.")
+            }
+        }
+
+        core_protocol.Platform.Windows => {
+            if meta && keys_contains(keys, "KeyL") && !ctrl && !alt && !shift {
+                return blocked_report(platform, has_altgr_layout, "Windows Lock Screen (Win+L)", "Kernel-reserved by Winlogon and cannot be intercepted.")
+            }
+            if ctrl && alt && keys_contains(keys, "Delete") {
+                return blocked_report(platform, has_altgr_layout, "Windows Secure Attention Sequence (Ctrl+Alt+Del)", "Kernel-reserved by Windows security subsystem.")
+            }
+            if alt && keys_contains(keys, "Tab") && !ctrl && !meta {
+                return blocked_report(platform, has_altgr_layout, "Windows Task Switcher (Alt+Tab)", "Reserved by Explorer shell.")
+            }
+            if meta && keys_contains(keys, "KeyH") && !ctrl && !alt && !shift {
+                return warning_report(platform, has_altgr_layout, "Windows Voice Typing (Win+H)", "Conflicts with built-in Windows Voice Typing overlay.")
+            }
+            if meta && keys_contains(keys, "Space") && !ctrl && !alt && !shift {
+                return warning_report(platform, has_altgr_layout, "Windows Input Language (Win+Space)", "Conflicts with keyboard layout switching.")
+            }
+            if alt && keys_contains(keys, "Space") && !ctrl && !meta && !shift {
+                return warning_report(platform, has_altgr_layout, "Window System Menu / PowerToys Run (Alt+Space)", "Commonly claimed by Win32 system menus and launchers.")
+            }
+            if ctrl && keys_contains(keys, "Space") && !alt && !meta && !shift {
+                return warning_report(platform, has_altgr_layout, "IDE IntelliSense (Ctrl+Space)", "Conflicts with VS Code and JetBrains autocomplete.")
+            }
+            if has_altgr_layout && keys_contains(keys, "AltRight") {
+                return warning_report(platform, has_altgr_layout, "AltGr Keyboard Layout (Right Alt)", "Active layout uses Right Alt as AltGr (Ctrl+Alt) for accented/RTL characters; prefer Ctrl+Win.")
+            }
+        }
+
+        core_protocol.Platform.LinuxX11 => {
+            if alt && keys_contains(keys, "Tab") && !ctrl && !meta {
+                return blocked_report(platform, has_altgr_layout, "Window Switcher (Alt+Tab)", "Reserved by the window manager.")
+            }
+            if ctrl && alt && keys_contains(keys, "Delete") {
+                return blocked_report(platform, has_altgr_layout, "Session Logout / Reboot (Ctrl+Alt+Del)", "Reserved by desktop session manager.")
+            }
+            if meta && keys_contains(keys, "Space") && !ctrl && !alt && !shift {
+                return warning_report(platform, has_altgr_layout, "GNOME/KDE Input Source (Super+Space)", "Conflicts with desktop keyboard layout switching.")
+            }
+            if alt && keys_contains(keys, "F2") && !ctrl && !meta && !shift {
+                return warning_report(platform, has_altgr_layout, "Desktop Run Dialog (Alt+F2)", "Reserved by GNOME Shell / KRunner.")
+            }
+            if ctrl && alt && keys_contains(keys, "KeyT") && !meta && !shift {
+                return warning_report(platform, has_altgr_layout, "Open Terminal (Ctrl+Alt+T)", "Default Ubuntu/GNOME terminal shortcut.")
+            }
+            if has_altgr_layout && keys_contains(keys, "AltRight") {
+                return warning_report(platform, has_altgr_layout, "AltGr Level-3 Shift (Right Alt)", "Active layout uses Right Alt as ISO_Level3_Shift; prefer Super+Alt+Space.")
+            }
+        }
+
+        core_protocol.Platform.LinuxWayland => {
+            if alt && keys_contains(keys, "Tab") && !ctrl && !meta {
+                return blocked_report(platform, has_altgr_layout, "Compositor Window Switcher (Alt+Tab)", "Reserved by Wayland compositor.")
+            }
+            if mode is core_protocol.TriggerMode.DoubleTap || (keys.len == 1u64 && is_modifier_key(keys[0u64])) {
+                return warning_report(
+                    platform,
+                    has_altgr_layout,
+                    "Wayland GlobalShortcuts Portal",
+                    "Wayland blocks raw single-modifier sniffing; bind a chord via xdg-desktop-portal GlobalShortcuts or map `bloodhush --trigger` in your compositor.",
+                )
+            }
+            return warning_report(
+                platform,
+                has_altgr_layout,
+                "Wayland GlobalShortcuts Portal",
+                "Managed through org.freedesktop.portal.GlobalShortcuts — confirm the final binding in your desktop portal dialog.",
+            )
+        }
+    }
+
+    core_protocol.ConflictReport {
+        severity: core_protocol.ConflictSeverity.Clean
+        conflict_with: .None
+        reason: .None
+        suggested_alternatives: []
+    }
+}
+
+// -----------------------------------------------------------------------------
+// All 11 Default Per-Action Bindings (per ui-ux-spec.md §3.4 + v1.0 flipLanguage)
+// -----------------------------------------------------------------------------
+
+pub fn default_bindings(
+    platform: core_protocol.Platform,
+    has_altgr_layout: bool,
+) -> Vec<core_protocol.KeyBinding> {
+    match platform {
+        core_protocol.Platform.Macos => [
+            core_protocol.KeyBinding {
+                action_id: "dictate.primary"
+                mode: core_protocol.TriggerMode.Hybrid
+                keys: ["AltRight"]
+                display_label: "Right ⌥"
+            },
+            core_protocol.KeyBinding {
+                action_id: "dictate.toggle"
+                mode: core_protocol.TriggerMode.Toggle
+                keys: ["AltLeft", "ShiftLeft", "KeyD"]
+                display_label: "⌥ + ⇧ + D"
+            },
+            core_protocol.KeyBinding {
+                action_id: "dictate.command"
+                mode: core_protocol.TriggerMode.Chord
+                keys: ["AltLeft", "ShiftLeft", "Space"]
+                display_label: "⌥ + ⇧ + Space"
+            },
+            core_protocol.KeyBinding {
+                action_id: "dictate.send"
+                mode: core_protocol.TriggerMode.Chord
+                keys: ["Enter"]
+                display_label: "Return"
+            },
+            core_protocol.KeyBinding {
+                action_id: "dictate.cancel"
+                mode: core_protocol.TriggerMode.Chord
+                keys: ["Escape"]
+                display_label: "Esc"
+            },
+            core_protocol.KeyBinding {
+                action_id: "profile.switcher"
+                mode: core_protocol.TriggerMode.Chord
+                keys: ["AltLeft", "KeyM"]
+                display_label: "⌥ + M"
+            },
+            core_protocol.KeyBinding {
+                action_id: "ui.cycle_preset"
+                mode: core_protocol.TriggerMode.Chord
+                keys: ["AltLeft", "ShiftLeft", "KeyU"]
+                display_label: "⌥ + ⇧ + U"
+            },
+            core_protocol.KeyBinding {
+                action_id: "history.paste_last"
+                mode: core_protocol.TriggerMode.Chord
+                keys: ["AltLeft", "ShiftLeft", "KeyV"]
+                display_label: "⌥ + ⇧ + V"
+            },
+            core_protocol.KeyBinding {
+                action_id: "meeting.toggle"
+                mode: core_protocol.TriggerMode.Chord
+                keys: ["AltLeft", "ShiftLeft", "KeyR"]
+                display_label: "⌥ + ⇧ + R"
+            },
+            core_protocol.KeyBinding {
+                action_id: "studio.toggle"
+                mode: core_protocol.TriggerMode.Chord
+                keys: ["AltLeft", "ShiftLeft", "KeyS"]
+                display_label: "⌥ + ⇧ + S"
+            },
+            core_protocol.KeyBinding {
+                action_id: "dictate.flipLanguage"
+                mode: core_protocol.TriggerMode.Chord
+                keys: ["AltLeft", "ShiftLeft", "KeyL"]
+                display_label: "⌥ + ⇧ + L"
+            },
+        ]
+
+        core_protocol.Platform.Windows => {
+            let primary = if has_altgr_layout {
+                core_protocol.KeyBinding {
+                    action_id: "dictate.primary"
+                    mode: core_protocol.TriggerMode.Hold
+                    keys: ["ControlLeft", "MetaLeft"]
+                    display_label: "Ctrl + Win"
+                }
+            } else {
+                core_protocol.KeyBinding {
+                    action_id: "dictate.primary"
+                    mode: core_protocol.TriggerMode.Hybrid
+                    keys: ["AltRight"]
+                    display_label: "Right Alt"
+                }
+            }
+            [
+                primary,
+                core_protocol.KeyBinding {
+                    action_id: "dictate.toggle"
+                    mode: core_protocol.TriggerMode.Toggle
+                    keys: ["AltLeft", "ShiftLeft", "KeyD"]
+                    display_label: "Alt + Shift + D"
+                },
+                core_protocol.KeyBinding {
+                    action_id: "dictate.command"
+                    mode: core_protocol.TriggerMode.Chord
+                    keys: ["AltLeft", "ShiftLeft", "Space"]
+                    display_label: "Alt + Shift + Space"
+                },
+                core_protocol.KeyBinding {
+                    action_id: "dictate.send"
+                    mode: core_protocol.TriggerMode.Chord
+                    keys: ["Enter"]
+                    display_label: "Enter"
+                },
+                core_protocol.KeyBinding {
+                    action_id: "dictate.cancel"
+                    mode: core_protocol.TriggerMode.Chord
+                    keys: ["Escape"]
+                    display_label: "Esc"
+                },
+                core_protocol.KeyBinding {
+                    action_id: "profile.switcher"
+                    mode: core_protocol.TriggerMode.Chord
+                    keys: ["AltLeft", "KeyM"]
+                    display_label: "Alt + M"
+                },
+                core_protocol.KeyBinding {
+                    action_id: "ui.cycle_preset"
+                    mode: core_protocol.TriggerMode.Chord
+                    keys: ["AltLeft", "ShiftLeft", "KeyU"]
+                    display_label: "Alt + Shift + U"
+                },
+                core_protocol.KeyBinding {
+                    action_id: "history.paste_last"
+                    mode: core_protocol.TriggerMode.Chord
+                    keys: ["AltLeft", "ShiftLeft", "KeyV"]
+                    display_label: "Alt + Shift + V"
+                },
+                core_protocol.KeyBinding {
+                    action_id: "meeting.toggle"
+                    mode: core_protocol.TriggerMode.Chord
+                    keys: ["AltLeft", "ShiftLeft", "KeyR"]
+                    display_label: "Alt + Shift + R"
+                },
+                core_protocol.KeyBinding {
+                    action_id: "studio.toggle"
+                    mode: core_protocol.TriggerMode.Chord
+                    keys: ["AltLeft", "ShiftLeft", "KeyS"]
+                    display_label: "Alt + Shift + S"
+                },
+                core_protocol.KeyBinding {
+                    action_id: "dictate.flipLanguage"
+                    mode: core_protocol.TriggerMode.Chord
+                    keys: ["AltLeft", "ShiftLeft", "KeyL"]
+                    display_label: "Alt + Shift + L"
+                },
+            ]
+        }
+
+        core_protocol.Platform.LinuxX11 | core_protocol.Platform.LinuxWayland => {
+            let is_wayland = platform is core_protocol.Platform.LinuxWayland
+            let primary = if is_wayland || has_altgr_layout {
+                core_protocol.KeyBinding {
+                    action_id: "dictate.primary"
+                    mode: core_protocol.TriggerMode.Chord
+                    keys: ["MetaLeft", "AltLeft", "Space"]
+                    display_label: "Super + Alt + Space"
+                    portal_managed: is_wayland
+                }
+            } else {
+                core_protocol.KeyBinding {
+                    action_id: "dictate.primary"
+                    mode: core_protocol.TriggerMode.Hybrid
+                    keys: ["AltRight"]
+                    display_label: "Right Alt"
+                    portal_managed: false
+                }
+            }
+            [
+                primary,
+                core_protocol.KeyBinding {
+                    action_id: "dictate.toggle"
+                    mode: core_protocol.TriggerMode.Toggle
+                    keys: ["MetaLeft", "ShiftLeft", "KeyD"]
+                    display_label: "Super + Shift + D"
+                    portal_managed: is_wayland
+                },
+                core_protocol.KeyBinding {
+                    action_id: "dictate.command"
+                    mode: core_protocol.TriggerMode.Chord
+                    keys: ["MetaLeft", "ShiftLeft", "Space"]
+                    display_label: "Super + Shift + Space"
+                    portal_managed: is_wayland
+                },
+                core_protocol.KeyBinding {
+                    action_id: "dictate.send"
+                    mode: core_protocol.TriggerMode.Chord
+                    keys: ["Enter"]
+                    display_label: "Return"
+                },
+                core_protocol.KeyBinding {
+                    action_id: "dictate.cancel"
+                    mode: core_protocol.TriggerMode.Chord
+                    keys: ["Escape"]
+                    display_label: "Esc"
+                },
+                core_protocol.KeyBinding {
+                    action_id: "profile.switcher"
+                    mode: core_protocol.TriggerMode.Chord
+                    keys: ["MetaLeft", "AltLeft", "KeyM"]
+                    display_label: "Super + Alt + M"
+                    portal_managed: is_wayland
+                },
+                core_protocol.KeyBinding {
+                    action_id: "ui.cycle_preset"
+                    mode: core_protocol.TriggerMode.Chord
+                    keys: ["MetaLeft", "ShiftLeft", "KeyU"]
+                    display_label: "Super + Shift + U"
+                    portal_managed: is_wayland
+                },
+                core_protocol.KeyBinding {
+                    action_id: "history.paste_last"
+                    mode: core_protocol.TriggerMode.Chord
+                    keys: ["MetaLeft", "ShiftLeft", "KeyV"]
+                    display_label: "Super + Shift + V"
+                    portal_managed: is_wayland
+                },
+                core_protocol.KeyBinding {
+                    action_id: "meeting.toggle"
+                    mode: core_protocol.TriggerMode.Chord
+                    keys: ["MetaLeft", "ShiftLeft", "KeyR"]
+                    display_label: "Super + Shift + R"
+                    portal_managed: is_wayland
+                },
+                core_protocol.KeyBinding {
+                    action_id: "studio.toggle"
+                    mode: core_protocol.TriggerMode.Chord
+                    keys: ["MetaLeft", "ShiftLeft", "KeyS"]
+                    display_label: "Super + Shift + S"
+                    portal_managed: is_wayland
+                },
+                core_protocol.KeyBinding {
+                    action_id: "dictate.flipLanguage"
+                    mode: core_protocol.TriggerMode.Chord
+                    keys: ["MetaLeft", "ShiftLeft", "KeyL"]
+                    display_label: "Super + Shift + L"
+                    portal_managed: is_wayland
+                },
+            ]
+        }
+    }
+}

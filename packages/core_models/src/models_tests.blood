@@ -1,0 +1,129 @@
+namespace core_models
+
+test "FIPS 180-4 SHA-256 matches official NIST test vectors" {
+    assert sha256_hex([]) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    assert sha256_hex(std.bytes.of_str("abc"))
+        == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert sha256_hex(std.bytes.of_str("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"))
+        == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+}
+
+test "Catalog has all 41 verified TelegramMessenger/TinyASR files with valid 64-hex SHA-256s" {
+    let aux = auxiliary_packs()
+    let asr = asr_packs()
+    let all = catalog_all()
+    assert aux.len() == 3u64
+    assert asr.len() == 38u64
+    assert all.len() == 41u64
+
+    let seen_ids: Set<str> = Set.new()
+    for p in all {
+        assert seen_ids.insert(p.id.clone())
+        assert p.sha256.len() == 64u64
+        assert std.enc.is_lower_hex(p.sha256)
+        assert p.size_bytes > 0u64
+        assert p.url.starts_with(HF_MODELS_BASE_URL)
+        assert p.url.ends_with(".gz")
+    }
+}
+
+test "Language lookup and RTL classification resolve all key scripts accurately" {
+    assert find_for_language("en")?.id == "en-ru-uk"
+    assert find_for_language("fa")?.id == "fa"
+    assert find_for_language("fa")?.rtl
+    assert find_for_language("ar-EG")?.id == "ar"
+    assert find_for_language("ar-EG")?.rtl
+    assert find_for_language("he")?.id == "he"
+    assert find_for_language("he")?.rtl
+    assert find_for_language("ur")?.id == "hi-mr-ur"
+    assert find_for_language("bn")?.id == "bn"
+    assert find_for_language("zh-Hant")?.id == "zh"
+    assert find_for_language("ja")?.id == "ja"
+    assert find_by_id("silero_vad")?.filename == "silero_vad.onnx.gz"
+
+    assert is_rtl_language("fa")
+    assert is_rtl_language("ar-Levantine")
+    assert is_rtl_language("he")
+    assert is_rtl_language("ur")
+    assert is_rtl_language("ku-Sorani")
+    assert !is_rtl_language("en")
+    assert !is_rtl_language("de")
+    assert !is_rtl_language("ja")
+}
+
+test "canonical_tinyasr_lang and all_language_options cover all 94 variants across 75 languages" {
+    assert canonical_tinyasr_lang("ku") == "ku-Kurmanji"
+    assert canonical_tinyasr_lang("ckb") == "ku-Sorani"
+    assert canonical_tinyasr_lang("nb") == "no-Bokmål"
+    assert canonical_tinyasr_lang("nn") == "no-Nynorsk"
+    assert canonical_tinyasr_lang("sr-Latn") == "sr_latn"
+    assert canonical_tinyasr_lang("zh") == "zh-Hans"
+    assert canonical_tinyasr_lang("zh-TW") == "zh-Hant"
+    assert canonical_tinyasr_lang("uz") == "uz-Latn"
+    assert canonical_tinyasr_lang("ar-eg") == "ar-EG"
+    assert canonical_tinyasr_lang("ja-kana") == "ja-Kana"
+    assert canonical_tinyasr_lang("iw") == "he"
+
+    // Legacy en-fa is flagged legacy and never shadows fa.tzf.gz or en-ru-uk.tzf.gz
+    assert find_by_id("en-fa")?.legacy
+    assert find_for_language("fa")?.id == "fa"
+    assert find_for_language("en")?.id == "en-ru-uk"
+    assert find_for_language("bn")?.id == "bn"
+    assert find_for_language("ckb")?.id == "ku"
+
+    let opts = all_language_options()
+    assert opts.len() == 94u64
+    let seen: Set<str> = Set.new()
+    for opt in opts {
+        assert seen.insert(opt.code.clone())
+        let pack = find_by_id(opt.pack_id)?
+        assert !pack.legacy
+        let resolved = find_for_language(opt.code)?
+        assert resolved.id == opt.pack_id
+    }
+}
+
+test "verify_and_unpack succeeds on valid gzip + matching SHA-256 and rejects ModelCorrupt" {
+    let raw = std.bytes.of_str("TZF0-synthetic-tinyasr-weights-payload")
+    let gz = std.compress.gzip.compress(raw)
+    let good_sha = sha256_hex(gz)
+
+    let unpacked = verify_and_unpack(gz, good_sha, 1_048_576u64)?
+    assert unpacked == raw
+
+    // Wrong SHA-256 -> ModelError.ModelCorrupt
+    let wrong_sha = "0000000000000000000000000000000000000000000000000000000000000000"
+    let corrupt_hit = try {
+        let _ = verify_and_unpack(gz, wrong_sha, 1_048_576u64)?
+        false
+    } catch {
+        ModelError.ModelCorrupt { expected_sha256, actual_sha256 } => {
+            expected_sha256 == wrong_sha && actual_sha256 == good_sha
+        }
+        ModelError.GzipFailed { .. } | ModelError.EmptyPayload | ModelError.UnknownModel { .. } => false
+    }
+    assert corrupt_hit
+
+    // Truncated payload -> ModelError.ModelCorrupt
+    let truncated = gz.slice(0u64, 10u64)
+    let trunc_hit = try {
+        let _ = verify_and_unpack(truncated, good_sha, 1_048_576u64)?
+        false
+    } catch {
+        ModelError.ModelCorrupt { .. } => true
+        ModelError.GzipFailed { .. } | ModelError.EmptyPayload | ModelError.UnknownModel { .. } => false
+    }
+    assert trunc_hit
+
+    // Matching SHA-256 on non-gzip junk -> ModelError.GzipFailed
+    let junk = std.bytes.of_str("not-a-gzip-stream")
+    let junk_sha = sha256_hex(junk)
+    let gzip_err_hit = try {
+        let _ = verify_and_unpack(junk, junk_sha, 1_048_576u64)?
+        false
+    } catch {
+        ModelError.GzipFailed { reason } => reason == "bad_magic"
+        ModelError.ModelCorrupt { .. } | ModelError.EmptyPayload | ModelError.UnknownModel { .. } => false
+    }
+    assert gzip_err_hit
+}

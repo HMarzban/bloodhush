@@ -1,0 +1,7 @@
+Package {
+    name: "core_context"
+    caps: []
+    deps: [
+        Dep { name: "core_protocol" },
+    ]
+}

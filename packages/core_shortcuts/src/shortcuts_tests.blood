@@ -1,0 +1,177 @@
+namespace core_shortcuts
+
+test "Hybrid Smart: short tap promotes to hands-free toggle, second tap commits" {
+    let fsm = ShortcutFsm.new(default_bindings(core_protocol.Platform.Macos, false))
+    let a1 = fsm.on_key(RawKeyEvent { is_down: true, key_code: "AltRight", timestamp_ms: 1000u64 })
+    assert a1 == FsmAction.StartDictation { kind: DictationTriggerKind.HybridArmed, action_id: "dictate.primary" }
+
+    // OS key repeat ignored
+    let rep = fsm.on_key(RawKeyEvent { is_down: true, key_code: "AltRight", timestamp_ms: 1050u64 })
+    assert rep == FsmAction.None
+
+    // Release at 120ms (< 220ms threshold) promotes to hands-free toggle
+    let a2 = fsm.on_key(RawKeyEvent { is_down: false, key_code: "AltRight", timestamp_ms: 1120u64 })
+    assert a2 == FsmAction.PromoteToToggle
+    assert fsm.session == ActiveSessionState.HandsFreeListening
+
+    // Second tap commits
+    let a3 = fsm.on_key(RawKeyEvent { is_down: true, key_code: "AltRight", timestamp_ms: 3000u64 })
+    assert a3 == FsmAction.CommitDictation { send_return: false }
+    assert fsm.session == ActiveSessionState.Idle
+}
+
+test "Hybrid Smart: hold >= 220ms commits immediately on release (PTT)" {
+    let fsm = ShortcutFsm.new(default_bindings(core_protocol.Platform.Macos, false))
+    let a1 = fsm.on_key(RawKeyEvent { is_down: true, key_code: "AltRight", timestamp_ms: 1000u64 })
+    assert a1 == FsmAction.StartDictation { kind: DictationTriggerKind.HybridArmed, action_id: "dictate.primary" }
+
+    let a2 = fsm.on_key(RawKeyEvent { is_down: false, key_code: "AltRight", timestamp_ms: 1450u64 })
+    assert a2 == FsmAction.CommitDictation { send_return: false }
+    assert fsm.session == ActiveSessionState.Idle
+}
+
+test "Hold-to-Talk debounces phantom tap < 120ms and commits real hold" {
+    let bindings: Vec<core_protocol.KeyBinding> = [
+        core_protocol.KeyBinding {
+            action_id: "dictate.primary"
+            mode: core_protocol.TriggerMode.Hold
+            keys: ["AltRight"]
+            display_label: "Right ⌥"
+        },
+    ]
+    let fsm = ShortcutFsm.new(move bindings)
+    assert fsm.on_key(RawKeyEvent { is_down: true, key_code: "AltRight", timestamp_ms: 100u64 })
+        == FsmAction.StartDictation { kind: DictationTriggerKind.HoldPtt, action_id: "dictate.primary" }
+    // Accidental 50ms tap cancels
+    assert fsm.on_key(RawKeyEvent { is_down: false, key_code: "AltRight", timestamp_ms: 150u64 })
+        == FsmAction.CancelDictation
+
+    // Real 400ms hold commits
+    assert fsm.on_key(RawKeyEvent { is_down: true, key_code: "AltRight", timestamp_ms: 500u64 })
+        == FsmAction.StartDictation { kind: DictationTriggerKind.HoldPtt, action_id: "dictate.primary" }
+    assert fsm.on_key(RawKeyEvent { is_down: false, key_code: "AltRight", timestamp_ms: 900u64 })
+        == FsmAction.CommitDictation { send_return: false }
+}
+
+test "Double-Tap Modifier activates within 320ms and aborts on intervening key" {
+    let bindings: Vec<core_protocol.KeyBinding> = [
+        core_protocol.KeyBinding {
+            action_id: "dictate.primary"
+            mode: core_protocol.TriggerMode.DoubleTap
+            keys: ["ControlRight"]
+            display_label: "Right Ctrl × 2"
+            hold_threshold_ms: 220u32
+            double_tap_window_ms: 320u32
+        },
+    ]
+    let fsm = ShortcutFsm.new(move bindings)
+
+    // First tap, then intervening non-modifier key 'KeyA' MUST abort double-tap!
+    assert fsm.on_key(RawKeyEvent { is_down: true, key_code: "ControlRight", timestamp_ms: 100u64 }) == FsmAction.None
+    assert fsm.on_key(RawKeyEvent { is_down: false, key_code: "ControlRight", timestamp_ms: 160u64 }) == FsmAction.None
+    assert fsm.on_key(RawKeyEvent { is_down: true, key_code: "KeyA", timestamp_ms: 200u64 }) == FsmAction.None
+    assert fsm.on_key(RawKeyEvent { is_down: false, key_code: "KeyA", timestamp_ms: 230u64 }) == FsmAction.None
+    assert fsm.on_key(RawKeyEvent { is_down: true, key_code: "ControlRight", timestamp_ms: 280u64 }) == FsmAction.None
+    assert fsm.session == ActiveSessionState.Idle
+
+    // Clean double-tap within 320ms activates, short second release promotes to toggle
+    fsm.reset_session()
+    assert fsm.on_key(RawKeyEvent { is_down: true, key_code: "ControlRight", timestamp_ms: 1000u64 }) == FsmAction.None
+    assert fsm.on_key(RawKeyEvent { is_down: false, key_code: "ControlRight", timestamp_ms: 1070u64 }) == FsmAction.None
+    let fired = fsm.on_key(RawKeyEvent { is_down: true, key_code: "ControlRight", timestamp_ms: 1250u64 })
+    assert fired == FsmAction.StartDictation { kind: DictationTriggerKind.DoubleTapHold, action_id: "dictate.primary" }
+    assert fsm.on_key(RawKeyEvent { is_down: false, key_code: "ControlRight", timestamp_ms: 1320u64 }) == FsmAction.PromoteToToggle
+    assert fsm.session == ActiveSessionState.HandsFreeListening
+
+    // Escape cancels active session
+    assert fsm.on_key(RawKeyEvent { is_down: true, key_code: "Escape", timestamp_ms: 1600u64 }) == FsmAction.CancelDictation
+    assert fsm.session == ActiveSessionState.Idle
+}
+
+test "Chord action firing, capture suspension, and Escape/Enter contextual behavior" {
+    let fsm = ShortcutFsm.new(default_bindings(core_protocol.Platform.Macos, false))
+
+    // Trigger profile switcher chord: AltLeft + KeyM
+    assert fsm.on_key(RawKeyEvent { is_down: true, key_code: "AltLeft", timestamp_ms: 10u64 }) == FsmAction.None
+    assert fsm.on_key(RawKeyEvent { is_down: true, key_code: "KeyM", timestamp_ms: 20u64 })
+        == FsmAction.FireAction { action_id: "profile.switcher" }
+    let _ = fsm.on_key(RawKeyEvent { is_down: false, key_code: "KeyM", timestamp_ms: 50u64 })
+    let _ = fsm.on_key(RawKeyEvent { is_down: false, key_code: "AltLeft", timestamp_ms: 60u64 })
+
+    // Capture mode suspends hotkeys and streams raw CapturedKey
+    fsm.begin_capture()
+    let cap = fsm.on_key(RawKeyEvent { is_down: true, key_code: "AltRight", timestamp_ms: 100u64 })
+    assert cap is FsmAction.CapturedKey { .. }
+    assert fsm.session == ActiveSessionState.Idle
+    fsm.end_capture()
+
+    // Enter while recording commits with send_return = true
+    let _ = fsm.on_key(RawKeyEvent { is_down: true, key_code: "AltRight", timestamp_ms: 200u64 })
+    let _ = fsm.on_key(RawKeyEvent { is_down: false, key_code: "AltRight", timestamp_ms: 260u64 })
+    assert fsm.on_key(RawKeyEvent { is_down: true, key_code: "Enter", timestamp_ms: 500u64 })
+        == FsmAction.CommitDictation { send_return: true }
+}
+
+test "Cross-platform conflict checker covers macOS, Windows + AltGr, Linux X11, and Wayland" {
+    // macOS
+    assert check_conflict(core_protocol.Platform.Macos, ["MetaLeft", "Tab"], core_protocol.TriggerMode.Chord, false).severity
+        == core_protocol.ConflictSeverity.Blocked
+    assert check_conflict(core_protocol.Platform.Macos, ["MetaLeft", "KeyQ"], core_protocol.TriggerMode.Chord, false).severity
+        == core_protocol.ConflictSeverity.Blocked
+    assert check_conflict(core_protocol.Platform.Macos, ["MetaLeft", "Space"], core_protocol.TriggerMode.Chord, false).severity
+        == core_protocol.ConflictSeverity.Warning
+    assert check_conflict(core_protocol.Platform.Macos, ["ControlLeft", "Space"], core_protocol.TriggerMode.Chord, false).severity
+        == core_protocol.ConflictSeverity.Warning
+    assert check_conflict(core_protocol.Platform.Macos, ["Fn"], core_protocol.TriggerMode.Hybrid, false).severity
+        == core_protocol.ConflictSeverity.Warning
+    assert check_conflict(core_protocol.Platform.Macos, ["AltRight"], core_protocol.TriggerMode.Hybrid, false).severity
+        == core_protocol.ConflictSeverity.Clean
+
+    // Windows + AltGr layout guard
+    assert check_conflict(core_protocol.Platform.Windows, ["MetaLeft", "KeyL"], core_protocol.TriggerMode.Chord, false).severity
+        == core_protocol.ConflictSeverity.Blocked
+    assert check_conflict(core_protocol.Platform.Windows, ["MetaLeft", "KeyH"], core_protocol.TriggerMode.Chord, false).severity
+        == core_protocol.ConflictSeverity.Warning
+    assert check_conflict(core_protocol.Platform.Windows, ["MetaLeft", "Space"], core_protocol.TriggerMode.Chord, false).severity
+        == core_protocol.ConflictSeverity.Warning
+    assert check_conflict(core_protocol.Platform.Windows, ["AltRight"], core_protocol.TriggerMode.Hybrid, false).severity
+        == core_protocol.ConflictSeverity.Clean
+    let altgr = check_conflict(core_protocol.Platform.Windows, ["AltRight"], core_protocol.TriggerMode.Hybrid, true)
+    assert altgr.severity == core_protocol.ConflictSeverity.Warning
+    assert altgr.suggested_alternatives.len() > 0u64
+
+    // Linux X11
+    assert check_conflict(core_protocol.Platform.LinuxX11, ["MetaLeft", "Space"], core_protocol.TriggerMode.Chord, false).severity
+        == core_protocol.ConflictSeverity.Warning
+    assert check_conflict(core_protocol.Platform.LinuxX11, ["AltLeft", "F2"], core_protocol.TriggerMode.Chord, false).severity
+        == core_protocol.ConflictSeverity.Warning
+    assert check_conflict(core_protocol.Platform.LinuxX11, ["ControlLeft", "AltLeft", "KeyT"], core_protocol.TriggerMode.Chord, false).severity
+        == core_protocol.ConflictSeverity.Warning
+
+    // Linux Wayland portal notice
+    let wl = check_conflict(core_protocol.Platform.LinuxWayland, ["MetaLeft", "AltLeft", "Space"], core_protocol.TriggerMode.Chord, false)
+    assert wl.severity == core_protocol.ConflictSeverity.Warning
+    assert wl.conflict_with == .Some("Wayland GlobalShortcuts Portal")
+}
+
+test "All 11 default per-action bindings exist across every platform" {
+    let mac = default_bindings(core_protocol.Platform.Macos, false)
+    let win = default_bindings(core_protocol.Platform.Windows, false)
+    let win_altgr = default_bindings(core_protocol.Platform.Windows, true)
+    let x11 = default_bindings(core_protocol.Platform.LinuxX11, false)
+    let wayland = default_bindings(core_protocol.Platform.LinuxWayland, false)
+    assert mac.len() == 11u64
+    assert win.len() == 11u64
+    assert win_altgr.len() == 11u64
+    assert x11.len() == 11u64
+    assert wayland.len() == 11u64
+    assert win_altgr[0u64].display_label == "Ctrl + Win"
+    assert wayland[0u64].portal_managed
+    assert mac[7u64].action_id == "history.paste_last"
+    assert mac[10u64].action_id == "dictate.flipLanguage"
+    assert mac[10u64].keys == ["AltLeft", "ShiftLeft", "KeyL"]
+    assert win[10u64].keys == ["AltLeft", "ShiftLeft", "KeyL"]
+    assert x11[10u64].keys == ["MetaLeft", "ShiftLeft", "KeyL"]
+    assert wayland[10u64].keys == ["MetaLeft", "ShiftLeft", "KeyL"]
+    assert wayland[10u64].portal_managed
+}

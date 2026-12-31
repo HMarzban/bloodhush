@@ -1,0 +1,42 @@
+# Blood build/cache artifacts
+.blood/
+out/
+
+# Rust native host & staged static libraries (rebuilt via scripts/stage-native.*)
+native/host/target/
+native/host/vendor/tinyasr/target/
+native/host/vendor/tinyasr/Cargo.lock
+packages/host_ffi/native/lib/*.a
+packages/host_ffi/native/lib/*.lib
+packages/host_ffi/native/lib/*.dylib
+packages/host_ffi/native/lib/*.so
+packages/host_ffi/native/lib/*.dll
+packages/host_ffi/native/include/lede_host.h
+
+# Downloaded / unpacked model binaries & local databases
+*.tzf
+*.tzf.gz
+*.onnx
+*.onnx.gz
+*.tpar
+*.tpar.gz
+tinylid.bin
+tinylid.bin.gz
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp
+*.tmp
+
+# The website's engine: models are fetched by design/instruments/ear/fetch.sh, build output stays local
+website/ear/*.gz
+website/ear/*.part
+design/instruments/ear/target/
+
+# The maintainers' own notes: memory, marketing, history. They never leave this machine
+/Notes/

@@ -1,0 +1,1807 @@
+namespace lede_core
+
+priv fn seed_starter_pack() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/bloodhush-app-data/models")?
+    std.sys.Fs.write("/bloodhush-app-data/models/en-ru-uk.tzf", std.bytes.of_str("TZF"))?
+    std.sys.Fs.write("/bloodhush-app-data/models/silero_vad.onnx", std.bytes.of_str("VAD"))?
+}
+
+test "Live preset switching mid-dictation never restarts or drops audio" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+
+        // Start dictation via RPC
+        let r_start = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        assert r_start.contains("\"sessionId\":\"sess-1\"")
+        assert FakeHostCtrl.audio_running()
+        assert FakeHostCtrl.audio_start_calls() == 1u64
+        assert FakeHostCtrl.audio_stop_calls() == 0u64
+
+        // Live-switch through all 6 HUD presets while audio is actively recording!
+        let presets: Vec<str> = ["notch-island", "kinetic-orb", "caption-bar", "studio-dock", "stealth", "glass-pill"]
+        for p in presets {
+            let r = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ui.setPreferences\",\"params\":{\"preset\":\"$p\"}}")
+            assert r.contains("\"preset\":\"$p\"")
+        }
+
+        // Audio MUST still be running with zero restarts
+        assert FakeHostCtrl.audio_running()
+        assert FakeHostCtrl.audio_start_calls() == 1u64
+        assert FakeHostCtrl.audio_stop_calls() == 0u64
+
+        // Preferences persisted to MemFs
+        let reopened = core_store.LocalStore.open(DesktopHost.app_data_dir(), core_protocol.Platform.Macos)?
+        assert reopened.settings.ui.preset == core_protocol.HudPreset.GlassPill
+    }
+}
+
+test "Smart shortcut -> active-app Code profile -> transcribe -> cleanup -> inject -> history search & export" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+
+        // Add custom dictionary term scoped to `code`
+        let _ = ctrl.handle_rpc_json(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictionary.upsertTerm\",\"params\":{\"spoken\":\"tiny a s r\",\"replacement\":\"TinyASR\",\"scopeProfileId\":\"code\"}}"
+        )
+
+        // Foreground app switches to VS Code
+        FakeHostCtrl.set_active_app(ActiveAppInfo {
+            app_id: "com.microsoft.VSCode"
+            app_name: "VS Code"
+            process_name: "Code"
+            window_title: "controller.blood"
+        })
+        FakeAsrCtrl.set_next_step(AsrStepResult {
+            stable_text: "um build"
+            interim_text: "tiny a s r"
+            detected_lang: .Some("en")
+        })
+        FakeAsrCtrl.set_next_final_text("um build \u{201C}bloodhush\u{201D} with tiny a s r.")
+        FakeHostCtrl.set_audio_levels(AudioLevels {
+            bands: Vec.filled<u8>(16u64, 140u8)
+            rms: 140u8
+            vad: 240u8
+            clip: false
+        })
+
+        // Press Right Option (Hybrid PTT) at t=1000ms
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "AltRight", timestamp_ms: 1000u64 })
+        FakeHostCtrl.push_pcm_samples([0.1f32, -0.2f32, 0.3f32, -0.1f32])
+        ctrl.tick(1000u64)
+
+        assert ctrl.dictation.active_profile_id == "code"
+        assert FakeHostCtrl.audio_running()
+        assert FakeAsrCtrl.samples_pushed() == 4u64
+        assert FakeAsrCtrl.last_context_phrases() == "TinyASR"
+
+        // Release Right Option at t=1350ms (>= 220ms PTT threshold) -> commits, cleans, injects, persists
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: false, key_code: "AltRight", timestamp_ms: 1350u64 })
+        ctrl.tick(1350u64)
+
+        assert !FakeHostCtrl.audio_running()
+        let injected = FakeHostCtrl.injected_texts()
+        assert injected.len() == 1u64
+        // Code profile: filler removed, curly quotes -> ASCII, dictionary TinyASR applied, no trailing period
+        assert injected[0u64] == "Build \"bloodhush\" with TinyASR"
+
+        // Query via JSON-RPC history.query and export .srt via history.export
+        let q_res = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"history.query\",\"params\":{\"q\":\"TinyASR\",\"limit\":10}}")
+        assert q_res.contains("\"totalMatched\":1")
+        assert q_res.contains("Build \\\"bloodhush\\\" with TinyASR")
+
+        let exp_res = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"history.export\",\"params\":{\"id\":\"tr-1\",\"format\":\"srt\"}}")
+        assert exp_res.contains("00:00:00,000 --> 00:00:00,350")
+
+        // Verify audio.spectrum & dictation.final notifications were emitted
+        let msgs = FakeHostCtrl.outbound_messages()
+        let saw_spectrum = false
+        let saw_final = false
+        for m in msgs {
+            if m.contains("\"method\":\"audio.spectrum\"") { saw_spectrum = true }
+            if m.contains("\"method\":\"dictation.final\"") { saw_final = true }
+        }
+        assert saw_spectrum && saw_final
+    }
+}
+
+test "Clipboard-only fallback emits visible notice and never drops transcript" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        FakeHostCtrl.set_inject_outcome(InjectOutcome {
+            injected: false
+            clipboard_only: true
+            notice: .Some("Copied to clipboard — Accessibility permission not granted")
+        })
+        FakeAsrCtrl.set_next_final_text("ship bloodhush offline")
+
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        FakeHostCtrl.clear_outbound_messages()
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
+
+        assert ctrl.clipboard_only_notice == .Some("Copied to clipboard — Accessibility permission not granted")
+        assert ctrl.store.history.len() == 1u64
+        assert !ctrl.store.history[0u64].injected
+
+        let msgs = FakeHostCtrl.outbound_messages()
+        let saw_notice = false
+        for m in msgs {
+            if m.contains("\"method\":\"dictation.final\"")
+                && m.contains("\"injected\":false")
+                && m.contains("Accessibility permission not granted") {
+                saw_notice = true
+            }
+        }
+        assert saw_notice
+    }
+}
+
+test "Corrupt model download fails closed with MODEL_CORRUPT; valid local import unpacks cleanly" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        let ctrl = LedeController.init()?
+
+        // Stage a truncated/corrupt gzip archive for `silero_vad` (fails SHA-256 check!)
+        FakeHostCtrl.stage_download("silero_vad", DownloadPollState {
+            job_id: "dl-1"
+            pack_id: "silero_vad"
+            done: true
+            downloaded_bytes: 12u64
+            total_bytes: 12u64
+            gz_bytes: std.bytes.of_str("corrupt-data")
+        })
+        let r_dl = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"model.download\",\"params\":{\"packId\":\"silero_vad\"}}")
+        assert r_dl.contains("\"jobId\"")
+        ctrl.tick(500u64)
+
+        assert ctrl.models.core.silero_vad == core_protocol.ModelStatus.Error
+        assert ctrl.dictation.last_error is .Some(_)
+        if ctrl.dictation.last_error is .Some(err) {
+            assert err.code == "MODEL_CORRUPT"
+        }
+        // Corrupt file must NOT be written into models dir
+        assert !(std.sys.Fs.exists("/bloodhush-app-data/models/silero_vad.onnx") ?? false)
+
+        // Valid raw local import installs cleanly into MemFs
+        std.sys.Fs.make_dir_all("/imports")?
+        std.sys.Fs.write("/imports/silero_vad.onnx", std.bytes.of_str("ONNX-VALID-BYTES"))?
+        let r_imp = ctrl.handle_rpc_json(
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"model.importLocal\",\"params\":{\"packId\":\"silero_vad\",\"filePath\":\"/imports/silero_vad.onnx\"}}"
+        )
+        assert !r_imp.contains("\"error\"")
+        assert ctrl.models.core.silero_vad == core_protocol.ModelStatus.Installed
+        assert std.sys.Fs.exists("/bloodhush-app-data/models/silero_vad.onnx")?
+    }
+}
+
+test "Full RPC command coverage: snapshot, capture/validate/save shortcut, file queue, permissions, mic, onboarding, errors" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        let ctrl = LedeController.init()?
+
+        let snap = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"state.getSnapshot\",\"params\":{}}")
+        assert snap.contains("\"schemaVersion\":\"1.0.0\"")
+        assert snap.contains("\"history\":[]")
+
+        // Shortcut capture + live key/conflict push + validate + save
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shortcut.beginCapture\",\"params\":{\"actionId\":\"dictate.primary\"}}")
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "MetaLeft", timestamp_ms: 10u64 })
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "Space", timestamp_ms: 20u64 })
+        ctrl.tick(20u64)
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"shortcut.endCapture\",\"params\":{}}")
+
+        let msgs = FakeHostCtrl.outbound_messages()
+        let saw_key_ev = false
+        let saw_conflict = false
+        for m in msgs {
+            if m.contains("\"method\":\"shortcut.key_event\"") { saw_key_ev = true }
+            if m.contains("\"method\":\"shortcut.conflict_report\"") && m.contains("\"severity\":\"warning\"") { saw_conflict = true }
+        }
+        assert saw_key_ev && saw_conflict
+
+        let val_r = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"shortcut.validate\",\"params\":{\"keys\":[\"MetaLeft\",\"KeyQ\"],\"mode\":\"chord\"}}")
+        assert val_r.contains("\"severity\":\"blocked\"")
+
+        let save_r = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"shortcut.save\",\"params\":{\"actionId\":\"dictate.primary\",\"mode\":\"double_tap\",\"keys\":[\"AltRight\"],\"displayLabel\":\"Right ⌥ × 2\"}}")
+        assert save_r.contains("\"mode\":\"double_tap\"")
+
+        // File enqueue + tick processing
+        FakeAsrCtrl.set_next_file_text("hello from wav file")
+        let fq = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"file.enqueue\",\"params\":{\"paths\":[\"/tmp/sample.wav\"],\"lang\":\"en\"}}")
+        assert fq.contains("\"jobIds\":[\"job-1\"]")
+        ctrl.tick(100u64)
+        assert ctrl.store.history.len() == 1u64
+        assert ctrl.store.history[0u64].source == "file"
+
+        // Permissions, mic select, onboarding
+        let perm_r = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"permissions.request\",\"params\":{\"kind\":\"systemAudio\"}}")
+        assert perm_r.contains("\"status\":\"granted\"")
+        let mic_r = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"audio.selectMic\",\"params\":{\"micId\":\"usb-mic\"}}")
+        assert mic_r.contains("\"ok\":true")
+        assert ctrl.audio.selected_mic_id == "usb-mic"
+        let ob_r = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"onboarding.complete\",\"params\":{\"completed\":true}}")
+        assert ob_r.contains("\"ok\":true")
+        assert ctrl.store.settings.onboarding_completed
+
+        // JSON-RPC error codes: unknown method (-32601) and parse error (-32700)
+        let bad_m = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"nope.missing\",\"params\":{}}")
+        assert bad_m.contains("-32601")
+        let bad_j = ctrl.handle_rpc_json("{not json")
+        assert bad_j.contains("-32700")
+    }
+}
+
+test "AsrConfig: asr.setConfig persists beam/lowCpu/threads/TinyPAR/context and models.inspectLoaded reports P-cores" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        let snap = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"state.getSnapshot\",\"params\":{}}")
+        assert snap.contains("\"languageOptions\":[")
+        assert snap.contains("\"code\":\"ku-Sorani\"")
+        assert snap.contains("\"asr\":{\"beam\":4")
+        assert ctrl.language_options.len() == 94u64
+
+        let r = ctrl.handle_rpc_json(
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"asr.setConfig\",\"params\":{\"beam\":9,\"lowCpu\":true,\"threads\":6,\"enableTinypar\":false,\"lidCandidates\":[\"ckb\",\"EN\"],\"contextScore\":2.5,\"contextDescription\":\"Blood compiler standup\"}}"
+        )
+        assert r.contains("\"beam\":4")
+        assert r.contains("\"lowCpu\":true")
+        assert r.contains("\"perfCores\":8")
+        assert ctrl.store.settings.asr.threads == 6u32
+        assert !ctrl.store.settings.asr.enable_tinypar
+        assert ctrl.store.settings.asr.lid_candidates == ["ku-Sorani", "en"]
+        let reopened = core_store.LocalStore.open(DesktopHost.app_data_dir(), core_protocol.Platform.Macos)?
+        assert reopened.settings.asr.low_cpu
+        assert reopened.settings.asr.context_description == "Blood compiler standup"
+
+        // Session config carries beam / low_cpu / 3-slot context + score
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"dictation.setLanguage\",\"params\":{\"lang\":\"en\"}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        let .Some(cfg) = FakeAsrCtrl.last_session_cfg() else { assert false; return }
+        assert cfg.lang == "en"
+        assert cfg.pack_id == "en-ru-uk"
+        assert cfg.beam == 4u32
+        assert cfg.low_cpu
+        assert cfg.ctx_description == "Blood compiler standup"
+        assert cfg.ctx_score == 2.5f32
+        assert FakeAsrCtrl.loaded_packs() == ["en-ru-uk"]
+
+        let ins = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"models.inspectLoaded\",\"params\":{}}")
+        assert ins.contains("\"packId\":\"en-ru-uk\"")
+        assert ins.contains("\"asrVersion\":10")
+        let cfg_r = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"asr.setConfig\",\"params\":{\"threads\":0}}")
+        assert cfg_r.contains("\"threads\":0")
+        assert FakeAsrCtrl.last_threads() == 0u32
+    }
+}
+
+test "Live Auto-LID: candidate restriction, p >= 0.70 decision, and buffered PCM replay into the new session" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        std.sys.Fs.write("/bloodhush-app-data/models/tinylid.bin", std.bytes.of_str("LID"))?
+        std.sys.Fs.write("/bloodhush-app-data/models/silero_vad.onnx", std.bytes.of_str("VAD"))?
+        let ctrl = LedeController.init()?
+        assert ctrl.models.core.tiny_lid == core_protocol.ModelStatus.Installed
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"asr.setConfig\",\"params\":{\"lidCandidates\":[\"fa\",\"en\"]}}")
+
+        // Low confidence: keeps buffering (no session yet)
+        FakeAsrCtrl.set_next_detected_lang(.Some(("en", 0.40f32)))
+        FakeAsrCtrl.set_voiced_samples_override(.Some(20_000u64))
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        assert FakeAsrCtrl.session_history().len() == 0u64
+        FakeHostCtrl.push_pcm_samples([0.1f32, 0.2f32])
+        ctrl.tick(100u64)
+        assert FakeAsrCtrl.session_history().len() == 0u64
+        assert FakeAsrCtrl.last_lid_candidates() == "fa,en"
+
+        // Confident Persian: session starts in `fa` and the 2 + 3 buffered samples are replayed
+        FakeAsrCtrl.set_next_detected_lang(.Some(("fa", 0.91f32)))
+        FakeHostCtrl.push_pcm_samples([0.3f32, 0.4f32, 0.5f32])
+        ctrl.tick(400u64)
+        let hist = FakeAsrCtrl.session_history()
+        assert hist.len() == 1u64
+        assert hist[0u64].lang == "fa"
+        assert FakeAsrCtrl.samples_pushed() == 5u64
+        assert ctrl.dictation.detected_lang == .Some("fa")
+        assert ctrl.dictation.detected_lang_rtl
+        let saw_lid = for m in FakeHostCtrl.outbound_messages() {
+            if m.contains("\"method\":\"dictation.language_detected\"") && m.contains("\"lang\":\"fa\"") { break true }
+        } else {
+            false
+        }
+        assert saw_lid
+
+        // Stop before LID decides on the next utterance: best guess is used at the cap
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
+        FakeAsrCtrl.set_next_detected_lang(.Some(("en", 0.55f32)))
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        FakeHostCtrl.push_pcm_samples([0.1f32])
+        ctrl.tick(700u64)
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
+        let hist2 = FakeAsrCtrl.session_history()
+        assert hist2.len() == 2u64
+        assert hist2[1u64].lang == "en"
+        assert ctrl.store.history.len() == 2u64
+    }
+}
+
+test "Two-pass partials, eou probability, TinyPAR replace and word.join spacing reach snapshot, history and SRT" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictation.setLanguage\",\"params\":{\"lang\":\"en\"}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        FakeAsrCtrl.set_next_step(AsrStepResult {
+            open_text: "ship it"
+            tail_text: "today"
+            words: [
+                core_protocol.WordTimestamp { text: "Hello", start_ms: 0u64, end_ms: 400u64 },
+                core_protocol.WordTimestamp { text: ",", start_ms: 400u64, end_ms: 420u64, join: true },
+            ]
+            eou_prob: .Some(0.93f32)
+        })
+        FakeHostCtrl.push_pcm_samples([0.1f32])
+        ctrl.tick(1000u64)
+        assert ctrl.dictation.open_text == "ship it"
+        assert ctrl.dictation.tail_text == "today"
+        assert ctrl.dictation.interim_text == "ship it today"
+        assert ctrl.dictation.final_text == "Hello,"
+        assert ctrl.dictation.eou_prob == .Some(0.93f32)
+
+        // TinyPAR `replace` swaps every committed word for full-context paragraphs
+        FakeAsrCtrl.set_next_step(AsrStepResult {
+            replaced: true
+            words: [
+                core_protocol.WordTimestamp { text: "Hello.", start_ms: 0u64, end_ms: 420u64 },
+                core_protocol.WordTimestamp { text: "\n\n", start_ms: 420u64, end_ms: 420u64, join: true },
+                core_protocol.WordTimestamp { text: "World.", start_ms: 900u64, end_ms: 1500u64 },
+            ]
+        })
+        FakeHostCtrl.push_pcm_samples([0.2f32])
+        ctrl.tick(1100u64)
+        assert ctrl.dictation.final_text == "Hello.\n\nWorld."
+        FakeAsrCtrl.set_next_final_text("")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
+        assert ctrl.store.history.len() == 1u64
+        let rec = ctrl.store.history[0u64].clone()
+        assert rec.raw_text == "Hello.\n\nWorld."
+        assert rec.words.len() == 3u64
+        assert rec.segments.len() == 2u64
+        assert rec.segments[1u64].start_ms == 900u64
+        assert rec.segments[1u64].end_ms == 1500u64
+        let exp = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"history.export\",\"params\":{\"id\":\"tr-1\",\"format\":\"srt\"}}")
+        assert exp.contains("00:00:00,900 --> 00:00:01,500")
+    }
+}
+
+test "Streaming file job: real file_progress/position, word timestamps, host-side Auto-LID and RTF label" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        std.sys.Fs.make_dir_all("/bloodhush-app-data/models")?
+        std.sys.Fs.write("/bloodhush-app-data/models/tinylid.bin", std.bytes.of_str("LID"))?
+        std.sys.Fs.write("/bloodhush-app-data/models/silero_vad.onnx", std.bytes.of_str("VAD"))?
+        let ctrl = LedeController.init()?
+        FakeAsrCtrl.set_next_detected_lang(.Some(("uk", 0.88f32)))
+        FakeAsrCtrl.set_file_steps([
+            FileProgressState {
+                progress: 0.5f32
+                position_sec: 4.0f32
+                duration_sec: 8.0f32
+                detected_lang: .Some("uk")
+                words_delta: [core_protocol.WordTimestamp { text: "Привіт.", start_ms: 500u64, end_ms: 1200u64 }]
+            },
+            FileProgressState {
+                progress: 1.0f32
+                position_sec: 8.0f32
+                done: true
+                words_delta: [core_protocol.WordTimestamp { text: "Світ.", start_ms: 5000u64, end_ms: 5600u64 }]
+            },
+        ])
+        let fq = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"file.enqueue\",\"params\":{\"paths\":[\"/rec/interview.wav\"],\"lang\":\"auto\"}}")
+        assert fq.contains("\"job-1\"")
+        FakeHostCtrl.clear_outbound_messages()
+        ctrl.tick(1000u64)
+        let .Some(fc) = FakeAsrCtrl.last_file_cfg() else { assert false; return }
+        assert fc.lang == "uk"
+        assert fc.pack_id == "en-ru-uk"
+        assert fc.ctx_caption == "interview.wav"
+        let saw_running = for m in FakeHostCtrl.outbound_messages() {
+            if m.contains("\"status\":\"running\"") && m.contains("\"positionSec\":4") { break true }
+        } else {
+            false
+        }
+        assert saw_running
+        assert ctrl.store.history.len() == 0u64
+        ctrl.tick(1500u64)
+        assert ctrl.store.history.len() == 1u64
+        let rec = ctrl.store.history[0u64].clone()
+        assert rec.lang == "uk"
+        assert rec.duration_ms == 8000u64
+        assert rec.words.len() == 2u64
+        assert rec.raw_text == "Привіт. Світ."
+        assert rec.segments.len() == 2u64
+        assert rec.segments[1u64].start_ms == 5000u64
+    }
+}
+
+test "segments_from_words and rtf_label are deterministic" {
+    let words: Vec<core_protocol.WordTimestamp> = [
+        core_protocol.WordTimestamp { text: "我", start_ms: 0u64, end_ms: 200u64 },
+        core_protocol.WordTimestamp { text: "好", start_ms: 200u64, end_ms: 400u64, join: true },
+        core_protocol.WordTimestamp { text: "。", start_ms: 400u64, end_ms: 410u64, join: true },
+        core_protocol.WordTimestamp { text: "Next", start_ms: 1000u64, end_ms: 1300u64 },
+    ]
+    let segs = segments_from_words(words.view_of(), "", 2000u64)
+    assert segs.len() == 2u64
+    assert segs[0u64].text == "我好。"
+    assert segs[0u64].end_ms == 410u64
+    assert segs[1u64].text == "Next"
+    let empty: Vec<core_protocol.WordTimestamp> = []
+    let fb = segments_from_words(empty.view_of(), "fallback", 750u64)
+    assert fb == [core_protocol.TranscriptSegment { start_ms: 0u64, end_ms: 750u64, text: "fallback" }]
+    assert rtf_label(8.0f32, 200u64) == "40.0× RT"
+    assert rtf_label(0.0f32, 200u64) == "0× RT"
+}
+
+test "Reopened store seeds transcript and dictionary ids past existing ones (no id reuse)" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictionary.upsertTerm\",\"params\":{\"spoken\":\"lee dee\",\"replacement\":\"Bloodhush\"}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
+        assert ctrl.store.history[0u64].id == "tr-1"
+
+        let again = LedeController.init()?
+        assert again.store.history.len() == 1u64
+        let _ = again.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"dictionary.upsertTerm\",\"params\":{\"spoken\":\"tiny a s r\",\"replacement\":\"TinyASR\"}}")
+        let _ = again.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        let _ = again.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
+        assert again.store.history.len() == 2u64
+        assert again.store.history[0u64].id != again.store.history[1u64].id
+        let tr_ids: Vec<str> = []
+        for r in again.store.history { tr_ids.push(r.id.clone()) }
+        assert tr_ids.contains("tr-2")
+        let term_ids: Vec<str> = []
+        for t in again.store.settings.dictionary { term_ids.push(t.id.clone()) }
+        assert term_ids.len() == 2u64
+        assert term_ids[0u64] != term_ids[1u64]
+        assert max_id_seq(["tr-9", "x-40", "tr-12", "tr-a"], "tr-") == 12u64
+    }
+}
+
+test "Importing TinyLID + Silero loads Auto-LID immediately; delete clears it" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        std.sys.Fs.make_dir_all("/bloodhush-app-data/models")?
+        std.sys.Fs.write("/bloodhush-app-data/models/en-ru-uk.tzf", std.bytes.of_str("TZF"))?
+        let ctrl = LedeController.init()?
+        let before = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"models.inspectLoaded\",\"params\":{}}")
+        assert before.contains("\"lidReady\":false")
+        std.sys.Fs.make_dir_all("/imports")?
+        std.sys.Fs.write("/imports/silero_vad.onnx", std.bytes.of_str("VAD"))?
+        std.sys.Fs.write("/imports/tinylid.bin", std.bytes.of_str("LID"))?
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"model.importLocal\",\"params\":{\"packId\":\"silero_vad\",\"filePath\":\"/imports/silero_vad.onnx\"}}")
+        let imp = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"model.importLocal\",\"params\":{\"packId\":\"tinylid\",\"filePath\":\"/imports/tinylid.bin\"}}")
+        assert imp.contains("\"status\":\"installed\"")
+        let after = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"models.inspectLoaded\",\"params\":{}}")
+        assert after.contains("\"lidReady\":true")
+
+        // Auto language now defers the session until TinyLID decides
+        FakeAsrCtrl.set_next_detected_lang(.Some(("ru", 0.30f32)))
+        FakeAsrCtrl.set_voiced_samples_override(.Some(0u64))
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        assert FakeAsrCtrl.session_history().len() == 0u64
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"dictation.stop\",\"params\":{\"commit\":false}}")
+
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"model.delete\",\"params\":{\"packId\":\"tinylid\"}}")
+        assert ctrl.models.core.tiny_lid == core_protocol.ModelStatus.Available
+        let gone = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"models.inspectLoaded\",\"params\":{}}")
+        assert gone.contains("\"lidReady\":false")
+    }
+}
+
+test "Concurrent model.download for one pack is deduplicated to the in-flight job" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        let ctrl = LedeController.init()?
+        FakeHostCtrl.stage_download("tinypar", DownloadPollState { job_id: "dl-1", pack_id: "tinypar", total_bytes: 100u64 })
+        let a = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"model.download\",\"params\":{\"packId\":\"tinypar\"}}")
+        let b = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"model.download\",\"params\":{\"packId\":\"tinypar\"}}")
+        assert a.contains("\"jobId\"")
+        assert b.contains("\"deduplicated\":true")
+        let job_a = std.json.Value.parse(a)?.get("result")?.get("jobId")?.as_str() ?? "a"
+        let job_b = std.json.Value.parse(b)?.get("result")?.get("jobId")?.as_str() ?? "b"
+        assert job_a == job_b
+    }
+}
+
+test "clipboardRestoreMs (default 300) reaches inject_text; profile.upsert keeps omitted window/rewrite keys" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        assert ctrl.store.settings.ui.clipboard_restore_ms == 300u32
+        let r = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ui.setPreferences\",\"params\":{\"clipboardRestoreMs\":320}}")
+        assert r.contains("\"clipboardRestoreMs\":320")
+        FakeAsrCtrl.set_next_final_text("ship it")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
+        assert FakeHostCtrl.last_restore_delay_ms() == 320u32
+
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"profile.upsert\",\"params\":{\"id\":\"email\",\"matchWindowTitle\":\"Inbox\",\"rewriteModeId\":\"formal\"}}")
+        let up = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"profile.upsert\",\"params\":{\"id\":\"email\",\"name\":\"Mail\"}}")
+        assert up.contains("\"matchWindowTitle\":\"Inbox\"")
+        assert up.contains("\"rewriteModeId\":\"formal\"")
+        let cleared = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"profile.upsert\",\"params\":{\"id\":\"email\",\"rewriteModeId\":\"\"}}")
+        assert !cleared.contains("rewriteModeId")
+
+        // Pinning never overwrites the foreground-matched profile; unpinning restores it
+        let fg = ctrl.dictation.active_profile_id.clone()
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"profile.pin\",\"params\":{\"profileId\":\"code\"}}")
+        assert ctrl.dictation.active_profile_id == fg
+        let un = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"profile.pin\",\"params\":{\"profileId\":\"\"}}")
+        assert un.contains("\"activeProfileId\":\"$fg\"")
+    }
+}
+
+test "UI/tray dictation.start enters HandsFreeListening so Escape cancels and primary hotkey commits in one press" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        FakeAsrCtrl.set_next_final_text("stopped cleanly")
+
+        // 1. UI/tray start -> Escape cancels immediately in one press
+        let r1 = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\",\"profileId\":\"code\"}}")
+        assert r1.contains("\"sessionId\":\"sess-1\"")
+        assert ctrl.fsm.session == core_shortcuts.ActiveSessionState.HandsFreeListening
+        assert ctrl.dictation.pinned_profile_id == .Some("code")
+
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "Escape", timestamp_ms: 100u64 })
+        ctrl.tick(100u64)
+        assert !FakeHostCtrl.audio_running()
+        assert ctrl.dictation.phase == core_protocol.DictationPhase.Cancelled
+        assert ctrl.fsm.session == core_shortcuts.ActiveSessionState.Idle
+        assert ctrl.dictation.pinned_profile_id is .None
+        assert ctrl.store.history.len() == 0u64
+
+        // 2. UI/tray start -> primary hotkey (AltRight) commits in one press
+        let r2 = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        assert r2.contains("\"sessionId\":\"sess-2\"")
+        assert ctrl.fsm.session == core_shortcuts.ActiveSessionState.HandsFreeListening
+
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "AltRight", timestamp_ms: 200u64 })
+        ctrl.tick(200u64)
+        assert !FakeHostCtrl.audio_running()
+        assert ctrl.dictation.phase == core_protocol.DictationPhase.Committed
+        assert ctrl.fsm.session == core_shortcuts.ActiveSessionState.Idle
+        assert ctrl.store.history.len() == 1u64
+        assert FakeHostCtrl.injected_texts() == ["Stopped cleanly"]
+
+        // 3. UI/tray start -> toggle hotkey (AltLeft+ShiftLeft+KeyD) commits in one press
+        let r3 = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        assert r3.contains("\"sessionId\":\"sess-3\"")
+        assert ctrl.fsm.session == core_shortcuts.ActiveSessionState.HandsFreeListening
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "AltLeft", timestamp_ms: 300u64 })
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "ShiftLeft", timestamp_ms: 305u64 })
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "KeyD", timestamp_ms: 310u64 })
+        ctrl.tick(310u64)
+        assert !FakeHostCtrl.audio_running()
+        assert ctrl.fsm.session == core_shortcuts.ActiveSessionState.Idle
+        assert ctrl.store.history.len() == 2u64
+
+        // 4. word_boundary_after rejects out-of-bounds end_idx > s.len()
+        assert !core_context.word_boundary_after("abc", 4u64)
+        assert core_context.word_boundary_after("abc", 3u64)
+    }
+}
+
+test "Live permission auto-detection emits permissions.changed and re-registers hotkeys without restart" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        FakeHostCtrl.set_permissions(core_protocol.PermissionsSnapshot {
+            microphone: core_protocol.PermissionState.Denied
+            accessibility: core_protocol.PermissionState.Denied
+            input_monitoring: core_protocol.PermissionState.NotDetermined
+            system_audio: core_protocol.PermissionState.NotDetermined
+            wayland_global_shortcuts: core_protocol.PermissionState.NotApplicable
+        })
+        let ctrl = LedeController.init()?
+        assert FakeHostCtrl.hotkey_register_calls() == 1u64
+        FakeHostCtrl.clear_outbound_messages()
+
+        // Initial poll at t=1000ms sees no change -> no event
+        ctrl.tick(1000u64)
+        assert FakeHostCtrl.outbound_messages().len() == 0u64
+        assert FakeHostCtrl.hotkey_register_calls() == 1u64
+
+        // User toggles Accessibility ON in macOS System Settings -> throttled before 2000ms
+        FakeHostCtrl.set_permissions(core_protocol.PermissionsSnapshot {
+            microphone: core_protocol.PermissionState.Denied
+            accessibility: core_protocol.PermissionState.Granted
+            input_monitoring: core_protocol.PermissionState.NotDetermined
+            system_audio: core_protocol.PermissionState.NotDetermined
+            wayland_global_shortcuts: core_protocol.PermissionState.NotApplicable
+        })
+        ctrl.tick(1500u64)
+        assert ctrl.permissions.accessibility == core_protocol.PermissionState.Denied
+        assert FakeHostCtrl.hotkey_register_calls() == 1u64
+
+        // At t=2000ms (1000ms elapsed) -> detected live, emits permissions.changed, re-registers hotkeys!
+        ctrl.tick(2000u64)
+        assert ctrl.permissions.accessibility == core_protocol.PermissionState.Granted
+        assert FakeHostCtrl.hotkey_register_calls() == 2u64
+        let saw_ax_changed = for m in FakeHostCtrl.outbound_messages() {
+            if m.contains("\"method\":\"permissions.changed\"") && m.contains("\"accessibility\":\"granted\"") {
+                break true
+            }
+        } else {
+            false
+        }
+        assert saw_ax_changed
+
+        // User grants Microphone + Input Monitoring -> at t=3000ms emits again & re-registers hotkeys!
+        FakeHostCtrl.clear_outbound_messages()
+        FakeHostCtrl.set_permissions(core_protocol.PermissionsSnapshot {
+            microphone: core_protocol.PermissionState.Granted
+            accessibility: core_protocol.PermissionState.Granted
+            input_monitoring: core_protocol.PermissionState.Granted
+            system_audio: core_protocol.PermissionState.NotDetermined
+            wayland_global_shortcuts: core_protocol.PermissionState.NotApplicable
+        })
+        ctrl.tick(3000u64)
+        assert ctrl.permissions.microphone == core_protocol.PermissionState.Granted
+        assert ctrl.permissions.input_monitoring == core_protocol.PermissionState.Granted
+        assert FakeHostCtrl.hotkey_register_calls() == 3u64
+        let saw_im_changed = for m in FakeHostCtrl.outbound_messages() {
+            if m.contains("\"method\":\"permissions.changed\"") && m.contains("\"inputMonitoring\":\"granted\"") {
+                break true
+            }
+        } else {
+            false
+        }
+        assert saw_im_changed
+    }
+}
+
+test "permissions.openSettings forwards kind to DesktopHost and returns ok:true" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        let ctrl = LedeController.init()?
+        let r1 = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"permissions.openSettings\",\"params\":{\"kind\":\"accessibility\"}}")
+        let r2 = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"permissions.openSettings\",\"params\":{\"kind\":\"inputMonitoring\"}}")
+        assert r1.contains("\"ok\":true")
+        assert r2.contains("\"ok\":true")
+        assert FakeHostCtrl.opened_settings_kinds() == ["accessibility", "inputMonitoring"]
+    }
+}
+
+test "ui.showHud toggles native HUD and dictation auto-shows/hides (respecting stealth preset)" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        assert !FakeHostCtrl.hud_visible()
+
+        // Explicit ui.showHud default (visible = true) and hide (visible = false)
+        let r_show = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ui.showHud\",\"params\":{}}")
+        assert r_show.contains("\"ok\":true") && r_show.contains("\"visible\":true")
+        assert FakeHostCtrl.hud_visible()
+        let r_hide = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ui.showHud\",\"params\":{\"visible\":false}}")
+        assert r_hide.contains("\"ok\":true") && r_hide.contains("\"visible\":false")
+        assert !FakeHostCtrl.hud_visible()
+
+        // Start dictation in default GlassPill preset -> HUD auto-shows; cancel -> hides immediately
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        assert FakeHostCtrl.hud_visible()
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"dictation.stop\",\"params\":{\"commit\":false}}")
+        assert !FakeHostCtrl.hud_visible()
+
+        // Start dictation -> commit -> stays visible briefly then hides gracefully after HUD_COMMIT_HIDE_DELAY_MS
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        assert FakeHostCtrl.hud_visible()
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
+        assert FakeHostCtrl.hud_visible()
+        ctrl.tick(HUD_COMMIT_HIDE_DELAY_MS)
+        assert !FakeHostCtrl.hud_visible()
+
+        // Stealth preset -> dictation never shows the native floating HUD
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ui.setPreferences\",\"params\":{\"preset\":\"stealth\"}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        assert !FakeHostCtrl.hud_visible()
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"dictation.stop\",\"params\":{\"commit\":false}}")
+
+        // Dynamic Notch widget: ui.showHud({ visible: true, preset: "notch-island" }) switches preset,
+        // anchors to macbook_notch (1), sizes to 560x180, and stays anchored after dictation commits!
+        let r_notch = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"ui.showHud\",\"params\":{\"visible\":true,\"preset\":\"notch-island\"}}")
+        assert r_notch.contains("\"ok\":true") && r_notch.contains("\"anchor\":1")
+        assert ctrl.store.settings.ui.preset == core_protocol.HudPreset.NotchIsland
+        assert FakeHostCtrl.hud_anchor() == HUD_ANCHOR_MACBOOK_NOTCH
+        assert FakeHostCtrl.last_hud_geom() == HudGeometry { width: 560u32, height: 180u32 }
+        assert FakeHostCtrl.hud_visible()
+
+        // Preset switch maps KineticOrb -> 2 and StudioDock -> 3 cleanly
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"ui.setPreferences\",\"params\":{\"preset\":\"kinetic-orb\"}}")
+        assert FakeHostCtrl.hud_anchor() == HUD_ANCHOR_BOTTOM_END
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"ui.setPreferences\",\"params\":{\"preset\":\"studio-dock\"}}")
+        assert FakeHostCtrl.hud_anchor() == HUD_ANCHOR_SIDE_DOCK
+    }
+}
+
+test "file.pickAndEnqueue handles cancelled dialog and enqueues picked audio file into transcript pipeline" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        let ctrl = LedeController.init()?
+
+        // 1. User cancels native file dialog
+        FakeHostCtrl.set_next_dialog_path(.None)
+        let r_cancel = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"file.pickAndEnqueue\",\"params\":{\"lang\":\"en\"}}")
+        assert r_cancel.contains("\"cancelled\":true")
+        assert r_cancel.contains("\"jobIds\":[]")
+        assert r_cancel.contains("\"paths\":[]")
+
+        // 2. User selects a WAV file -> enqueued and processed on tick
+        FakeHostCtrl.set_next_dialog_path(.Some("/Users/demo/voice-note.wav"))
+        FakeAsrCtrl.set_next_file_text("picked via native dialog")
+        let r_ok = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"file.pickAndEnqueue\",\"params\":{\"lang\":\"en\",\"profileId\":\"raw\"}}")
+        assert r_ok.contains("\"cancelled\":false")
+        assert r_ok.contains("\"jobIds\":[\"job-1\"]")
+        assert r_ok.contains("\"/Users/demo/voice-note.wav\"")
+
+        ctrl.tick(200u64)
+        assert ctrl.store.history.len() == 1u64
+        assert ctrl.store.history[0u64].source == "file"
+        assert ctrl.store.history[0u64].raw_text == "picked via native dialog"
+    }
+}
+
+test "model.download for any ASR pack auto-downloads silero_vad prerequisite once" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        let ctrl = LedeController.init()?
+        assert ctrl.models.core.silero_vad == core_protocol.ModelStatus.Available
+        FakeHostCtrl.stage_download("en-ru-uk", DownloadPollState { job_id: "dl-1", pack_id: "en-ru-uk", total_bytes: 33_400_935u64 })
+        FakeHostCtrl.stage_download("silero_vad", DownloadPollState { job_id: "dl-2", pack_id: "silero_vad", total_bytes: 1_936_861u64 })
+        FakeHostCtrl.stage_download("fa", DownloadPollState { job_id: "dl-3", pack_id: "fa", total_bytes: 35_815_690u64 })
+        FakeHostCtrl.clear_outbound_messages()
+
+        // Requesting `en-ru-uk` automatically triggers `silero_vad` prerequisite download!
+        let r1 = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"model.download\",\"params\":{\"packId\":\"en-ru-uk\"}}")
+        assert r1.contains("\"jobId\"")
+        assert r1.contains("\"vadJobId\"")
+        assert ctrl.models.core.silero_vad == core_protocol.ModelStatus.Downloading
+        let saw_vad_event = for m in FakeHostCtrl.outbound_messages() {
+            if m.contains("\"method\":\"model.download_progress\"") && m.contains("\"packId\":\"silero_vad\"") {
+                break true
+            }
+        } else {
+            false
+        }
+        assert saw_vad_event
+
+        // Requesting a second ASR pack (`fa`) while `silero_vad` is already in-flight does NOT duplicate `silero_vad`!
+        let r2 = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"model.download\",\"params\":{\"packId\":\"fa\"}}")
+        assert r2.contains("\"jobId\"")
+        assert !r2.contains("\"vadJobId\"")
+
+        // Live tray tooltip updates while background downloads run (even after onboarding completes!)
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"onboarding.complete\",\"params\":{\"completed\":true}}")
+        assert FakeHostCtrl.tray_tooltip() == "Bloodhush — Downloading fa (0%)"
+
+        // Tick at 50% progress -> tray tooltip updates smoothly & emits model.download_progress
+        FakeHostCtrl.stage_download("en-ru-uk", DownloadPollState {
+            job_id: "dl-1"
+            pack_id: "en-ru-uk"
+            downloaded_bytes: 16_700_468u64
+            total_bytes: 33_400_935u64
+        })
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"model.cancelDownload\",\"params\":{\"packId\":\"en-ru-uk\"}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"model.cancelDownload\",\"params\":{\"packId\":\"fa\"}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"model.cancelDownload\",\"params\":{\"packId\":\"silero_vad\"}}")
+        assert FakeHostCtrl.tray_tooltip() == "Bloodhush — Ready"
+
+        // Re-start with 50% staged download -> tick updates tooltip to (50%)
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"model.download\",\"params\":{\"packId\":\"en-ru-uk\"}}")
+        ctrl.tick(500u64)
+        assert FakeHostCtrl.tray_tooltip() == "Bloodhush — Downloading en-ru-uk (50%)"
+    }
+}
+
+test "dictation.start with 0 installed ASR packs emits friendly NO_MODEL_INSTALLED error without starting mic" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        let ctrl = LedeController.init()?
+        FakeHostCtrl.clear_outbound_messages()
+
+        let r = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        assert r.contains("\"sessionId\":\"\"")
+        assert !FakeHostCtrl.audio_running()
+        assert FakeHostCtrl.audio_start_calls() == 0u64
+        assert ctrl.dictation.phase == core_protocol.DictationPhase.Error
+        let .Some(err) = ctrl.dictation.last_error else { assert false; return }
+        assert err.code == "NO_MODEL_INSTALLED"
+        assert err.message == "Download a language pack (~31 MiB) to start offline dictation."
+        assert err.action == .Some("open_models")
+
+        let saw_err_state = for m in FakeHostCtrl.outbound_messages() {
+            if m.contains("\"method\":\"dictation.state\"")
+                && m.contains("\"code\":\"NO_MODEL_INSTALLED\"")
+                && m.contains("\"action\":\"open_models\"") {
+                break true
+            }
+        } else {
+            false
+        }
+        assert saw_err_state
+    }
+}
+
+test "window.action forwards drag/zoom/minimize/close to DesktopHost and rejects unknown actions" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        let ctrl = LedeController.init()?
+        let r1 = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"window.action\",\"params\":{\"action\":\"drag\"}}")
+        let r2 = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"window.action\",\"params\":{\"action\":\"zoom\"}}")
+        let r3 = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"window.action\",\"params\":{\"action\":\"minimize\"}}")
+        let r4 = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"window.action\",\"params\":{\"action\":\"close\"}}")
+        let r5 = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"window.action\",\"params\":{\"action\":\"bogus\"}}")
+        assert r1.contains("\"ok\":true")
+        assert r2.contains("\"ok\":true")
+        assert r3.contains("\"ok\":true")
+        assert r4.contains("\"ok\":true")
+        assert r5.contains("-32602")
+        assert FakeHostCtrl.window_actions() == ["drag", "zoom", "minimize", "close"]
+    }
+}
+
+test "Missing Silero VAD auto-enqueues download, emits SILERO_VAD_MISSING, and stop clears Error" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        std.sys.Fs.make_dir_all("/bloodhush-app-data/models")?
+        std.sys.Fs.write("/bloodhush-app-data/models/fa.tzf", std.bytes.of_str("TZF"))?
+        let ctrl = LedeController.init()?
+        FakeHostCtrl.stage_download("silero_vad", DownloadPollState {
+            job_id: "dl-vad"
+            pack_id: "silero_vad"
+            total_bytes: 1_936_861u64
+        })
+        FakeHostCtrl.clear_outbound_messages()
+
+        let r = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        assert r.contains("\"sessionId\":\"\"")
+        assert ctrl.dictation.phase == core_protocol.DictationPhase.Error
+        let .Some(err) = ctrl.dictation.last_error else { assert false; return }
+        assert err.code == "SILERO_VAD_MISSING"
+        assert ctrl.models.core.silero_vad == core_protocol.ModelStatus.Downloading
+
+        // Second start while downloading reports SILERO_VAD_DOWNLOADING without duplicate job
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        let .Some(err2) = ctrl.dictation.last_error else { assert false; return }
+        assert err2.code == "SILERO_VAD_DOWNLOADING"
+
+        // Cancel/stop dismisses Error cleanly back to Idle
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"dictation.stop\",\"params\":{\"commit\":false}}")
+        assert ctrl.dictation.phase == core_protocol.DictationPhase.Idle
+        assert ctrl.dictation.last_error == .None
+    }
+}
+
+test "Uninstalled explicit language pack emits LANG_PACK_NOT_INSTALLED and switching language clears Error" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictation.setLanguage\",\"params\":{\"lang\":\"fr\"}}")
+        let r = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        assert r.contains("\"sessionId\":\"\"")
+        assert ctrl.dictation.phase == core_protocol.DictationPhase.Error
+        let .Some(err) = ctrl.dictation.last_error else { assert false; return }
+        assert err.code == "LANG_PACK_NOT_INSTALLED"
+
+        // Switching back to installed `en` clears the stale error immediately
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"dictation.setLanguage\",\"params\":{\"lang\":\"en\"}}")
+        assert ctrl.dictation.phase == core_protocol.DictationPhase.Idle
+        assert ctrl.dictation.last_error == .None
+    }
+}
+
+test "audio.spectrum carries live elapsedMs while recording" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        FakeHostCtrl.clear_outbound_messages()
+        ctrl.tick(2500u64)
+        let saw_elapsed = for m in FakeHostCtrl.outbound_messages() {
+            if m.contains("\"method\":\"audio.spectrum\"") && m.contains("\"elapsedMs\":2500") {
+                break true
+            }
+        } else {
+            false
+        }
+        assert saw_elapsed
+    }
+}
+
+test "ui.setPreferences persists blood and cyberpunk custom themes across reopen" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        let ctrl = LedeController.init()?
+
+        let r_blood = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ui.setPreferences\",\"params\":{\"theme\":\"blood\"}}")
+        assert r_blood.contains("\"theme\":\"blood\"")
+        assert ctrl.store.settings.ui.theme == core_protocol.ThemeMode.Blood
+
+        let reopened_blood = core_store.LocalStore.open(DesktopHost.app_data_dir(), core_protocol.Platform.Macos)?
+        assert reopened_blood.settings.ui.theme == core_protocol.ThemeMode.Blood
+
+        let ctrl_blood = LedeController.init()?
+        assert ctrl_blood.store.settings.ui.theme == core_protocol.ThemeMode.Blood
+        let snap_blood = ctrl_blood.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"state.getSnapshot\",\"params\":{}}")
+        assert snap_blood.contains("\"theme\":\"blood\"")
+
+        let r_cyber = ctrl_blood.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ui.setPreferences\",\"params\":{\"theme\":\"cyberpunk\"}}")
+        assert r_cyber.contains("\"theme\":\"cyberpunk\"")
+        assert ctrl_blood.store.settings.ui.theme == core_protocol.ThemeMode.Cyberpunk
+
+        let reopened_cyber = core_store.LocalStore.open(DesktopHost.app_data_dir(), core_protocol.Platform.Macos)?
+        assert reopened_cyber.settings.ui.theme == core_protocol.ThemeMode.Cyberpunk
+
+        let ctrl_cyber = LedeController.init()?
+        assert ctrl_cyber.store.settings.ui.theme == core_protocol.ThemeMode.Cyberpunk
+        let snap_cyber = ctrl_cyber.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"state.getSnapshot\",\"params\":{}}")
+        assert snap_cyber.contains("\"theme\":\"cyberpunk\"")
+    }
+}
+
+test "Empty sub-chunk TinyASR push ticks preserve prior open/tail partials without flashing empty" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+
+        // Chunk 1: TinyASR emits a real partial (`has_partial: true`)
+        FakeHostCtrl.push_pcm_samples([0.2f32, 0.2f32, 0.2f32, 0.2f32])
+        FakeAsrCtrl.set_next_step(AsrStepResult {
+            open_text: "Hello one two"
+            tail_text: "three"
+            has_partial: true
+        })
+        ctrl.tick(320u64)
+        assert ctrl.dictation.open_text == "Hello one two"
+        assert ctrl.dictation.tail_text == "three"
+        assert ctrl.dictation.interim_text == "Hello one two three"
+
+        // Sub-chunk tick 16 ms later: TinyASR buffers PCM and returns `[]` (`has_partial: false`, all empty)
+        FakeHostCtrl.clear_outbound_messages()
+        FakeHostCtrl.push_pcm_samples([0.2f32, 0.2f32])
+        FakeAsrCtrl.set_next_step(AsrStepResult {})
+        ctrl.tick(336u64)
+
+        // Prior partial text MUST stay intact and NO spurious empty `dictation.partial` may fire!
+        assert ctrl.dictation.open_text == "Hello one two"
+        assert ctrl.dictation.tail_text == "three"
+        assert ctrl.dictation.interim_text == "Hello one two three"
+        let emitted_partial = for m in FakeHostCtrl.outbound_messages() {
+            if m.contains("\"method\":\"dictation.partial\"") { break true }
+        } else {
+            false
+        }
+        assert !emitted_partial
+    }
+}
+
+test "Rapid random preset switches through Stealth restore visible HUD and guard geometry" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        let ctrl = LedeController.init()?
+        // Show HUD explicitly on GlassPill
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ui.showHud\",\"params\":{\"visible\":true,\"preset\":\"glass-pill\"}}")
+        assert FakeHostCtrl.hud_visible()
+
+        // Rapid random clicks across all 6 presets including multiple passes through `stealth` (Menu Bar)
+        let seq: Vec<str> = [
+            "notch-island", "stealth", "studio-dock", "kinetic-orb", "stealth",
+            "caption-bar", "glass-pill", "stealth", "notch-island", "studio-dock",
+        ]
+        for p in seq {
+            let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ui.setPreferences\",\"params\":{\"preset\":\"$p\"}}")
+            if p == "stealth" {
+                assert !FakeHostCtrl.hud_visible()
+                // Stale ui.setHudGeometry while in Stealth must be ignored
+                let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ui.setHudGeometry\",\"params\":{\"width\":24,\"height\":24}}")
+                assert !FakeHostCtrl.hud_visible()
+            } else {
+                assert FakeHostCtrl.hud_visible()
+            }
+        }
+        assert FakeHostCtrl.hud_visible()
+        assert FakeHostCtrl.hud_anchor() == HUD_ANCHOR_SIDE_DOCK
+        assert FakeHostCtrl.last_hud_geom() == HudGeometry { width: 496u32, height: 248u32 }
+
+        // Stale ui.setHudGeometry from an earlier preset (e.g. Orb 140x140 arriving after switching to Dock) is ignored
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"ui.setHudGeometry\",\"params\":{\"width\":140,\"height\":140,\"preset\":\"kinetic-orb\"}}")
+        assert FakeHostCtrl.last_hud_geom() == HudGeometry { width: 496u32, height: 248u32 }
+
+        // Even tiny geometry RPC matching active preset is clamped safely (>= 100x48)
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"ui.setHudGeometry\",\"params\":{\"width\":12,\"height\":10,\"preset\":\"studio-dock\"}}")
+        assert FakeHostCtrl.last_hud_geom() == HudGeometry { width: 100u32, height: 48u32 }
+    }
+}
+
+test "ui.showHud while in Stealth restores last visual preset and broadcasts ui.hud_visibility_changed" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        let ctrl = LedeController.init()?
+        // Switch to StudioDock, then into Stealth (Menu Bar)
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ui.setPreferences\",\"params\":{\"preset\":\"studio-dock\"}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ui.setPreferences\",\"params\":{\"preset\":\"stealth\"}}")
+        assert !FakeHostCtrl.hud_visible()
+
+        // Explicitly clicking Show HUD while in Stealth restores StudioDock and shows the overlay
+        let r = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ui.showHud\",\"params\":{\"visible\":true,\"preset\":\"stealth\"}}")
+        assert r.contains("\"visible\":true")
+        assert r.contains("\"switchedFromStealth\":true")
+        assert ctrl.store.settings.ui.preset == core_protocol.HudPreset.StudioDock
+        assert FakeHostCtrl.hud_visible()
+
+        // Snapshot exposes authoritative hudVisible and notifications carried ui.hud_visibility_changed
+        let snap = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"state.getSnapshot\",\"params\":{}}")
+        assert snap.contains("\"hudVisible\":true")
+        let sent = FakeHostCtrl.outbound_messages()
+        let saw_vis = for msg in sent {
+            if msg.contains("\"ui.hud_visibility_changed\"") && msg.contains("\"visible\":true") { break true }
+        } else {
+            false
+        }
+        assert saw_vis
+    }
+}
+
+test "ui.setCustomHud and rewrite.setConfig clamp, broadcast, and persist across reopen" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        let ctrl = LedeController.init()?
+        let r_ch = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ui.setCustomHud\",\"params\":{\"enabled\":true,\"config\":{\"base\":\"dock\",\"radius\":99,\"opacity\":0.2,\"blur\":24,\"border\":\"double\",\"waveform\":\"mirror\",\"accentHue\":180,\"modules\":{\"eou\":false}}}}")
+        assert r_ch.contains("\"enabled\":true")
+        assert r_ch.contains("\"radius\":32")
+        assert r_ch.contains("\"border\":\"double\"")
+        assert r_ch.contains("\"waveform\":\"mirror\"")
+        assert r_ch.contains("\"eou\":false")
+
+        let r_rw = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"rewrite.setConfig\",\"params\":{\"enabled\":true,\"endpoint\":\"http://127.0.0.1:11434/v1\",\"model\":\"qwen2.5:7b\"}}")
+        assert r_rw.contains("\"enabled\":true")
+        assert r_rw.contains("\"qwen2.5:7b\"")
+
+        // Both broadcast notifications for native multi-WebView sync
+        let sent = FakeHostCtrl.outbound_messages()
+        let saw_ch = for m in sent { if m.contains("\"ui.custom_hud_changed\"") { break true } } else { false }
+        let saw_rw = for m in sent { if m.contains("\"rewrite.config_changed\"") { break true } } else { false }
+        assert saw_ch && saw_rw
+
+        // Reopen controller from same MemFs store and confirm persistence in snapshot
+        let reopened = LedeController.init()?
+        let snap = reopened.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"state.getSnapshot\",\"params\":{}}")
+        assert snap.contains("\"customHud\"") && snap.contains("\"waveform\":\"mirror\"")
+        assert snap.contains("\"rewriteConfig\"") && snap.contains("\"qwen2.5:7b\"")
+    }
+}
+
+test "Local Rewrite enabled transforms committed cleanedText while preserving rawText, and falls back when offline" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        let _ = ctrl.handle_rpc_json(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"rewrite.setConfig\",\"params\":{\"enabled\":true,\"endpoint\":\"http://127.0.0.1:11434/v1\",\"model\":\"qwen2.5:7b\",\"systemPrompt\":\"Polish concisely.\"}}"
+        )
+
+        // 1. Online Local Rewrite: transforms cleanedText while leaving rawText untouched for History > Diff
+        FakeAsrCtrl.set_next_final_text("um please send the report tomorrow")
+        FakeHostCtrl.set_next_rewrite_result(RewriteResult {
+            ok: true
+            text: "  Please send the report tomorrow.  "
+            error: ""
+        })
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        FakeHostCtrl.clear_outbound_messages()
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
+        assert ctrl.dictation.phase == core_protocol.DictationPhase.Cleaning
+        ctrl.tick(100u64)
+
+        assert FakeHostCtrl.rewrite_start_calls() == 1u64
+        let req1 = FakeHostCtrl.last_rewrite_request()
+        assert req1.0 == "http://127.0.0.1:11434/v1"
+        assert req1.1 == "qwen2.5:7b"
+        assert req1.2 == "Polish concisely."
+        assert req1.3 == "Please send the report tomorrow"
+        assert FakeHostCtrl.injected_texts() == ["Please send the report tomorrow."]
+        assert ctrl.store.history.len() == 1u64
+        assert ctrl.store.history[0u64].raw_text == "um please send the report tomorrow"
+        assert ctrl.store.history[0u64].cleaned_text == "Please send the report tomorrow."
+        assert ctrl.dictation.final_text == "Please send the report tomorrow."
+
+        // 2. Offline / error fallback: gracefully keeps deterministic cleanedText (never loses dictation!)
+        FakeAsrCtrl.set_next_final_text("um ship the release today")
+        FakeHostCtrl.set_next_rewrite_result(RewriteResult {
+            ok: false
+            text: ""
+            error: "connection refused"
+        })
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
+        ctrl.tick(200u64)
+
+        assert FakeHostCtrl.rewrite_start_calls() == 2u64
+        assert FakeHostCtrl.injected_texts() == ["Please send the report tomorrow.", "Ship the release today"]
+        assert ctrl.store.history.len() == 2u64
+        assert ctrl.store.history[0u64].raw_text == "um ship the release today"
+        assert ctrl.store.history[0u64].cleaned_text == "Ship the release today"
+    }
+}
+
+test "rewrite.test RPC returns ok:true with reply on success and ok:false with error on failure" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        let ctrl = LedeController.init()?
+        let _ = ctrl.handle_rpc_json(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"rewrite.setConfig\",\"params\":{\"endpoint\":\"http://127.0.0.1:11434/v1\",\"model\":\"llama3.2:3b\"}}"
+        )
+
+        // Success using saved config defaults
+        FakeHostCtrl.set_next_rewrite_result(RewriteResult { ok: true, text: "  OK  ", error: "" })
+        let r_ok = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"rewrite.test\",\"params\":{}}")
+        assert r_ok.contains("\"ok\":true")
+        assert r_ok.contains("\"reply\":\"OK\"")
+        assert r_ok.contains("\"latencyMs\":")
+        assert !r_ok.contains("\"error\"")
+        let req_ok = FakeHostCtrl.last_rewrite_request()
+        assert req_ok.0 == "http://127.0.0.1:11434/v1"
+        assert req_ok.1 == "llama3.2:3b"
+        assert req_ok.2 == "Reply with OK."
+        assert req_ok.3 == "ok"
+
+        // Failure with explicit endpoint/model override
+        FakeHostCtrl.set_next_rewrite_result(RewriteResult { ok: false, text: "", error: "connection refused" })
+        let r_err = ctrl.handle_rpc_json(
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"rewrite.test\",\"params\":{\"endpoint\":\"http://localhost:8080/v1\",\"model\":\"mistral:7b\"}}"
+        )
+        assert r_err.contains("\"ok\":false")
+        assert r_err.contains("\"error\":\"connection refused\"")
+        assert r_err.contains("\"latencyMs\":")
+        let req_err = FakeHostCtrl.last_rewrite_request()
+        assert req_err.0 == "http://localhost:8080/v1"
+        assert req_err.1 == "mistral:7b"
+    }
+}
+
+test "dictate.command hotkey triggers one-shot Local Rewrite and resets on commit or cancel" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        assert !ctrl.store.settings.rewrite_config.enabled
+
+        FakeAsrCtrl.set_next_final_text("um fix the typo in readme")
+        FakeHostCtrl.set_next_rewrite_result(RewriteResult {
+            ok: true
+            text: "Fix the typo in README.md."
+            error: ""
+        })
+
+        // Press macOS default `dictate.command` chord (AltLeft + ShiftLeft + Space) to start
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "AltLeft", timestamp_ms: 100u64 })
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "ShiftLeft", timestamp_ms: 105u64 })
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "Space", timestamp_ms: 110u64 })
+        ctrl.tick(110u64)
+        assert FakeHostCtrl.audio_running()
+
+        // Release chord keys
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: false, key_code: "Space", timestamp_ms: 150u64 })
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: false, key_code: "ShiftLeft", timestamp_ms: 155u64 })
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: false, key_code: "AltLeft", timestamp_ms: 160u64 })
+        ctrl.tick(160u64)
+        assert FakeHostCtrl.audio_running()
+
+        // Press `dictate.command` chord again to stop & commit with one-shot rewrite
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "AltLeft", timestamp_ms: 500u64 })
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "ShiftLeft", timestamp_ms: 505u64 })
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "Space", timestamp_ms: 510u64 })
+        ctrl.tick(510u64)
+
+        assert !FakeHostCtrl.audio_running()
+        assert FakeHostCtrl.rewrite_start_calls() == 1u64
+        assert ctrl.store.history.len() == 1u64
+        assert ctrl.store.history[0u64].raw_text == "um fix the typo in readme"
+        assert ctrl.store.history[0u64].cleaned_text == "Fix the typo in README.md."
+
+        // Release chord keys before next utterance
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: false, key_code: "Space", timestamp_ms: 550u64 })
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: false, key_code: "ShiftLeft", timestamp_ms: 555u64 })
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: false, key_code: "AltLeft", timestamp_ms: 560u64 })
+        ctrl.tick(560u64)
+
+        // Subsequent normal dictation must NOT trigger rewrite (one-shot flag was reset)
+        FakeAsrCtrl.set_next_final_text("plain follow up")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
+        assert FakeHostCtrl.rewrite_start_calls() == 1u64
+        assert ctrl.store.history[0u64].cleaned_text == "Plain follow up"
+
+        // Starting via `dictate.command` and cancelling via Escape also resets the one-shot flag
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "AltLeft", timestamp_ms: 700u64 })
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "ShiftLeft", timestamp_ms: 705u64 })
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "Space", timestamp_ms: 710u64 })
+        ctrl.tick(710u64)
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: false, key_code: "Space", timestamp_ms: 720u64 })
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: false, key_code: "ShiftLeft", timestamp_ms: 725u64 })
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: false, key_code: "AltLeft", timestamp_ms: 730u64 })
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "Escape", timestamp_ms: 740u64 })
+        ctrl.tick(740u64)
+        assert !FakeHostCtrl.audio_running()
+
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
+        assert FakeHostCtrl.rewrite_start_calls() == 1u64
+    }
+}
+
+test "W2-B1.1: init migrates 0.1.0 settings, preload_models is idempotent, setLanguage and flipLanguage warm-load packs" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        std.sys.Fs.write("/bloodhush-app-data/models/fa.tzf", std.bytes.of_str("TZF-FA"))?
+        // Seed legacy 0.1.0 settings without `dictate.flipLanguage` and with custom clipboardRestoreMs 180
+        std.sys.Fs.write(
+            "/bloodhush-app-data/settings.json",
+            std.bytes.of_str("{\"schemaVersion\":\"0.1.0\",\"ui\":{\"clipboardRestoreMs\":180,\"secondaryLanguage\":\"fa\"},\"activeLangSetting\":\"en\",\"shortcuts\":[{\"actionId\":\"dictate.primary\",\"mode\":\"hold\",\"keys\":[\"AltLeft\"],\"displayLabel\":\"Custom Hold\"}]}"),
+        )?
+
+        let ctrl = LedeController.init()?
+        assert ctrl.store.settings.schema_version == core_protocol.SCHEMA_VERSION
+        assert ctrl.store.settings.ui.clipboard_restore_ms == 180u32
+        let has_flip = for kb in ctrl.store.settings.shortcuts {
+            if kb.action_id == "dictate.flipLanguage" { break true }
+        } else {
+            false
+        }
+        assert has_flip
+        // Custom user binding was preserved and migration persisted to disk
+        let reopened = core_store.LocalStore.open(DesktopHost.app_data_dir(), core_protocol.Platform.Macos)?
+        assert reopened.settings.schema_version == core_protocol.SCHEMA_VERSION
+        assert reopened.settings.shortcuts[0u64].display_label == "Custom Hold"
+
+        // preload_models loads active + secondary packs once (idempotent)
+        ctrl.preload_models()
+        let loaded1 = FakeAsrCtrl.loaded_packs()
+        assert loaded1.contains("en-ru-uk")
+        assert loaded1.contains("fa")
+        ctrl.preload_models()
+        assert FakeAsrCtrl.loaded_packs().len() == loaded1.len()
+
+        // Unload `fa`, then flipLanguage switches en <-> fa and warm-loads `fa`
+        AsrEngine.unload_model("fa")
+        let flip1 = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictation.flipLanguage\",\"params\":{}}")
+        assert flip1.contains("\"activeLang\":\"fa\"")
+        assert flip1.contains("\"secondaryLang\":\"en\"")
+        assert flip1.contains("\"rtl\":true")
+        assert FakeAsrCtrl.loaded_packs().contains("fa")
+
+        // setLanguage back to en warm-loads en-ru-uk
+        AsrEngine.unload_model("en-ru-uk")
+        let r_set = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"dictation.setLanguage\",\"params\":{\"lang\":\"en\"}}")
+        assert r_set.contains("\"ok\":true")
+        assert FakeAsrCtrl.loaded_packs().contains("en-ru-uk")
+    }
+}
+
+test "W2-B1.2: tail PCM drain, 64 ctx_phrases, vad_prob, LID suggestion, EOU auto-commit, O(1) stable_text, priority gate, mic state & earcons" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        std.sys.Fs.write("/bloodhush-app-data/models/tinylid.bin", std.bytes.of_str("LID"))?
+        let ctrl = LedeController.init()?
+
+        // Insert 70 dictionary terms -> session config must cap ctx_phrases at 64
+        for i in 0u64..70u64 {
+            let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictionary.upsertTerm\",\"params\":{\"spoken\":\"s${i}\",\"replacement\":\"Term${i}\"}}")
+        }
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"dictation.setLanguage\",\"params\":{\"lang\":\"en\"}}")
+        FakeHostCtrl.set_audio_start_resolved_id(.Some("usb-mic"))
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"dictation.start\",\"params\":{\"source\":\"meeting\"}}")
+        assert ctrl.audio.effective_mic_id == "usb-mic"
+        assert FakeHostCtrl.tray_status() == TrayStatus.Meeting
+        assert FakeAsrCtrl.last_ctx_phrases().len() == 64u64
+
+        // Connecting -> Live transition emits audio.mic_connecting and updates snapshot
+        FakeHostCtrl.clear_outbound_messages()
+        FakeHostCtrl.set_audio_capture_state(AUDIO_STATE_CONNECTING)
+        ctrl.tick(20u64)
+        assert ctrl.dictation.mic_connecting
+        let saw_connecting = for m in FakeHostCtrl.outbound_messages() {
+            if m.contains("\"method\":\"audio.mic_connecting\"") && m.contains("\"connecting\":true") { break true }
+        } else {
+            false
+        }
+        assert saw_connecting
+
+        // Enqueue a file job while dictating -> live-dictation priority gate pauses it!
+        FakeAsrCtrl.set_next_file_text("paused file")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"file.enqueue\",\"params\":{\"paths\":[\"/tmp/p.wav\"],\"lang\":\"en\"}}")
+        FakeHostCtrl.set_audio_capture_state(AUDIO_STATE_LIVE)
+        FakeHostCtrl.clear_outbound_messages()
+        FakeAsrCtrl.set_next_step(AsrStepResult {
+            words: [core_protocol.WordTimestamp { text: "Hello", start_ms: 0u64, end_ms: 200u64 }]
+            vad_prob: .Some(0.80f32)
+        })
+        FakeHostCtrl.push_pcm_samples([0.1f32, 0.2f32])
+        ctrl.tick(60u64)
+        assert !ctrl.dictation.mic_connecting
+        assert ctrl.dictation.final_text == "Hello"
+        assert ctrl.store.history.len() == 0u64 // file job paused during active dictation
+        let saw_vad = for m in FakeHostCtrl.outbound_messages() {
+            if m.contains("\"method\":\"audio.spectrum\"") && m.contains("\"vad\":204") { break true }
+        } else {
+            false
+        }
+        assert saw_vad
+
+        // Stall recovery restarts audio once seamlessly
+        let starts_before_stall = FakeHostCtrl.audio_start_calls()
+        FakeHostCtrl.set_audio_capture_state(AUDIO_STATE_STALLED)
+        ctrl.tick(100u64)
+        assert FakeHostCtrl.audio_start_calls() == starts_before_stall + 1u64
+        assert FakeHostCtrl.audio_running()
+
+        // Push tail PCM that has NOT been ticked yet, then commit -> tail PCM is drained & fin delta words merge!
+        FakeHostCtrl.push_pcm_samples([0.3f32, 0.4f32, 0.5f32])
+        FakeAsrCtrl.set_next_step(AsrStepResult {
+            words: [core_protocol.WordTimestamp { text: "tail", start_ms: 200u64, end_ms: 400u64 }]
+        })
+        FakeAsrCtrl.set_next_finish(AsrFinishResult {
+            text: "word"
+            words: [core_protocol.WordTimestamp { text: "word", start_ms: 400u64, end_ms: 600u64 }]
+            replaced: false
+        })
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
+        assert FakeAsrCtrl.samples_pushed() == 5u64
+        assert ctrl.store.history[0u64].raw_text == "Hello tail word"
+
+        // Next tick after dictation ends processes the previously paused file job
+        ctrl.tick(150u64)
+        assert ctrl.store.history.len() == 2u64
+
+        // EOU auto-commit + TinyLID suggestion
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"asr.setConfig\",\"params\":{\"eouAutoCommit\":true,\"eouThreshold\":0.85,\"lidCandidates\":[\"en\"]}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"dictation.setLanguage\",\"params\":{\"lang\":\"auto\"}}")
+        FakeAsrCtrl.set_voiced_samples_override(.Some(20_000u64))
+        FakeAsrCtrl.set_next_lid_detailed(.Some(LidDetailedResult {
+            restricted_lang: .Some("en")
+            restricted_prob: 0.78f32
+            unrestricted_lang: .Some("fr")
+            unrestricted_prob: 0.94f32
+        }))
+        FakeAsrCtrl.set_next_step(AsrStepResult {
+            words: [core_protocol.WordTimestamp { text: "Done.", start_ms: 0u64, end_ms: 300u64 }]
+            eou_prob: .Some(0.91f32)
+        })
+        FakeAsrCtrl.set_next_finish(AsrFinishResult { text: "", words: [], replaced: false })
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        FakeHostCtrl.push_pcm_samples([0.2f32, 0.2f32])
+        ctrl.tick(400u64)
+        assert ctrl.dictation.lid_suggestion is .Some(_)
+        assert !FakeHostCtrl.audio_running() // auto-committed via EOU!
+        assert ctrl.dictation.phase == core_protocol.DictationPhase.Committed
+        assert FakeHostCtrl.earcons_played().len() >= 4u64
+    }
+}
+
+test "W2-B1.3: non-blocking PendingRewrite (Cleaning, Escape/dictation.cancel, focus-drift downgrade), SecureInput & shutdown" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"rewrite.setConfig\",\"params\":{\"enabled\":true,\"endpoint\":\"http://127.0.0.1:11434/v1\",\"model\":\"llama3.2:3b\"}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ui.setPreferences\",\"params\":{\"keepOnClipboard\":true}}")
+
+        // 1. Pending rewrite cancelled immediately by Escape key while in Cleaning
+        FakeAsrCtrl.set_next_final_text("cancel me")
+        FakeHostCtrl.set_rewrite_poll_queue([.None, .Some("should not commit")])
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
+        assert ctrl.dictation.phase == core_protocol.DictationPhase.Cleaning
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "Escape", timestamp_ms: 100u64 })
+        ctrl.tick(100u64)
+        assert ctrl.dictation.phase == core_protocol.DictationPhase.Cancelled
+        assert ctrl.store.history.len() == 0u64
+
+        // 2. Pending rewrite cancelled via dictation.cancel RPC
+        FakeHostCtrl.set_rewrite_poll_queue([.None])
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
+        assert ctrl.dictation.phase == core_protocol.DictationPhase.Cleaning
+        let rc = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"dictation.cancel\",\"params\":{}}")
+        assert rc.contains("\"ok\":true")
+        assert ctrl.dictation.phase == core_protocol.DictationPhase.Cancelled
+
+        // 3. Focus drift during rewrite -> downgraded to ClipboardOnly with notice, zero paste into new app!
+        FakeHostCtrl.set_active_app(ActiveAppInfo { app_id: "com.apple.Notes", app_name: "Notes" })
+        FakeHostCtrl.set_rewrite_poll_queue([.None, .Some("Rewritten text.")])
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
+        ctrl.tick(200u64) // still pending
+        assert ctrl.dictation.phase == core_protocol.DictationPhase.Cleaning
+        FakeHostCtrl.set_active_app(ActiveAppInfo { app_id: "com.apple.Terminal", app_name: "Terminal" })
+        ctrl.tick(250u64) // completes with focus drift!
+        assert ctrl.clipboard_only_notice == .Some("App changed during rewrite · Copied")
+        assert FakeHostCtrl.injected_texts().len() == 0u64
+        assert FakeHostCtrl.clipboard_texts() == ["Rewritten text."]
+        assert ctrl.store.history.len() == 1u64
+
+        // 4. SecureInput + keepOnClipboard forwarding
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"rewrite.setConfig\",\"params\":{\"enabled\":false}}")
+        FakeHostCtrl.set_inject_outcome(InjectOutcome {
+            injected: false
+            clipboard_only: true
+            kind: core_protocol.InjectionOutcomeKind.SecureInput
+            notice: .None
+        })
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
+        assert FakeHostCtrl.last_keep_on_clipboard()
+        assert ctrl.clipboard_only_notice == .Some("Secure Input · Copied")
+
+        // 5. shutdown() cancels active audio, file jobs (cleans uploads), and calls AsrEngine.shutdown_all()
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"file.enqueue\",\"params\":{\"paths\":[\"/tmp/up.wav\"],\"lang\":\"en\"}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        ctrl.shutdown()
+        assert !FakeHostCtrl.audio_running()
+        assert FakeAsrCtrl.shutdown_all_calls() == 1u64
+        assert FakeHostCtrl.cleaned_uploads().contains("/tmp/up.wav")
+    }
+}
+
+test "W2-B1.4: next_poll_timeout_ms adaptive tiers, tick_permissions backoff & TCC mid-session re-poll, active_app(true) on start" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+
+        // Fully idle with all permissions granted -> 30000ms
+        assert ctrl.next_poll_timeout_ms(0u64) == 30_000u32
+
+        // Queued file job -> 1ms
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"file.enqueue\",\"params\":{\"paths\":[\"/tmp/a.wav\"],\"lang\":\"en\"}}")
+        assert ctrl.next_poll_timeout_ms(0u64) == 1u32
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"file.cancel\",\"params\":{\"jobId\":\"job-1\"}}")
+        ctrl.tick(10u64)
+        assert ctrl.next_poll_timeout_ms(10u64) == 30_000u32
+
+        // Active dictation -> 16ms, and dictation.start calls active_app(true)
+        let before_refresh = FakeHostCtrl.active_app_force_refresh_calls()
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        assert FakeHostCtrl.active_app_force_refresh_calls() == before_refresh + 1u64
+        assert ctrl.next_poll_timeout_ms(20u64) == 16u32
+
+        // Commit with auto-shown HUD -> short debounce 100ms until HUD hides
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
+        assert ctrl.next_poll_timeout_ms(20u64) == 100u32
+        ctrl.tick(HUD_COMMIT_HIDE_DELAY_MS + 20u64)
+        assert ctrl.next_poll_timeout_ms(HUD_COMMIT_HIDE_DELAY_MS + 20u64) == 30_000u32
+
+        // Mid-session TCC failure (audio_start PermissionDenied) re-polls permissions immediately & emits permissions.changed
+        FakeHostCtrl.clear_outbound_messages()
+        FakeHostCtrl.set_audio_start_fail(.Some(HostError.PermissionDenied))
+        FakeHostCtrl.set_permissions(core_protocol.PermissionsSnapshot {
+            microphone: core_protocol.PermissionState.Denied
+            accessibility: core_protocol.PermissionState.Granted
+            input_monitoring: core_protocol.PermissionState.Granted
+            system_audio: core_protocol.PermissionState.NotDetermined
+            wayland_global_shortcuts: core_protocol.PermissionState.NotApplicable
+        })
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        assert ctrl.permissions.microphone == core_protocol.PermissionState.Denied
+        let saw_perm = for m in FakeHostCtrl.outbound_messages() {
+            if m.contains("\"method\":\"permissions.changed\"") && m.contains("\"microphone\":\"denied\"") { break true }
+        } else {
+            false
+        }
+        assert saw_perm
+
+        // Permission polling backs off across unchanged polls (1s -> 1s -> 2s -> 4s)
+        ctrl.tick(10_000u64) // poll 1 -> unchanged=1 (1s)
+        ctrl.tick(11_000u64) // poll 2 -> unchanged=2 (2s)
+        FakeHostCtrl.set_permissions(core_protocol.PermissionsSnapshot {
+            microphone: core_protocol.PermissionState.Granted
+            accessibility: core_protocol.PermissionState.Granted
+            input_monitoring: core_protocol.PermissionState.Granted
+            system_audio: core_protocol.PermissionState.NotDetermined
+            wayland_global_shortcuts: core_protocol.PermissionState.NotApplicable
+        })
+        ctrl.tick(12_000u64) // throttled (< 11000 + 2000)
+        assert ctrl.permissions.microphone == core_protocol.PermissionState.Denied
+        ctrl.tick(13_000u64) // polled at 11000 + 2000 -> detected!
+        assert ctrl.permissions.microphone == core_protocol.PermissionState.Granted
+    }
+}
+
+test "W2-B1.5: history.export rejects external destPath and writes only via saveDialog: true" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        FakeAsrCtrl.set_next_final_text("export safety test")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
+
+        // External destPath MUST be rejected with RPC_INVALID_PARAMS (-32602) and zero disk write
+        let r_bad = ctrl.handle_rpc_json(
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"history.export\",\"params\":{\"id\":\"tr-1\",\"format\":\"txt\",\"destPath\":\"/etc/pwn.txt\"}}"
+        )
+        assert r_bad.contains("-32602")
+        assert !(std.sys.Fs.exists("/etc/pwn.txt") ?? false)
+
+        // saveDialog: true with cancelled native sheet writes nothing & returns cancelled: true
+        FakeHostCtrl.set_next_save_dialog_path(.None)
+        let r_cancel = ctrl.handle_rpc_json(
+            "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"history.export\",\"params\":{\"id\":\"tr-1\",\"format\":\"md\",\"saveDialog\":true}}"
+        )
+        assert r_cancel.contains("\"cancelled\":true")
+        assert !r_cancel.contains("\"path\":")
+
+        // saveDialog: true with chosen path writes the exported file cleanly
+        std.sys.Fs.make_dir_all("/exports")?
+        FakeHostCtrl.set_next_save_dialog_path(.Some("/exports/note.md"))
+        let r_ok = ctrl.handle_rpc_json(
+            "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"history.export\",\"params\":{\"id\":\"tr-1\",\"format\":\"md\",\"saveDialog\":true}}"
+        )
+        assert r_ok.contains("\"cancelled\":false")
+        assert r_ok.contains("\"/exports/note.md\"")
+        assert std.sys.Fs.exists("/exports/note.md")?
+    }
+}
+
+test "W2-B1.6: loopback rewrite fence, 14-route ui.openStudio allowlist, restore clamp 50..=5000 & system.setLaunchAtLogin" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+
+        // Pure policy helper checks
+        assert clamp_restore_delay_ms(0u64) == 50u32
+        assert clamp_restore_delay_ms(49u64) == 50u32
+        assert clamp_restore_delay_ms(300u64) == 300u32
+        assert clamp_restore_delay_ms(9999u64) == 5000u32
+        assert validate_rewrite_endpoint("http://127.0.0.1:11434/v1")
+        assert validate_rewrite_endpoint("http://localhost:8080/v1")
+        assert validate_rewrite_endpoint("http://[::1]:11434/v1")
+        assert !validate_rewrite_endpoint("https://api.openai.com/v1")
+        assert !validate_rewrite_endpoint("http://10.0.0.5:11434/v1")
+
+        // ui.setPreferences clamps clipboardRestoreMs into 50..=5000
+        let r_low = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ui.setPreferences\",\"params\":{\"clipboardRestoreMs\":5}}")
+        assert r_low.contains("\"clipboardRestoreMs\":50")
+        let r_high = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ui.setPreferences\",\"params\":{\"clipboardRestoreMs\":99999}}")
+        assert r_high.contains("\"clipboardRestoreMs\":5000")
+
+        // rewrite.setConfig & rewrite.test reject non-loopback endpoints with -32602 (0 host calls)
+        let r_cfg_bad = ctrl.handle_rpc_json(
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"rewrite.setConfig\",\"params\":{\"enabled\":true,\"endpoint\":\"https://api.openai.com/v1\",\"model\":\"gpt-4\"}}"
+        )
+        assert r_cfg_bad.contains("-32602")
+        let r_test_bad = ctrl.handle_rpc_json(
+            "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"rewrite.test\",\"params\":{\"endpoint\":\"http://evil.example.com/v1\",\"model\":\"x\"}}"
+        )
+        assert r_test_bad.contains("-32602")
+        assert FakeHostCtrl.rewrite_calls() == 0u64
+
+        // Hand-tampered non-loopback endpoint in settings is also skipped on commit (zero rewrite_start calls)
+        ctrl.store.settings.rewrite_config.enabled = true
+        ctrl.store.settings.rewrite_config.endpoint = "https://remote.example.com/v1"
+        FakeAsrCtrl.set_next_final_text("local only text")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
+        assert FakeHostCtrl.rewrite_start_calls() == 0u64
+        assert ctrl.store.history.len() == 1u64
+
+        // 14-route ui.openStudio allowlist (incl. profiles + settings subroutes) & rejection of disallowed routes
+        let ok_routes: Vec<str> = [
+            "/capture", "/dictate", "/history", "/models", "/languages",
+            "/appearance", "/style", "/settings", "/shortcuts", "/dictionary",
+            "/profiles", "/settings/general", "/settings/shortcuts", "/settings/profiles", "/settings/vocabulary",
+        ]
+        for rt in ok_routes {
+            let r = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ui.openStudio\",\"params\":{\"route\":\"$rt\"}}")
+            assert r.contains("\"ok\":true")
+        }
+        assert FakeHostCtrl.opened_studio_routes().len() == ok_routes.len()
+        let bad_routes: Vec<str> = ["javascript:alert(1)", "//evil.com", "/../etc/passwd", "/unknown", "http://127.0.0.1"]
+        for br in bad_routes {
+            let r = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"ui.openStudio\",\"params\":{\"route\":\"$br\"}}")
+            assert r.contains("-32602")
+        }
+        assert FakeHostCtrl.opened_studio_routes().len() == ok_routes.len()
+
+        // ui.setPreferences must NOT silently mutate ui.launch_at_login without OS sync
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":81,\"method\":\"ui.setPreferences\",\"params\":{\"launchAtLogin\":true}}")
+        assert !ctrl.store.settings.ui.launch_at_login
+        assert FakeHostCtrl.launch_at_login_calls().len() == 0u64
+
+        // system.setLaunchAtLogin toggles host login item and persists ui.launch_at_login
+        let r_on = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"system.setLaunchAtLogin\",\"params\":{\"enabled\":true}}")
+        assert r_on.contains("\"ok\":true") && r_on.contains("\"launchAtLogin\":true") && r_on.contains("\"status\":1")
+        assert ctrl.store.settings.ui.launch_at_login
+        let r_off = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"system.setLaunchAtLogin\",\"params\":{\"enabled\":false}}")
+        assert r_off.contains("\"ok\":true") && r_off.contains("\"launchAtLogin\":false") && r_off.contains("\"status\":0")
+        assert !ctrl.store.settings.ui.launch_at_login
+        assert FakeHostCtrl.launch_at_login_calls() == [true, false]
+    }
+}
+
+test "W2-B1.7: snapshot caps history to 50, emits supportedMediaExtensions/nativeEarcons/commitLatencyMs, cleans uploads & preserves RPC target IDs" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+
+        // Append 60 history records -> state.getSnapshot caps `history` to 50 while store holds all 60
+        for i in 0u64..60u64 {
+            ctrl.store.append_transcript(core_protocol.TranscriptRecord {
+                id: "tr-seed-${i}"
+                created_at_ms: 1000u64 + i
+                duration_ms: 500u64
+                source: "mic"
+                lang: "en"
+                raw_text: "row ${i}"
+                cleaned_text: "row ${i}"
+                word_count: 2u64
+            })?
+        }
+        let snap_s = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":\"studio-1\",\"method\":\"state.getSnapshot\",\"params\":{}}")
+        assert snap_s.contains("\"id\":\"studio-1\"")
+        assert snap_s.contains("\"nativeEarcons\":true")
+        assert snap_s.contains("\"supportedMediaExtensions\":[\"wav\",\"mp3\",\"m4a\"")
+        let snap_val = std.json.Value.parse(snap_s)?
+        let hist_len = snap_val.get("result")?.get("history")?.len()
+        assert hist_len == 50u64
+        assert ctrl.store.history.len() == 60u64
+
+        // HUD-targeted RPC preserves `"id":"hud-1"`, commit emits `commitLatencyMs`, and spectrum emits `audio.spectrum`
+        FakeAsrCtrl.set_next_final_text("latency check")
+        let r_hud = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":\"hud-1\",\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        assert r_hud.contains("\"id\":\"hud-1\"")
+        FakeHostCtrl.clear_outbound_messages()
+        ctrl.tick(50u64)
+        let r_stop = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":\"hud-2\",\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
+        assert r_stop.contains("\"id\":\"hud-2\"") && r_stop.contains("\"commitLatencyMs\":")
+        let saw_final_latency = for m in FakeHostCtrl.outbound_messages() {
+            if m.contains("\"method\":\"dictation.final\"") && m.contains("\"commitLatencyMs\":") { break true }
+        } else {
+            false
+        }
+        let saw_spectrum = for m in FakeHostCtrl.outbound_messages() {
+            if m.contains("\"method\":\"audio.spectrum\"") { break true }
+        } else {
+            false
+        }
+        assert saw_final_latency && saw_spectrum
+
+        // File job calls cleanup_upload on finish AND on cancel
+        FakeAsrCtrl.set_next_file_text("done upload")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"file.enqueue\",\"params\":{\"paths\":[\"/uploads/done.wav\",\"/uploads/cancel.wav\"],\"lang\":\"en\"}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"file.cancel\",\"params\":{\"jobId\":\"job-2\"}}")
+        ctrl.tick(200u64)
+        let cleaned = FakeHostCtrl.cleaned_uploads()
+        assert cleaned.contains("/uploads/done.wav")
+        assert cleaned.contains("/uploads/cancel.wav")
+
+        // Linux platform emits nativeEarcons: false and ["wav"] supportedMediaExtensions
+        FakeHostCtrl.set_platform(core_protocol.Platform.LinuxWayland, false)
+        let ctrl_linux = LedeController.init()?
+        let snap_linux = ctrl_linux.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":22,\"method\":\"state.getSnapshot\",\"params\":{}}")
+        assert snap_linux.contains("\"nativeEarcons\":false")
+        assert snap_linux.contains("\"supportedMediaExtensions\":[\"wav\"]")
+    }
+}
+
+test "W4-B1: Option<f32> vad_prob clears on Some(0.0) and preserves on None; focus-drift respects InjectionMode.None" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictation.setLanguage\",\"params\":{\"lang\":\"en\"}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+
+        // 1. Speech tick sets last_asr_vad_prob = 0.80 -> spectrum emits vad:204
+        FakeHostCtrl.clear_outbound_messages()
+        FakeAsrCtrl.set_next_step(AsrStepResult {
+            words: [core_protocol.WordTimestamp { text: "Speech", start_ms: 0u64, end_ms: 200u64 }]
+            vad_prob: .Some(0.80f32)
+        })
+        FakeHostCtrl.push_pcm_samples([0.1f32, 0.2f32])
+        ctrl.tick(50u64)
+        let saw_204 = for m in FakeHostCtrl.outbound_messages() {
+            if m.contains("\"method\":\"audio.spectrum\"") && m.contains("\"vad\":204") { break true }
+        } else {
+            false
+        }
+        assert saw_204
+
+        // 2. Tick with vad_prob == .None preserves previous VAD probability (204)
+        FakeHostCtrl.clear_outbound_messages()
+        FakeAsrCtrl.set_next_step(AsrStepResult {
+            vad_prob: .None
+        })
+        FakeHostCtrl.push_pcm_samples([0.1f32, 0.2f32])
+        ctrl.tick(100u64)
+        let preserved_204 = for m in FakeHostCtrl.outbound_messages() {
+            if m.contains("\"method\":\"audio.spectrum\"") && m.contains("\"vad\":204") { break true }
+        } else {
+            false
+        }
+        assert preserved_204
+
+        // 3. Tick with explicit silence vad_prob == .Some(0.0f32) (and no partial/commit) zeroes VAD (0)
+        FakeHostCtrl.clear_outbound_messages()
+        FakeAsrCtrl.set_next_step(AsrStepResult {
+            vad_prob: .Some(0.0f32)
+        })
+        FakeHostCtrl.push_pcm_samples([0.0f32, 0.0f32])
+        ctrl.tick(150u64)
+        let cleared_0 = for m in FakeHostCtrl.outbound_messages() {
+            if m.contains("\"method\":\"audio.spectrum\"") && m.contains("\"vad\":0") { break true }
+        } else {
+            false
+        }
+        assert cleared_0
+
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"dictation.cancel\",\"params\":{}}")
+
+        // 4. Focus drift when active profile has InjectionMode.None skips BOTH paste and clipboard copy
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"profile.upsert\",\"params\":{\"id\":\"silent-prof\",\"name\":\"Silent\",\"matchApps\":[\"com.example.SilentApp\"],\"injectionMode\":\"none\"}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"rewrite.setConfig\",\"params\":{\"enabled\":true,\"endpoint\":\"http://127.0.0.1:11434/v1\",\"model\":\"llama3.2:3b\"}}")
+        FakeHostCtrl.set_active_app(ActiveAppInfo { app_id: "com.example.SilentApp", app_name: "SilentApp" })
+        FakeAsrCtrl.set_next_final_text("raw note")
+        FakeHostCtrl.set_rewrite_poll_queue([.None, .Some("Rewritten note.")])
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
+        ctrl.tick(200u64)
+        FakeHostCtrl.set_active_app(ActiveAppInfo { app_id: "com.apple.Terminal", app_name: "Terminal" })
+        ctrl.tick(250u64)
+        assert FakeHostCtrl.injected_texts().len() == 0u64
+        assert FakeHostCtrl.clipboard_texts().len() == 0u64
+        assert ctrl.clipboard_only_notice is .None
+    }
+}
+
+test "open answers without system services; the first RPC sees the real permissions, devices and app" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        FakeHostCtrl.set_permissions(core_protocol.PermissionsSnapshot {
+            microphone: core_protocol.PermissionState.Granted
+            accessibility: core_protocol.PermissionState.Granted
+            input_monitoring: core_protocol.PermissionState.Granted
+            system_audio: core_protocol.PermissionState.Denied
+        })
+        FakeHostCtrl.set_active_app(ActiveAppInfo { app_id: "com.apple.mail", app_name: "Mail" })
+        let ctrl = LedeController.open()?
+        assert FakeHostCtrl.hotkey_register_calls() == 1u64
+        assert ctrl.permissions.microphone == core_protocol.PermissionState.NotDetermined
+        assert ctrl.audio.mic_devices.len() == 0u64
+
+        let snap = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"state.getSnapshot\",\"params\":{}}")
+        assert snap.contains("\"microphone\":\"granted\"")
+        assert snap.contains("com.apple.mail")
+        assert ctrl.permissions.system_audio == core_protocol.PermissionState.Denied
+        assert ctrl.audio.mic_devices.len() == DesktopHost.list_audio_devices().len()
+    }
+}
+
+test "models load after the first page had time to draw, or at a fixed latest time" {
+    assert !preload_due(100u64, 0u64, .None)
+    assert !preload_due(300u64, 0u64, .Some(100u64))
+    assert preload_due(350u64, 0u64, .Some(100u64))
+    assert preload_due(1_500u64, 0u64, .None)
+}
+
+test "preload leaves TinyLID on disk while the language is fixed" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        std.sys.Fs.write("/bloodhush-app-data/models/tinylid.bin", std.bytes.of_str("LID"))?
+        let ctrl = LedeController.open()?
+        ctrl.dictation.active_lang_setting = "en"
+        ctrl.preload_models()
+        let fixed = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"models.inspectLoaded\",\"params\":{}}")
+        assert fixed.contains("\"lidReady\":false")
+
+        // Switching to auto loads it with the next dictation
+        ctrl.dictation.active_lang_setting = "auto"
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        let auto = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"models.inspectLoaded\",\"params\":{}}")
+        assert auto.contains("\"lidReady\":true")
+    }
+}
+
+test "dictation opens the microphone before it asks for the window title" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        FakeHostCtrl.set_audio_start_fail(.Some(HostError.PermissionDenied))
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        assert FakeHostCtrl.active_app_force_refresh_calls() == 0u64
+        FakeHostCtrl.set_audio_start_fail(.None)
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        assert FakeHostCtrl.active_app_force_refresh_calls() == 1u64
+    }
+}

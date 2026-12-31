@@ -1,0 +1,1381 @@
+/* ==========================================================================
+   Floating HUD — 6 Live Presets + Custom UI Builder Overrides
+   Translucent Mac glass with 1px hairlines. Crimson is reserved for live audio,
+   the primary action and errors.
+   ========================================================================== */
+
+@layer presets {
+  body.hud-window {
+    background: transparent;
+    overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 12px;
+  }
+  body.hud-window[data-hud-preset="notch-island"] {
+    align-items: flex-start;
+    padding-block-start: 0;
+  }
+
+  .hud-surface {
+    background: var(--hud-bg-opaque);
+    color: var(--ink-primary);
+    box-shadow: var(--hud-shadow);
+    position: relative;
+  }
+  @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+    [data-transparency="on"] .hud-surface {
+      background: var(--hud-bg);
+      -webkit-backdrop-filter: blur(var(--hud-blur)) saturate(180%);
+      backdrop-filter: blur(var(--hud-blur)) saturate(180%);
+    }
+  }
+
+  .hud-root {
+    --hud-energy: 0;
+    --hud-avail: 100vw;
+    --hud-spring: cubic-bezier(0.22, 1.2, 0.36, 1);
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    max-inline-size: 100%;
+    font-family: var(--font-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif);
+    letter-spacing: 0;
+    transition: transform var(--dur-morph) var(--ease-out-expo), opacity var(--dur-fast) ease;
+  }
+  .hud-root .mono,
+  .hud-timer {
+    font-family: var(--font-mono, "SF Mono", ui-monospace, Menlo, monospace);
+    font-variant-numeric: tabular-nums lining-nums;
+  }
+  /* The overlay window leaves a 12px margin around the HUD: keep shadows inside it so they never cut off square */
+  body.hud-window .hud-root {
+    --hud-drop: 0 2px 10px rgba(0, 0, 0, 0.32);
+    --hud-shadow: 0 2px 10px rgba(0, 0, 0, 0.32), var(--specular-strong);
+  }
+
+  /* Resolve widths against the Studio live stage when there is one; hud.html has no container, so cqi = viewport */
+  @supports (inline-size: 1cqi) {
+    .hud-root { --hud-avail: 100cqi; }
+  }
+
+  /* Theme palettes. Kept above the Custom HUD block: both have the same specificity, so its accent and blur still win. */
+  [data-theme="blood"] .hud-root {
+    --hud-bg-rgb: 10 10 10;
+    --hud-bg: rgba(10, 10, 10, 0.94);
+    --hud-bg-opaque: #0a0a0a;
+    --hud-border: #2a2a2a;
+    --hud-drop: 0 12px 30px rgba(0, 0, 0, 0.6);
+    --hud-shadow: 0 12px 30px rgba(0, 0, 0, 0.6), var(--specular-strong);
+    --specular-strong: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+
+    --ink-primary: #f2f2f2;
+    --ink-body: #e3e1dd;
+    --ink-secondary: #a6a6a6;
+    --ink-muted: #8a8a8a;
+    --ink-literal: #d1bc8c;
+    --ink-interim: rgba(242, 242, 242, 0.62);
+
+    --bg-surface: #141414;
+    --bg-elevated: #141414;
+    --bg-subtle: #1c1c1c;
+    --bg-hover: #191919;
+    --bg-active: #242424;
+    --border-subtle: #242424;
+    --border-strong: #363636;
+    --border-hover: #4a4a4a;
+    --ring-focus: #ffffff;
+    --radius-xs: 2px;
+    --radius-sm: 2px;
+    --radius-md: 3px;
+
+    --color-accent: #dc1f3a;
+    --color-accent-hover: #b8162e;
+    --color-accent-ink: #ff4258;
+    --color-accent-soft: rgba(220, 31, 58, 0.14);
+    --color-accent-glow: rgba(220, 31, 58, 0.34);
+    --color-accent-rule: rgba(220, 31, 58, 0.62);
+    --color-on-accent: #ffffff;
+    --color-recording: #dc1f3a;
+    --color-recording-soft: rgba(220, 31, 58, 0.22);
+    --color-danger: #dc1f3a;
+    --color-danger-ink: #ff4258;
+    --color-warning-ink: #d1bc8c;
+  }
+
+  [data-theme="cyberpunk"] .hud-root {
+    --hud-bg-rgb: 10 13 28;
+    --hud-bg: rgba(10, 13, 28, 0.88);
+    --hud-bg-opaque: #0a0d1c;
+    --hud-border: rgba(0, 240, 255, 0.45);
+    --hud-drop: 0 12px 30px rgba(0, 0, 0, 0.62), 0 0 18px rgba(0, 240, 255, 0.16);
+    --hud-shadow: 0 12px 30px rgba(0, 0, 0, 0.62), 0 0 18px rgba(0, 240, 255, 0.16), var(--specular-strong);
+    --specular-strong: inset 0 1px 0 rgba(0, 240, 255, 0.22);
+    --hud-rim-glow: 0 0 22px rgba(255, 42, 133, 0.26);
+    /* Opposite corners cut at 45 degrees; mirrored for RTL below */
+    --hud-chamfer: polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 6px 100%, 0 calc(100% - 6px));
+
+    --ink-primary: #eef6ff;
+    --ink-body: #d6e8f7;
+    --ink-secondary: #92d4e8;
+    --ink-muted: #5f8fa3;
+    --ink-interim: rgba(186, 236, 255, 0.68);
+
+    --bg-surface: #0a0d1c;
+    --bg-elevated: #070914;
+    --bg-subtle: #111733;
+    --bg-hover: rgba(0, 240, 255, 0.07);
+    --bg-active: rgba(0, 240, 255, 0.15);
+    --border-subtle: rgba(0, 240, 255, 0.16);
+    --border-strong: rgba(0, 240, 255, 0.32);
+    --border-hover: rgba(0, 240, 255, 0.55);
+    --ring-focus: #00f0ff;
+    --radius-xs: 2px;
+    --radius-sm: 3px;
+    --radius-md: 4px;
+
+    --color-accent: #fcee0a;
+    --color-accent-hover: #fff44f;
+    --color-accent-ink: #fcee0a;
+    --color-accent-soft: rgba(252, 238, 10, 0.14);
+    --color-accent-glow: rgba(252, 238, 10, 0.3);
+    --color-accent-rule: rgba(252, 238, 10, 0.6);
+    --color-on-accent: #07080f;
+    --color-recording: #ff2a85;
+    --color-recording-soft: rgba(255, 42, 133, 0.24);
+    --color-success: #00f0ff;
+    --color-danger: #ff2a85;
+    --color-danger-ink: #ff6aa8;
+    --color-warning-ink: #fcee0a;
+  }
+  [data-theme="cyberpunk"][dir="rtl"] .hud-root {
+    --hud-chamfer: polygon(6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 6px);
+  }
+  /* Same 12px overlay margin as above: the neon stays inside it */
+  [data-theme="cyberpunk"] body.hud-window .hud-root {
+    --hud-drop: 0 2px 8px rgba(0, 0, 0, 0.5), 0 0 9px rgba(0, 240, 255, 0.2);
+    --hud-shadow: 0 2px 8px rgba(0, 0, 0, 0.5), 0 0 9px rgba(0, 240, 255, 0.2), var(--specular-strong);
+    --hud-rim-glow: 0 0 10px rgba(255, 42, 133, 0.32);
+  }
+
+  /* Custom UI Builder live surface overrides (clamped numeric variables only) */
+  .hud-root[data-custom="true"] {
+    --color-accent: hsl(var(--custom-accent-h, 351) 76% var(--custom-accent-l, 49%));
+    --color-accent-hover: hsl(var(--custom-accent-h, 351) 76% calc(var(--custom-accent-l, 49%) + var(--custom-hover-shift, -6%)));
+    --color-accent-ink: var(--custom-accent-ink, #ff4258);
+    --color-accent-soft: hsl(var(--custom-accent-h, 351) 76% var(--custom-accent-l, 49%) / 0.14);
+    --color-accent-glow: hsl(var(--custom-accent-h, 351) 76% var(--custom-accent-l, 49%) / 0.36);
+    --color-accent-rule: hsl(var(--custom-accent-h, 351) 76% var(--custom-accent-l, 49%) / 0.62);
+    --color-on-accent: var(--custom-on-accent, #ffffff);
+    --color-recording: var(--color-accent);
+    --color-recording-soft: var(--color-accent-soft);
+    --hud-blur: var(--custom-blur, 18px);
+  }
+  .hud-root[data-custom="true"] .hud-custom-target {
+    border-radius: var(--custom-radius, 12px);
+    background: rgb(var(--hud-bg-rgb, 14 14 14) / var(--custom-opacity, 0.92));
+    -webkit-backdrop-filter: blur(var(--custom-blur, 18px)) saturate(180%);
+    backdrop-filter: blur(var(--custom-blur, 18px)) saturate(180%);
+  }
+  .hud-root[data-custom="true"][data-custom-border="none"] .hud-custom-target {
+    border-color: transparent;
+    box-shadow: var(--hud-drop);
+  }
+  .hud-root[data-custom="true"][data-custom-border="none"] .hud-custom-target::before,
+  .hud-root[data-custom="true"][data-custom-border="none"] .hud-custom-target::after {
+    display: none;
+  }
+  .hud-root[data-custom="true"][data-custom-border="hairline"] .hud-custom-target {
+    border-color: var(--hud-border);
+    box-shadow: var(--hud-drop), var(--specular-strong);
+  }
+  .hud-root[data-custom="true"][data-custom-border="double"] .hud-custom-target {
+    border-color: var(--border-strong);
+    box-shadow:
+      var(--hud-drop),
+      0 0 0 2px rgb(var(--hud-bg-rgb)) inset,
+      0 0 0 3px var(--color-accent-rule) inset;
+  }
+  .hud-root[data-custom="true"][data-custom-border="acoustic-glow"] .hud-custom-target {
+    border-color: var(--color-accent-rule);
+    box-shadow:
+      var(--hud-drop),
+      0 0 calc(10px + 14px * var(--hud-energy, 0.45)) var(--color-accent-glow),
+      var(--specular-strong);
+  }
+
+  /* An island stays flush with the bezel and solid black, to match its ears, whatever is dialled in */
+  .hud-root[data-custom="true"] .hud-preset-notch.hud-custom-target {
+    border-start-start-radius: 0;
+    border-start-end-radius: 0;
+    background: #000000;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  /* Live acoustic hairline: one crimson pixel along the lower edge that widens with voice energy */
+  .hud-preset-pill::after,
+  .hud-preset-notch::after,
+  .hud-preset-caption::after,
+  .hud-preset-studio-dock::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    inset-block-end: 0;
+    block-size: 1px;
+    background: linear-gradient(90deg, transparent, var(--color-recording) 28%, var(--color-recording) 72%, transparent);
+    opacity: 0;
+    transform: scaleX(0.2);
+    transition: transform var(--dur-instant) linear, opacity var(--dur-fast) ease;
+    pointer-events: none;
+  }
+  .hud-root[data-phase="listening_speech"] .hud-custom-target::after {
+    opacity: calc(0.3 + 0.55 * var(--hud-energy, 0));
+    transform: scaleX(calc(0.2 + 0.8 * var(--hud-energy, 0)));
+  }
+
+  /* Status dot */
+  .hud-dot {
+    inline-size: 7px;
+    block-size: 7px;
+    border-radius: 50%;
+    background: var(--ink-secondary);
+    flex-shrink: 0;
+  }
+  .hud-root[data-phase="arming"] .hud-dot,
+  .hud-root[data-phase="listening_silence"] .hud-dot,
+  .hud-root[data-phase="listening_speech"] .hud-dot {
+    background: var(--color-recording);
+    box-shadow: 0 0 0 3px var(--color-recording-soft);
+    animation: hud-pulse 1.8s ease-in-out var(--hud-clock, 0ms) infinite;
+  }
+  .hud-root[data-phase="committed"] .hud-dot {
+    background: var(--color-success);
+  }
+  .hud-root[data-phase="error"] .hud-dot {
+    background: var(--color-danger);
+  }
+  @keyframes hud-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.5; }
+  }
+
+  .hud-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding-block: 2px;
+    padding-inline: 8px;
+    border-radius: 9999px;
+    font-size: var(--text-2xs);
+    font-weight: 500;
+    line-height: 1.3;
+    min-block-size: 22px;
+    background: var(--bg-hover);
+    border: 1px solid transparent;
+    color: var(--ink-primary);
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: background-color var(--dur-tactile) ease;
+  }
+  .hud-chip:hover {
+    background: var(--bg-active);
+  }
+  .hud-chip-lang {
+    color: var(--ink-secondary);
+    direction: ltr;
+    unicode-bidi: isolate;
+  }
+  button.hud-chip-lang { cursor: pointer; }
+  button.hud-chip-lang:hover { color: var(--ink-primary); }
+
+  /* End-of-turn arc (Custom UI Builder module) */
+  .hud-eou-arc {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 16px;
+    block-size: 16px;
+    flex-shrink: 0;
+  }
+  .hud-eou-arc .eou-arc-track {
+    stroke: var(--border-strong);
+  }
+  .hud-eou-arc .eou-arc-fill {
+    stroke: var(--ink-secondary);
+    stroke-linecap: round;
+  }
+  .hud-eou-arc[data-eou="ready"] .eou-arc-fill {
+    stroke: var(--color-success);
+  }
+
+  .hud-action-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 26px;
+    block-size: 26px;
+    border-radius: 50%;
+    color: var(--ink-secondary);
+    background: transparent;
+    flex-shrink: 0;
+    transition:
+      transform var(--dur-tactile) var(--ease-out-expo),
+      background-color var(--dur-tactile) ease,
+      color var(--dur-tactile) ease;
+  }
+  .hud-action-btn:hover {
+    background: var(--bg-active);
+    color: var(--ink-primary);
+  }
+  .hud-action-btn:active {
+    transform: scale(0.93);
+  }
+  .hud-action-btn.commit {
+    background: var(--color-accent);
+    color: var(--color-on-accent);
+  }
+  .hud-action-btn.commit:hover {
+    background: var(--color-accent-hover);
+  }
+
+  .hud-timer {
+    font-size: var(--text-xs);
+    color: var(--ink-secondary);
+    min-inline-size: 34px;
+    /* Digits have no descenders: drop them 1px so they sit level with the chips when centred */
+    margin-block-start: 2px;
+    line-height: 1.3;
+    text-align: center;
+    flex-shrink: 0;
+    direction: ltr;
+    unicode-bidi: isolate;
+  }
+
+  .hud-spectrum {
+    display: block;
+    flex-shrink: 0;
+    max-inline-size: 100%;
+  }
+
+  /* Two-pass partial transcript: crisp open (beam-refined) + softer tail (volatile) */
+  .hud-preview-line {
+    font-size: var(--text-sm);
+    color: var(--ink-primary);
+    line-height: 1.6;
+    max-inline-size: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .hud-open-text {
+    color: var(--ink-primary);
+    font-weight: 450;
+  }
+  .hud-tail-text {
+    color: var(--ink-interim);
+    font-style: italic;
+  }
+  /* Arabic script has no italic, and a synthesised slant distorts it */
+  .bidi-text[dir="rtl"] .hud-tail-text { font-style: normal; }
+  .hud-placeholder {
+    color: var(--ink-secondary);
+  }
+
+  /* ========================================================================
+     Preset 1: Glass Pill
+     ======================================================================== */
+  .hud-preset-pill {
+    position: relative;
+    inline-size: max-content;
+    max-inline-size: min(548px, calc(var(--hud-avail) - 24px));
+    border-radius: 9999px;
+    padding-block: 7px;
+    padding-inline: 16px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    border: 1px solid var(--hud-border);
+    overflow: hidden;
+  }
+  /* With a transcript the capsule is two rows tall; a fixed corner keeps the text clear of the curve */
+  .hud-preset-pill.has-preview {
+    min-inline-size: min(410px, calc(var(--hud-avail) - 24px));
+    border-radius: 22px;
+    padding-block: 8px 9px;
+    padding-inline: 16px 10px;
+  }
+  .hud-preset-pill .hud-pill-main {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    inline-size: 100%;
+    min-inline-size: 0;
+  }
+  .hud-preset-pill .hud-pill-divider {
+    block-size: 1px;
+    margin-inline-end: 6px;
+    background: var(--border-subtle);
+  }
+  .hud-preset-pill .hud-preview-line {
+    white-space: nowrap;
+    padding-inline-end: 6px;
+  }
+
+  /* ========================================================================
+     Preset 2: Dynamic Notch
+     Matte #000000 in every theme, flush to top:0, concave SVG shoulder ears.
+     Body + ears + drawer stay inside the fixed 560 x 180 overlay window.
+     ======================================================================== */
+  .hud-preset-notch-wrap {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    max-inline-size: 100%;
+  }
+  .hud-notch-assembly {
+    position: relative;
+    display: inline-flex;
+    align-items: flex-start;
+    justify-content: center;
+    max-inline-size: 100%;
+    transform-origin: top center;
+  }
+  /* Concave shoulders melt the island into the display bezel */
+  .hud-notch-ear {
+    position: relative;
+    z-index: 2;
+    display: block;
+    inline-size: 14px;
+    block-size: 14px;
+    color: #000000;
+    flex-shrink: 0;
+    pointer-events: none;
+  }
+  .hud-notch-ear-left { margin-inline-end: -1px; }
+  .hud-notch-ear-right { margin-inline-start: -1px; }
+  /* RTL swaps the two ears, so each one is mirrored to keep curving into the bezel */
+  [dir="rtl"] .hud-notch-ear { transform: scaleX(-1); }
+
+  .hud-preset-notch {
+    /* The dark ink scale, whatever the theme */
+    --hud-bg-rgb: 0 0 0;
+    --hud-border: #242424;
+    --hud-drop: 0 6px 20px rgba(0, 0, 0, 0.42);
+    --ink-primary: #f5f5f7;
+    --ink-body: #e3e1dd;
+    --ink-secondary: #a6a6a6;
+    --ink-muted: #8c8c8c;
+    --ink-interim: rgba(245, 245, 247, 0.62);
+    --border-subtle: #242424;
+    --border-strong: #363636;
+    --bg-hover: rgba(255, 255, 255, 0.09);
+    --bg-active: rgba(255, 255, 255, 0.16);
+    --ring-focus: #ffffff;
+    --specular-strong: inset 0 1px 0 rgba(255, 255, 255, 0);
+    --color-success: #34d399;
+    --color-danger: #dc1f3a;
+    position: relative;
+    inline-size: min(508px, calc(var(--hud-avail) - 32px));
+    border-radius: 0 0 20px 20px;
+    padding-block: 5px 7px;
+    padding-inline: 11px;
+    display: flex;
+    flex-direction: column;
+    background: #000000;
+    color: var(--ink-primary);
+    border: 1px solid transparent;
+    border-block-start: 0;
+    box-shadow: var(--hud-drop);
+    overflow: hidden;
+  }
+  /* Light-theme accents are tuned for paper; lift them for the obsidian island */
+  [data-theme="light"] .hud-preset-notch {
+    --color-accent-ink: hsl(var(--accent-h) 88% 70%);
+    --color-recording: hsl(var(--accent-h) var(--accent-s) 54%);
+  }
+  .hud-root[data-custom="true"] .hud-preset-notch {
+    --color-accent-ink: var(--custom-accent-ink, #ff4258);
+    --color-recording: var(--color-accent);
+  }
+
+  .hud-preset-notch-wrap[data-notch-anim="bloom"] .hud-notch-assembly {
+    animation: notch-bloom 380ms var(--hud-spring);
+  }
+  .hud-preset-notch-wrap[data-notch-anim="bloom"] .hud-notch-wings {
+    animation: notch-fade 240ms ease 80ms backwards;
+  }
+  .hud-preset-notch-wrap[data-notch-anim="settle"] .hud-preset-notch {
+    animation: notch-settle 300ms var(--ease-out-expo);
+  }
+  @keyframes notch-bloom {
+    from { transform: scale(0.46, 0.9); }
+  }
+  @keyframes notch-fade {
+    from { opacity: 0; }
+  }
+  @keyframes notch-settle {
+    from { inline-size: 340px; }
+  }
+
+  /* Dormant: a 204 x 34 capsule that drops open on hover or focus */
+  .hud-preset-notch[data-notch-state="dormant"] {
+    inline-size: 204px;
+    min-block-size: 34px;
+    padding-block: 6px;
+    padding-inline: 14px;
+    border-radius: 0 0 15px 15px;
+    transition: inline-size 340ms var(--hud-spring);
+  }
+  .hud-preset-notch[data-notch-state="dormant"]:hover,
+  .hud-preset-notch[data-notch-state="dormant"]:focus-within {
+    inline-size: 236px;
+  }
+  .hud-notch-dormant-row {
+    display: flex;
+    align-items: center;
+    block-size: 21px;
+  }
+  .hud-notch-heartbeat {
+    inline-size: 5px;
+    block-size: 5px;
+    border-radius: 50%;
+    background: var(--color-recording);
+    animation: notch-heartbeat 2.8s ease-in-out var(--hud-clock, 0ms) infinite;
+    flex-shrink: 0;
+  }
+  @keyframes notch-heartbeat {
+    0%, 100% { opacity: 0.95; transform: scale(1); }
+    50% { opacity: 0.35; transform: scale(0.8); }
+  }
+  .hud-notch-reveal {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transition: grid-template-rows 340ms var(--hud-spring), opacity 180ms ease;
+  }
+  .hud-preset-notch:hover .hud-notch-reveal,
+  .hud-preset-notch:focus-within .hud-notch-reveal {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+  .hud-notch-reveal-inner {
+    display: flex;
+    justify-content: center;
+    min-block-size: 0;
+    min-inline-size: 0;
+    overflow: hidden;
+  }
+  .hud-notch-quick-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-inline-size: 100%;
+    min-block-size: 26px;
+    margin-block: 4px;
+    padding-inline: 12px;
+    border-radius: 9999px;
+    background: var(--bg-active);
+    color: var(--ink-primary);
+    font-size: var(--text-2xs);
+    font-weight: 500;
+    white-space: nowrap;
+    transition: background-color var(--dur-tactile) ease;
+  }
+  .hud-notch-quick-pill:hover { background: rgba(255, 255, 255, 0.24); }
+  .hud-notch-quick-pill:focus-visible { outline-offset: -2px; }
+  .hud-notch-quick-pill > span {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Wings: waveform | camera clearance | controls */
+  .hud-preset-notch .hud-notch-wings {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 76px minmax(0, 1fr);
+    align-items: center;
+    gap: 4px;
+    min-block-size: 30px;
+  }
+  .hud-notch-wing-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-inline-size: 0;
+    padding-inline-start: 3px;
+  }
+  .hud-notch-wing-right {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
+    min-inline-size: 0;
+  }
+  .hud-notch-wing-right > .row { flex-shrink: 0; }
+  /* Long names and codes (UZ-LATIN-RUSSIAN) truncate here instead of reaching under the camera; the code gives way first */
+  .hud-preset-notch .hud-chip {
+    max-inline-size: 72px;
+    padding-inline: 7px;
+  }
+  .hud-preset-notch .hud-chip-lang {
+    flex-shrink: 1;
+    min-inline-size: 32px;
+    max-inline-size: none;
+    justify-content: center;
+  }
+  /* The end-of-turn arc needs the space the profile icon would take */
+  .hud-notch-wing-right:has(.hud-eou-arc) [data-hud-action="toggle-profiles"] { max-inline-size: 52px; }
+  .hud-notch-wing-right:has(.hud-eou-arc) .hud-chip > svg { display: none; }
+  .hud-preset-notch .hud-chip > span {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .hud-preset-notch .hud-timer {
+    min-inline-size: 28px;
+    font-size: var(--text-2xs);
+  }
+  .hud-preset-notch .hud-action-btn {
+    inline-size: 24px;
+    block-size: 24px;
+  }
+  .hud-notch-camera-bridge {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 76px;
+    block-size: 20px;
+  }
+  .hud-notch-camera-lens {
+    inline-size: 8px;
+    block-size: 8px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 38% 35%, #222a36 0%, #0c0e13 58%, #050505 100%);
+  }
+
+  /* Transcript drawer */
+  .hud-notch-drawer {
+    display: grid;
+    grid-template-rows: 0fr;
+    visibility: hidden;
+  }
+  .hud-notch-drawer.is-open {
+    grid-template-rows: 1fr;
+    visibility: visible;
+  }
+  .hud-notch-drawer[data-drawer-anim] {
+    animation: notch-drop 340ms var(--hud-spring);
+  }
+  @keyframes notch-drop {
+    from { grid-template-rows: 0fr; opacity: 0; }
+  }
+  .hud-notch-drawer-inner {
+    position: relative;
+    min-block-size: 0;
+    min-inline-size: 0;
+    overflow: hidden;
+  }
+  .hud-preset-notch .hud-divider {
+    block-size: 1px;
+    margin-block-start: 5px;
+    background: var(--border-subtle);
+  }
+  .hud-notch-scanline {
+    position: absolute;
+    inset-block-start: 5px;
+    inset-inline: 0;
+    block-size: 1px;
+    background: linear-gradient(90deg, transparent 20%, var(--color-recording) 50%, transparent 80%);
+    animation: notch-scan 1.4s ease-in-out var(--hud-clock, 0ms) infinite alternate;
+    pointer-events: none;
+  }
+  @keyframes notch-scan {
+    from { transform: translateX(-60%); }
+    to { transform: translateX(60%); }
+  }
+  .hud-notch-tray {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding-block: 7px 5px;
+    min-block-size: 36px;
+  }
+  .hud-preset-notch .hud-preview-line {
+    white-space: nowrap;
+    flex: 1;
+    min-inline-size: 0;
+  }
+  .hud-notch-pasted-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-inline-size: 185px;
+    min-inline-size: 0;
+    padding-block: 2px;
+    padding-inline: 7px 9px;
+    border-radius: 9999px;
+    background: rgba(52, 211, 153, 0.16);
+    color: #34d399;
+    font-size: var(--text-2xs);
+    font-weight: 600;
+    white-space: nowrap;
+    flex-shrink: 0;
+    overflow: hidden;
+  }
+  .hud-notch-pasted-badge > svg { flex-shrink: 0; }
+  .hud-notch-pasted-badge > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .hud-notch-pasted-badge.is-clipboard {
+    background: rgba(251, 191, 36, 0.16);
+    color: #fbbf24;
+  }
+  .hud-preset-notch-wrap[data-notch-anim="pasted"] .hud-notch-pasted-badge {
+    animation: notch-pop 300ms var(--hud-spring);
+  }
+  @keyframes notch-pop {
+    from { opacity: 0; transform: scale(0.84); }
+  }
+
+  .hud-preset-notch[data-notch-state="error"] {
+    box-shadow: var(--hud-drop), 0 4px 18px -4px rgba(220, 31, 58, 0.5);
+  }
+  .hud-root .hud-preset-notch[data-notch-state="error"]::after {
+    background: linear-gradient(90deg, transparent, var(--color-danger) 16%, var(--color-danger) 84%, transparent);
+    opacity: 1;
+    transform: none;
+  }
+  .hud-notch-error-msg {
+    flex: 1;
+    min-inline-size: 0;
+    font-size: var(--text-xs);
+    line-height: 1.4;
+    color: var(--ink-primary);
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+  .hud-preset-notch .hud-error-cta:focus-visible { outline-offset: -2px; }
+
+  /* ========================================================================
+     Preset 3: Waveform Orb
+     ======================================================================== */
+  .hud-preset-orb-wrap {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    max-inline-size: calc(var(--hud-avail) - 24px);
+  }
+  .hud-preset-orb {
+    position: relative;
+    inline-size: 80px;
+    block-size: 80px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    border: 1px solid var(--hud-border);
+    transition: transform var(--dur-tactile) var(--ease-out-expo);
+  }
+  button.hud-preset-orb { padding: 0; color: inherit; font: inherit; }
+  .hud-preset-orb:hover {
+    transform: scale(1.02);
+  }
+  .hud-orb-canvas {
+    position: absolute;
+    inset: -1px;
+    inline-size: 80px;
+    block-size: 80px;
+    pointer-events: none;
+  }
+  .hud-orb-core {
+    position: relative;
+    z-index: 2;
+    inline-size: 34px;
+    block-size: 34px;
+    border-radius: 50%;
+    background: var(--hud-bg-opaque);
+    border: 1px solid var(--hud-border);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--ink-primary);
+  }
+  .hud-root[data-phase="listening_speech"] .hud-orb-core {
+    color: var(--color-accent-ink);
+  }
+  .hud-orb-lang {
+    position: absolute;
+    inset-block-end: -5px;
+    z-index: 3;
+    padding-block: 1px;
+    padding-inline: 7px;
+    border-radius: 9999px;
+    background: var(--hud-bg-opaque);
+    border: 1px solid var(--hud-border);
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--ink-secondary);
+    white-space: nowrap;
+    direction: ltr;
+    unicode-bidi: isolate;
+  }
+  .hud-orb-drawer {
+    border-radius: 14px;
+    border: 1px solid var(--hud-border);
+    padding-block: 8px;
+    padding-inline: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-inline-size: 0;
+    max-inline-size: min(360px, calc(var(--hud-avail) - 120px));
+    opacity: 0;
+    transform: translateX(-6px) scale(0.97);
+    pointer-events: none;
+    transition: opacity var(--dur-fast) ease, transform var(--dur-morph) var(--ease-out-expo);
+  }
+  [dir="rtl"] .hud-orb-drawer {
+    transform: translateX(6px) scale(0.97);
+  }
+  .hud-preset-orb-wrap:hover .hud-orb-drawer,
+  .hud-preset-orb-wrap:focus-within .hud-orb-drawer,
+  .hud-preset-orb-wrap .hud-orb-drawer.is-open {
+    opacity: 1;
+    transform: none;
+    pointer-events: auto;
+  }
+  .hud-orb-drawer-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .hud-orb-drawer .hud-preview-line {
+    font-size: var(--text-xs);
+    white-space: nowrap;
+    padding-inline: 3px;
+  }
+
+  /* ========================================================================
+     Preset 4: Caption Bar
+     ======================================================================== */
+  .hud-preset-caption {
+    position: relative;
+    inline-size: min(710px, calc(var(--hud-avail) - 24px));
+    border-radius: 14px;
+    padding-block: 9px 12px;
+    padding-inline: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    border: 1px solid var(--hud-border);
+    overflow: hidden;
+  }
+  .hud-caption-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: var(--text-xs);
+  }
+  .hud-caption-phase {
+    font-size: var(--text-xs);
+    font-weight: 500;
+    color: var(--ink-secondary);
+  }
+  .hud-caption-body {
+    font-size: 1.02rem;
+    line-height: 1.56;
+    min-block-size: 48px;
+    max-block-size: 76px;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+
+  /* ========================================================================
+     Preset 5: Mini-Studio Dock
+     ======================================================================== */
+  .hud-preset-studio-dock {
+    position: relative;
+    inline-size: min(464px, calc(var(--hud-avail) - 24px));
+    border-radius: 14px;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    border: 1px solid var(--hud-border);
+    overflow: hidden;
+  }
+  .hud-dock-title {
+    font-size: var(--text-sm);
+    font-weight: 600;
+    white-space: nowrap;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    margin-inline-end: 4px;
+  }
+  .hud-dock-transcript {
+    background: var(--bg-hover);
+    border-radius: 9px;
+    padding: 9px 11px;
+    min-block-size: 64px;
+    max-block-size: 112px;
+    overflow-y: auto;
+    font-size: var(--text-sm);
+    line-height: 1.6;
+  }
+  .hud-dock-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: var(--text-2xs);
+    color: var(--ink-secondary);
+  }
+
+  /* ========================================================================
+     Preset 6: Menu Bar (no overlay; Studio shows a menu bar strip instead)
+     ======================================================================== */
+  .hud-tray-menubar {
+    inline-size: min(512px, calc(var(--hud-avail) - 24px));
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-block: 5px;
+    padding-inline: 14px 8px;
+    border-radius: 9px;
+    background: var(--hud-bg-opaque);
+    border: 1px solid var(--hud-border);
+    box-shadow: var(--specular-strong);
+    font-size: var(--text-xs);
+    color: var(--ink-secondary);
+    white-space: nowrap;
+  }
+  .hud-tray-icon-badge,
+  .hud-tray-sound {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-block-size: 24px;
+    padding-inline: 9px;
+    border-radius: 9999px;
+    background: var(--bg-hover);
+    font-size: var(--text-2xs);
+    flex-shrink: 0;
+  }
+  .hud-tray-icon-badge { color: var(--ink-primary); }
+  .hud-tray-icon-badge > .mono { margin-block-start: 2px; }
+  .hud-preset-stealth {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding-block: 6px;
+    padding-inline: 12px;
+    border-radius: 9999px;
+    font-size: var(--text-xs);
+    color: var(--ink-secondary);
+    border: 1px solid var(--hud-border);
+    background: var(--hud-bg-opaque);
+  }
+  body.hud-window .hud-preset-stealth.stealth-hidden {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  /* Clipboard-only notice and dictation error banners */
+  .hud-notice-banner,
+  .hud-error-banner {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    max-inline-size: min(520px, calc(var(--hud-avail) - 24px));
+    padding-block: 6px;
+    padding-inline: 12px 7px;
+    border-radius: 12px;
+    background: var(--hud-bg-opaque);
+    border: 1px solid var(--hud-border);
+    color: var(--ink-primary);
+    font-size: var(--text-xs);
+    line-height: 1.4;
+    box-shadow: var(--hud-shadow);
+  }
+  .hud-notice-banner > svg { color: var(--color-warning-ink); flex-shrink: 0; }
+  .hud-root[data-preset="notch-island"] .hud-notice-banner {
+    max-inline-size: min(536px, calc(var(--hud-avail) - 24px));
+    padding-block: 4px;
+    padding-inline: 10px 6px;
+    margin-block-start: 4px;
+  }
+  .hud-root[data-preset="notch-island"] .hud-notice-banner > .ui-prose {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .hud-error-banner { border-color: var(--color-accent-rule); }
+  .hud-error-banner > svg { color: var(--color-danger-ink); }
+  .hud-error-cta {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-block-size: 24px;
+    padding-inline: 10px 12px;
+    border-radius: 9999px;
+    background: var(--bg-active);
+    color: var(--ink-primary);
+    font-size: var(--text-2xs);
+    font-weight: 500;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: background-color var(--dur-tactile) ease, transform var(--dur-tactile) var(--ease-out-expo);
+  }
+  .hud-error-cta:hover {
+    background: color-mix(in srgb, var(--ink-primary) 22%, transparent);
+  }
+  .hud-error-cta:active {
+    transform: scale(0.96);
+  }
+
+  /* Language popover */
+  .hud-lang-popover {
+    border: 1px solid var(--hud-border);
+    border-radius: 12px;
+    padding: 8px;
+    inline-size: 340px;
+    max-inline-size: calc(var(--hud-avail) - 24px);
+  }
+  .hud-lang-popover .lang-picker-panel { border: 0; background: transparent; padding: 0; box-shadow: none; }
+  .hud-lang-popover .lang-picker-panel > .mono { display: none; }
+  .hud-lang-popover .lang-picker-list { grid-template-columns: minmax(0, 1fr); max-block-size: 180px; overflow-y: auto; }
+
+  /* Profile popover */
+  .hud-profile-popover {
+    border: 1px solid var(--hud-border);
+    border-radius: 12px;
+    padding: 6px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    max-inline-size: min(420px, calc(var(--hud-avail) - 24px));
+  }
+  .hud-profile-option {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-block-size: 28px;
+    padding-inline: 10px;
+    border-radius: 7px;
+    font-size: var(--text-xs);
+    color: var(--ink-secondary);
+    transition: background-color var(--dur-tactile) ease, color var(--dur-tactile) ease;
+  }
+  .hud-profile-option:hover {
+    background: var(--bg-hover);
+    color: var(--ink-primary);
+  }
+  .hud-profile-option[aria-selected="true"] {
+    background: var(--bg-active);
+    color: var(--ink-primary);
+  }
+
+  /* Below the notch a popover has about 125px before the overlay window ends */
+  body.hud-window .hud-root[data-preset="notch-island"] .hud-lang-popover { padding: 6px; }
+  body.hud-window .hud-root[data-preset="notch-island"] .lang-picker-panel { gap: 6px; }
+  body.hud-window .hud-root[data-preset="notch-island"] .lang-picker-list { max-block-size: 68px; }
+
+  /* Style preview: the stage is 268px tall and leaves about 190px, so the dock tightens to stay whole */
+  .hud-root[data-preview="true"] .hud-preset-studio-dock {
+    padding: 10px 12px;
+    gap: 7px;
+  }
+  .hud-root[data-preview="true"] .hud-dock-transcript {
+    min-block-size: 44px;
+    max-block-size: 64px;
+    padding: 7px 10px;
+  }
+
+  /* ========================================================================
+     Theme: Blood (printed monospace sheet)
+     Square-cut panels, one crimson index stripe on the leading edge, gold literals.
+     A Custom HUD keeps its own radius and border, so panel shape is guarded with :not([data-custom]).
+     ======================================================================== */
+  [data-theme="blood"] .hud-root {
+    font-family: var(--font-mono, "SF Mono", ui-monospace, Menlo, Consolas, monospace);
+  }
+  [data-theme="blood"] .hud-root:not([data-custom="true"]) :is(.hud-preset-pill, .hud-preset-caption, .hud-preset-studio-dock, .hud-orb-drawer),
+  [data-theme="blood"] :is(.hud-tray-menubar, .hud-preset-stealth, .hud-notice-banner, .hud-error-banner, .hud-lang-popover, .hud-profile-popover) {
+    border-radius: 3px;
+    border-inline-start: 2px solid #dc1f3a;
+  }
+  /* The capsule's deep start inset only made sense next to a round end */
+  [data-theme="blood"] .hud-root:not([data-custom="true"]) .hud-preset-pill {
+    padding-inline: 13px 8px;
+  }
+
+  [data-theme="blood"] .hud-dot {
+    border-radius: 2px;
+  }
+  [data-theme="blood"] .hud-notch-heartbeat {
+    border-radius: 1px;
+  }
+
+  [data-theme="blood"] .hud-chip {
+    border-radius: 2px;
+    border-color: #2b2b2b;
+    background: #141414;
+  }
+  [data-theme="blood"] .hud-chip:not(.hud-chip-lang):hover {
+    border-color: #3a3a3a;
+    background: #1c1c1c;
+  }
+  [data-theme="blood"] :is(.hud-chip-lang, .hud-orb-lang) {
+    border: 1px solid rgba(209, 188, 140, 0.34);
+    border-radius: 2px;
+    background: #141414;
+    color: #d1bc8c;
+  }
+  [data-theme="blood"] button.hud-chip-lang:hover {
+    border-color: rgba(209, 188, 140, 0.6);
+    color: #e4cf9b;
+  }
+
+  [data-theme="blood"] .hud-action-btn {
+    border: 1px solid #2b2b2b;
+    border-radius: 2px;
+  }
+  [data-theme="blood"] .hud-action-btn:not(.commit) {
+    background: #141414;
+  }
+  [data-theme="blood"] .hud-action-btn:not(.commit):hover {
+    border-color: #444444;
+    background: #1f1f1f;
+  }
+  /* Fill, icon and hover come from the accent tokens: #dc1f3a, #ffffff and #b8162e */
+  [data-theme="blood"] .hud-action-btn.commit {
+    border-color: transparent;
+  }
+  [data-theme="blood"] :is(.hud-error-cta, .hud-notch-quick-pill) {
+    border: 1px solid #363636;
+    border-radius: 2px;
+    background: #1a1a1a;
+  }
+  [data-theme="blood"] :is(.hud-error-cta, .hud-notch-quick-pill):hover {
+    border-color: #4a4a4a;
+    background: #262626;
+  }
+  [data-theme="blood"] :is(.hud-profile-option, .hud-tray-icon-badge, .hud-tray-sound, .hud-notch-pasted-badge),
+  [data-theme="blood"] .hud-lang-popover .badge {
+    border-radius: 2px;
+  }
+
+  [data-theme="blood"] .hud-dock-transcript {
+    border: 1px solid #242424;
+    border-radius: 2px;
+    background: #141414;
+  }
+
+  /* Live rim. The leading stripe already carries full crimson, so only the other three edges warm up. */
+  [data-theme="blood"] .hud-root[data-phase="listening_speech"]:not([data-custom="true"]) :is(.hud-preset-pill, .hud-preset-caption, .hud-preset-studio-dock, .hud-orb-drawer) {
+    border-block-color: rgba(220, 31, 58, 0.42);
+    border-inline-end-color: rgba(220, 31, 58, 0.42);
+  }
+  [data-theme="blood"] :is(.hud-preset-pill, .hud-preset-caption, .hud-preset-studio-dock, .hud-preset-notch)::after {
+    background: linear-gradient(90deg, transparent, var(--color-recording) 12%, var(--color-recording) 88%, transparent);
+  }
+
+  [data-theme="blood"] .hud-orb-core {
+    background: #141414;
+  }
+  [data-theme="blood"] .hud-root[data-phase="listening_speech"]:not([data-custom="true"]) .hud-preset-orb {
+    border-color: rgba(220, 31, 58, 0.5);
+    box-shadow: var(--hud-shadow), 0 0 0 1px rgba(220, 31, 58, 0.16);
+  }
+
+  /* ========================================================================
+     Theme: Cyberpunk (Night City)
+     Yellow acts, cyan informs, magenta is live. A Custom HUD's accent recolours what acts;
+     the cyan-to-magenta hairlines are the theme itself and stay.
+     ======================================================================== */
+  [data-theme="cyberpunk"] .hud-root:not([data-custom="true"]) :is(.hud-preset-pill, .hud-preset-caption, .hud-preset-studio-dock, .hud-orb-drawer),
+  [data-theme="cyberpunk"] :is(.hud-tray-menubar, .hud-preset-stealth, .hud-notice-banner, .hud-error-banner, .hud-lang-popover, .hud-profile-popover) {
+    border-radius: 4px;
+  }
+  [data-theme="cyberpunk"] .hud-root:not([data-custom="true"]) .hud-preset-pill {
+    padding-inline: 14px 8px;
+  }
+  [data-theme="cyberpunk"] .hud-tray-menubar {
+    box-shadow: var(--hud-shadow);
+  }
+  [data-theme="cyberpunk"] .hud-error-banner {
+    border-color: rgba(255, 42, 133, 0.6);
+  }
+
+  [data-theme="cyberpunk"] :is(.hud-chip, .hud-timer, .hud-caption-phase, .hud-dock-footer, .hud-orb-lang, .hud-notch-quick-pill, .hud-notch-pasted-badge, .hud-tray-menubar) {
+    font-family: var(--font-mono, "SF Mono", ui-monospace, Menlo, Consolas, monospace);
+  }
+  [data-theme="cyberpunk"] .hud-timer {
+    color: #fcee0a;
+  }
+
+  [data-theme="cyberpunk"] .hud-chip {
+    border-radius: 2px;
+    border-color: rgba(0, 240, 255, 0.18);
+  }
+  [data-theme="cyberpunk"] :is(.hud-chip-lang, .hud-orb-lang) {
+    border: 1px solid rgba(0, 240, 255, 0.38);
+    border-radius: 2px;
+    background: rgba(0, 240, 255, 0.08);
+    color: #00f0ff;
+  }
+  /* This tag straddles the orb's edge, so its tint needs a solid base */
+  [data-theme="cyberpunk"] .hud-orb-lang {
+    background: linear-gradient(rgba(0, 240, 255, 0.08), rgba(0, 240, 255, 0.08)), #0a0d1c;
+  }
+  [data-theme="cyberpunk"] button.hud-chip-lang:hover {
+    border-color: rgba(0, 240, 255, 0.7);
+    background: rgba(0, 240, 255, 0.16);
+    color: #b8fbff;
+  }
+
+  [data-theme="cyberpunk"] .hud-action-btn:not(.commit) {
+    border: 1px solid rgba(0, 240, 255, 0.26);
+    border-radius: 3px;
+    color: #9cecf8;
+  }
+  [data-theme="cyberpunk"] .hud-action-btn:not(.commit):hover {
+    border-color: rgba(0, 240, 255, 0.6);
+    background: rgba(0, 240, 255, 0.14);
+    color: #e2fdff;
+  }
+  /* Fill, ink and hover come from the accent tokens: #fcee0a, #07080f and #fff44f */
+  [data-theme="cyberpunk"] :is(.hud-action-btn.commit, .hud-notch-quick-pill) {
+    border-radius: 2px;
+    clip-path: var(--hud-chamfer);
+  }
+  /* clip-path would cut an outer focus ring away, so it is drawn inside the shape */
+  [data-theme="cyberpunk"] :is(.hud-action-btn.commit, .hud-notch-quick-pill):focus-visible {
+    outline-color: var(--color-on-accent);
+    outline-offset: -4px;
+  }
+  [data-theme="cyberpunk"] .hud-notch-quick-pill {
+    background: var(--color-accent);
+    color: var(--color-on-accent);
+    font-weight: 600;
+  }
+  [data-theme="cyberpunk"] .hud-notch-quick-pill:hover {
+    background: var(--color-accent-hover);
+  }
+  [data-theme="cyberpunk"] .hud-error-cta {
+    border: 1px solid rgba(0, 240, 255, 0.45);
+    border-radius: 3px;
+    background: rgba(0, 240, 255, 0.1);
+  }
+  [data-theme="cyberpunk"] .hud-error-cta:hover {
+    border-color: rgba(0, 240, 255, 0.75);
+    background: rgba(0, 240, 255, 0.2);
+  }
+  [data-theme="cyberpunk"] :is(.hud-profile-option, .hud-tray-icon-badge, .hud-tray-sound),
+  [data-theme="cyberpunk"] .hud-lang-popover .badge {
+    border-radius: 2px;
+  }
+
+  [data-theme="cyberpunk"] .hud-dock-transcript {
+    border: 1px solid rgba(0, 240, 255, 0.22);
+    border-radius: 3px;
+    background: #070914;
+  }
+
+  /* Live: magenta dot with a halo, a duotone hairline and a warm rim */
+  [data-theme="cyberpunk"] .hud-root:is([data-phase="arming"], [data-phase="listening_silence"], [data-phase="listening_speech"]) .hud-dot {
+    box-shadow:
+      0 0 0 3px var(--color-recording-soft),
+      0 0 10px color-mix(in srgb, var(--color-recording) 75%, transparent);
+  }
+  [data-theme="cyberpunk"] :is(.hud-preset-pill, .hud-preset-caption, .hud-preset-studio-dock)::after {
+    background: linear-gradient(90deg, transparent, #00f0ff 24%, #ff2a85 76%, transparent);
+  }
+  [data-theme="cyberpunk"] .hud-root[data-phase="listening_speech"]:not([data-custom="true"]) :is(.hud-preset-pill, .hud-preset-caption, .hud-preset-studio-dock, .hud-orb-drawer, .hud-preset-orb) {
+    border-block-end-color: rgba(255, 42, 133, 0.62);
+    box-shadow: var(--hud-shadow), var(--hud-rim-glow);
+  }
+
+  /* Notch: still solid black and flush with the bezel. The neon is only a line and its spill underneath. */
+  [data-theme="cyberpunk"] .hud-preset-notch {
+    --ink-primary: #eef6ff;
+    --ink-secondary: #92d4e8;
+    --ink-interim: rgba(186, 236, 255, 0.68);
+    --border-subtle: rgba(0, 240, 255, 0.18);
+    --border-strong: rgba(0, 240, 255, 0.32);
+    --bg-hover: rgba(0, 240, 255, 0.09);
+    --bg-active: rgba(0, 240, 255, 0.18);
+    --ring-focus: #00f0ff;
+    --color-success: #00f0ff;
+    --color-danger: #ff2a85;
+    --hud-drop:
+      0 6px 20px rgba(0, 0, 0, 0.42),
+      -8px 11px 14px -13px rgba(0, 240, 255, 0.5),
+      8px 11px 14px -13px rgba(255, 42, 133, 0.55);
+  }
+  [data-theme="cyberpunk"] .hud-preset-notch::after {
+    background: linear-gradient(90deg, transparent 4%, #00f0ff 26%, #ff2a85 74%, transparent 96%);
+    opacity: 0.55;
+    transform: none;
+  }
+  [data-theme="cyberpunk"] .hud-root:is([data-phase="arming"], [data-phase="listening_silence"]) .hud-preset-notch::after {
+    opacity: 0.75;
+  }
+  [data-theme="cyberpunk"] .hud-root[data-phase="listening_speech"] .hud-preset-notch::after {
+    opacity: calc(0.8 + 0.2 * var(--hud-energy, 0));
+    transform: scaleX(calc(0.86 + 0.14 * var(--hud-energy, 0)));
+  }
+  [data-theme="cyberpunk"] .hud-preset-notch[data-notch-state="error"] {
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42), 0 4px 18px -4px rgba(255, 42, 133, 0.6);
+  }
+  [data-theme="cyberpunk"] .hud-notch-heartbeat {
+    box-shadow: 0 0 7px color-mix(in srgb, var(--color-recording) 80%, transparent);
+  }
+  [data-theme="cyberpunk"] .hud-notch-scanline {
+    background: linear-gradient(90deg, transparent 14%, #00f0ff 40%, #ff2a85 60%, transparent 86%);
+  }
+  [data-theme="cyberpunk"] .hud-notch-pasted-badge {
+    border-radius: 2px;
+    background: rgba(0, 240, 255, 0.12);
+    box-shadow: inset 0 0 0 1px rgba(0, 240, 255, 0.38);
+    color: #00f0ff;
+  }
+
+  /* Reduced motion: every HUD state still reads without animation. "Full" in Settings overrides the system setting. */
+  [data-motion="reduced"] .hud-root,
+  [data-motion="reduced"] .hud-root *,
+  [data-motion="reduced"] .hud-root *::after,
+  [data-motion="none"] .hud-root,
+  [data-motion="none"] .hud-root *,
+  [data-motion="none"] .hud-root *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    :root:not([data-motion="full"]) .hud-root,
+    :root:not([data-motion="full"]) .hud-root *,
+    :root:not([data-motion="full"]) .hud-root *::after {
+      animation: none !important;
+      transition: none !important;
+    }
+  }
+}

@@ -1,0 +1,62 @@
+/// Minimal C-ABI `@export` facade for `lede_core` enabling `blood build lede_core --emit cdylib --emit-header`
+/// (the Windows 0.x escape hatch so a thin Win32/Rust launcher can host `lede_core.dll` with zero Blood rewrite).
+/// Zero `std.Unsafe`, zero external native links.
+namespace lede_core
+
+pub const LEDE_CORE_CABI_VERSION: u32 = 1u32
+
+@export("lede_core_api_version")
+pub fn cabi_api_version() -> u32 {
+    LEDE_CORE_CABI_VERSION
+}
+
+@export("lede_core_catalog_count")
+pub fn cabi_catalog_count() -> u64 {
+    core_models.catalog_all().len()
+}
+
+/// Verify SHA-256 of `gz_bytes` against `expected_hex_utf8`. Returns 0 on match, -1 on corrupt/mismatch, -2 on invalid UTF-8.
+@export("lede_core_verify_sha256")
+pub fn cabi_verify_sha256(gz_bytes: [u8], expected_hex_utf8: [u8]) -> i32 {
+    let expected = std.text.from_utf8_slice(expected_hex_utf8) catch {
+        std.Malformed { .. } => return -2i32
+    }
+    try {
+        core_models.verify_sha256(gz_bytes, expected)?
+        0i32
+    } catch {
+        core_models.ModelError.ModelCorrupt { .. }
+        | core_models.ModelError.GzipFailed { .. }
+        | core_models.ModelError.EmptyPayload
+        | core_models.ModelError.UnknownModel { .. } => -1i32
+    }
+}
+
+/// Run deterministic `core_context.post_process` on `raw_utf8` using default profile `profile_id_utf8`.
+/// Writes cleaned UTF-8 into `out_buf`, sets `out_written` to byte length, and returns 0 on success (-1 if buffer too small, -2 on bad UTF-8).
+@export("lede_core_post_process")
+pub fn cabi_post_process(
+    raw_utf8: [u8],
+    profile_id_utf8: [u8],
+    mut out_buf: [u8],
+    mut out_written: u64,
+) -> i32 {
+    let raw = std.text.from_utf8_slice(raw_utf8) catch {
+        std.Malformed { .. } => { out_written = 0u64; return -2i32 }
+    }
+    let pid = std.text.from_utf8_slice(profile_id_utf8) catch {
+        std.Malformed { .. } => { out_written = 0u64; return -2i32 }
+    }
+    let profiles = core_context.default_profiles()
+    let prof = core_context.match_profile(profiles.view_of(), "", "", "", .Some(pid))
+    let cleaned = core_context.post_process(raw, prof, [], [])
+    let bytes = std.bytes.of_str(cleaned)
+    out_written = bytes.len()
+    if bytes.len() > out_buf.len {
+        return -1i32
+    }
+    for i in 0..bytes.len() {
+        out_buf[i] = bytes[i]
+    }
+    0i32
+}

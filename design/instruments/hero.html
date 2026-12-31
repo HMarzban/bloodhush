@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>bloodhush</title>
+<meta name="description" content="Dictation that runs entirely on your machine.">
+<link rel="stylesheet" href="kit/ink.css">
+<style>
+.hero{padding-block:clamp(28px,4.4vw,60px)}
+.mark{margin:0;max-width:940px}.mark svg{display:block;width:100%;height:auto;overflow:visible}
+.lead{color:var(--ink);text-wrap:balance;font-size:clamp(17px,1.7vw,var(--t3));line-height:1.6;margin-block:clamp(16px,2vw,24px) clamp(12px,1.6vw,20px)}
+.hero .top{align-items:baseline;gap:0 32px}
+.hero .cap{margin-block:0;flex:1 1 300px}
+.hero .cap b{white-space:nowrap}
+.sheet{margin-block:8px 0}
+.sheet canvas{cursor:default;outline-offset:6px;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+.sheet canvas.near{cursor:grab}.sheet canvas.held{cursor:grabbing}
+.hero .read{margin-top:14px}
+.hero .stamp{margin-inline-end:.7em;font-variant-numeric:tabular-nums}
+@media(max-width:700px){.hero .cap b{white-space:normal}.sheet{margin-inline:calc(-1*clamp(18px,5vw,72px))}.sheet canvas{outline-offset:-3px}.mark{margin:0;max-width:940px}.mark svg{display:block;width:100%;height:auto;overflow:visible}}
+</style>
+</head>
+<body>
+<main class="ink hero">
+  <h1 class="mark"><span class="sr">bloodhush</span><span id="word"></span></h1>
+  <p class="lead">you talk, clean text lands at your cursor, and nothing leaves your machine.</p>
+  <div class="top">
+    <p class="cap" id="cap">a 9.6 s synthetic clip, as the engine heard it. the machine is drawn. <b>hold the wire and it all goes quiet.</b></p>
+    <div class="acts"><button class="act" id="play" type="button">hold still</button></div>
+  </div>
+  <div class="sheet"><canvas id="wire" tabindex="0" role="button" aria-label="hold the wire to hush it" aria-describedby="alt"></canvas></div>
+  <p class="sr" id="alt">a thick wire shakes in the shape of a spoken sentence and runs into a heavy steel block. it leaves the block as one straight red line. each word that ends is set on that line as a solid slug, and full lines drop into a tray below. the word bloodhush above it shakes with the same sound, but only in its first five letters. hold space or enter to grip the wire: machine and word go quiet. let go to pluck it.</p>
+  <p class="read"><span class="stamp" id="count">0 of 30 words</span>sound comes in rough, and leaves as one clean line.</p>
+</main>
+<script src="kit/ink.js"></script>
+<script src="kit/speech.js"></script>
+<script src="brand/shapes.js"></script>
+<script src="kit/word.js"></script>
+<script src="hero.js"></script>
+</body>
+</html>

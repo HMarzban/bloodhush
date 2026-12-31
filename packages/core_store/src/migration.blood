@@ -1,0 +1,48 @@
+/// Pure settings migration helpers (`0.1.0` -> `1.0.0+`).
+/// Zero filesystem capabilities (`caps: []` effective), zero `std.Unsafe`, strictly idempotent.
+namespace core_store
+
+priv fn shortcuts_contains_action(bindings: [core_protocol.KeyBinding], action_id: str) -> bool {
+    for b in bindings {
+        if b.action_id == action_id {
+            return true
+        }
+    }
+    false
+}
+
+/// Idempotently upgrades a decoded `PersistedSettings` to the current schema version:
+/// - Appends any missing default `KeyBinding`s (e.g. `dictate.flipLanguage`) for `platform` /
+///   `has_altgr_layout` without overwriting user-customized bindings.
+/// - Backfills `profiles` with `core_context.default_profiles()` if empty.
+/// - Upgrades `schema_version` to `core_protocol.SCHEMA_VERSION`.
+/// - Preserves existing user fields such as legacy `ui.clipboard_restore_ms` (e.g. `180`).
+///
+/// Returns `true` if `settings` was modified and should be persisted, `false` if already current.
+pub fn migrate_settings(
+    mut settings: PersistedSettings,
+    platform: core_protocol.Platform,
+    has_altgr_layout: bool,
+) -> bool {
+    let changed = false
+
+    let defaults = core_shortcuts.default_bindings(platform, has_altgr_layout)
+    for def in defaults {
+        if !shortcuts_contains_action(settings.shortcuts.view_of(), def.action_id) {
+            settings.shortcuts.push(def.clone())
+            changed = true
+        }
+    }
+
+    if settings.profiles.len() == 0u64 {
+        settings.profiles = core_context.default_profiles()
+        changed = true
+    }
+
+    if settings.schema_version != core_protocol.SCHEMA_VERSION {
+        settings.schema_version = core_protocol.SCHEMA_VERSION
+        changed = true
+    }
+
+    changed
+}

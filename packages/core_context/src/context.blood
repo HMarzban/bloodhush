@@ -1,0 +1,1036 @@
+/// Smart App-Aware Context Profiles, deterministic WhisperAI-class text post-processing,
+/// dictionary/TinyASR biasing builder, voice snippet expansion, and multi-format exporters.
+/// Pure Blood (`caps: []`, zero `std.Unsafe`).
+namespace core_context
+
+@derive(Eq, Copy, Show)
+pub enum ExportFormat {
+    Txt
+    Md
+    Srt
+    Vtt
+    Json
+}
+
+// -----------------------------------------------------------------------------
+// 6 Default App-Aware Context Profiles
+// -----------------------------------------------------------------------------
+
+pub fn default_profiles() -> Vec<core_protocol.ContextProfile> {
+    [
+        core_protocol.ContextProfile {
+            id: "code"
+            name: "Code / IDE"
+            icon: "code"
+            badge_label: "Code"
+            match_apps: [
+                "com.microsoft.VSCode",
+                "com.todesktop.230313mzl4w4u92",
+                "cursor",
+                "code",
+                "jetbrains",
+                "com.apple.dt.Xcode",
+                "dev.zed.Zed",
+                "zed",
+                "neovim",
+                "nvim",
+            ]
+            cleanup: core_protocol.CleanupOptions {
+                remove_fillers: true
+                self_correction: true
+                smart_punctuation: true
+                auto_paragraph: false
+                spoken_commands: true
+                spoken_punctuation_enabled: false
+                ascii_quotes_only: true
+                no_trailing_period: true
+            }
+            injection_mode: core_protocol.InjectionMode.Auto
+        },
+        core_protocol.ContextProfile {
+            id: "terminal"
+            name: "Terminal / CLI"
+            icon: "terminal"
+            badge_label: "Term"
+            match_apps: [
+                "com.apple.Terminal",
+                "com.googlecode.iterm2",
+                "com.mitchellh.ghostty",
+                "ghostty",
+                "dev.warp.Warp-Stable",
+                "warp",
+                "WindowsTerminal",
+                "alacritty",
+                "kitty",
+                "wezterm",
+                "gnome-terminal",
+            ]
+            cleanup: core_protocol.CleanupOptions {
+                remove_fillers: true
+                self_correction: true
+                smart_punctuation: false
+                auto_paragraph: false
+                spoken_commands: false
+                spoken_punctuation_enabled: false
+                ascii_quotes_only: true
+                no_trailing_period: true
+            }
+            injection_mode: core_protocol.InjectionMode.TerminalPaste
+        },
+        core_protocol.ContextProfile {
+            id: "chat"
+            name: "Chat / Messaging"
+            icon: "chat"
+            badge_label: "Chat"
+            match_apps: [
+                "com.tinyspeck.slackmacgap",
+                "slack",
+                "com.hnc.Discord",
+                "discord",
+                "ru.keepcoder.Telegram",
+                "telegram",
+                "com.apple.MobileSMS",
+                "whatsapp",
+                "teams",
+                "signal",
+            ]
+            cleanup: core_protocol.CleanupOptions {
+                remove_fillers: true
+                self_correction: true
+                smart_punctuation: true
+                auto_paragraph: false
+                spoken_commands: true
+                spoken_punctuation_enabled: false
+                ascii_quotes_only: false
+                no_trailing_period: false
+            }
+            injection_mode: core_protocol.InjectionMode.ClipboardPaste
+        },
+        core_protocol.ContextProfile {
+            id: "email"
+            name: "Email / Docs"
+            icon: "mail"
+            badge_label: "Mail"
+            match_apps: [
+                "com.apple.mail",
+                "outlook",
+                "thunderbird",
+                "notion",
+                "md.obsidian",
+                "obsidian",
+                "com.apple.Notes",
+                "winword",
+            ]
+            match_window_title: .Some("gmail|outlook|google docs|notion|proton mail")
+            cleanup: core_protocol.CleanupOptions {
+                remove_fillers: true
+                self_correction: true
+                smart_punctuation: true
+                auto_paragraph: true
+                spoken_commands: true
+                spoken_punctuation_enabled: false
+                ascii_quotes_only: false
+                no_trailing_period: false
+            }
+            injection_mode: core_protocol.InjectionMode.ClipboardPaste
+        },
+        core_protocol.ContextProfile {
+            id: "meetings"
+            name: "Meetings / Notes"
+            icon: "meetings"
+            badge_label: "Meet"
+            match_apps: [
+                "us.zoom.xos",
+                "zoom",
+                "webex",
+                "facetime",
+            ]
+            match_window_title: .Some("google meet|zoom meeting|teams call|huddle")
+            cleanup: core_protocol.CleanupOptions {
+                remove_fillers: true
+                self_correction: false
+                smart_punctuation: true
+                auto_paragraph: true
+                spoken_commands: true
+                spoken_punctuation_enabled: false
+                ascii_quotes_only: false
+                no_trailing_period: false
+            }
+            injection_mode: core_protocol.InjectionMode.None
+        },
+        core_protocol.ContextProfile {
+            id: "raw"
+            name: "Raw / Verbatim"
+            icon: "raw"
+            badge_label: "Raw"
+            match_apps: []
+            cleanup: core_protocol.CleanupOptions {
+                remove_fillers: false
+                self_correction: false
+                smart_punctuation: false
+                auto_paragraph: false
+                spoken_commands: false
+                spoken_punctuation_enabled: false
+                ascii_quotes_only: false
+                no_trailing_period: false
+            }
+            injection_mode: core_protocol.InjectionMode.ClipboardPaste
+        },
+    ]
+}
+
+priv fn find_profile_by_id(profiles: [core_protocol.ContextProfile], id: str) -> Option<core_protocol.ContextProfile> {
+    for p in profiles {
+        if p.id == id { return .Some(p.clone()) }
+    }
+    .None
+}
+
+priv fn title_matches_pipe_patterns(title_lower: str, patterns: str) -> bool {
+    if title_lower == "" || patterns == "" { return false }
+    for pat in patterns.split("|") {
+        let p = std.text.ascii_lower_str(pat.trim())
+        if p != "" && title_lower.contains(p) {
+            return true
+        }
+    }
+    false
+}
+
+/// Resolve the active Context Profile from foreground app metadata (`app_id`, `process_name`,
+/// `window_title`) with optional `pinned_profile_id` override. Falls back to `"chat"` (or first profile).
+pub fn match_profile(
+    profiles: [core_protocol.ContextProfile],
+    app_id: str,
+    process_name: str,
+    window_title: str,
+    pinned_profile_id: Option<str>,
+) -> core_protocol.ContextProfile {
+    if pinned_profile_id is .Some(pin) {
+        if find_profile_by_id(profiles, pin) is .Some(found) {
+            return found
+        }
+    }
+
+    let id_l = std.text.ascii_lower_str(app_id)
+    let proc_l = std.text.ascii_lower_str(process_name)
+    let title_l = std.text.ascii_lower_str(window_title)
+
+    // Pass 1: Direct app_id / process_name match (covers macOS bundle IDs, Win .exe, Linux WM_CLASS).
+    for p in profiles {
+        for pat in p.match_apps {
+            let pat_l = std.text.ascii_lower_str(pat)
+            if pat_l == "" { continue }
+            if (id_l != "" && id_l.contains(pat_l)) || (proc_l != "" && proc_l.contains(pat_l)) {
+                return p.clone()
+            }
+        }
+    }
+
+    // Pass 2: Window title match (e.g., browser tab showing Gmail, Google Docs, Google Meet).
+    for p in profiles {
+        if p.match_window_title is .Some(tpat) {
+            if title_matches_pipe_patterns(title_l, tpat) {
+                return p.clone()
+            }
+        }
+    }
+
+    if find_profile_by_id(profiles, "chat") is .Some(chat_p) {
+        return chat_p
+    }
+    if profiles.len > 0u64 {
+        return profiles[0u64].clone()
+    }
+    core_protocol.ContextProfile {
+        id: "raw"
+        name: "Raw / Verbatim"
+        icon: "raw"
+        badge_label: "Raw"
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Deterministic WhisperAI-Class Text Post-Processor
+// -----------------------------------------------------------------------------
+
+priv fn is_ascii_word_byte(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8)
+        || (b >= 65u8 && b <= 90u8)
+        || (b >= 97u8 && b <= 122u8)
+        || b == 95u8
+}
+
+priv fn is_ascii_ws_byte(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+/// Trim ASCII whitespace (` `, `\t`, `\n`, `\r`) without ever stripping ZWNJ (`U+200C`) or NBSP (`U+00A0`).
+priv fn trim_ascii_ws(s: str) -> str {
+    let n = s.len()
+    let start: u64 = 0u64
+    while start < n && is_ascii_ws_byte(s.byte(start)) {
+        start += 1u64
+    }
+    let end: u64 = n
+    while end > start && is_ascii_ws_byte(s.byte(end - 1u64)) {
+        end -= 1u64
+    }
+    if start == 0u64 && end == n {
+        return s.clone()
+    }
+    s[start..end].clone()
+}
+
+/// Han ideographs and kana: scripts written without spaces between words, so each such
+/// scalar is its own word for whole-word matching.
+priv fn is_unspaced_script(u: u32) -> bool {
+    (u >= 0x3040u32 && u <= 0x30FFu32)
+        || (u >= 0x3400u32 && u <= 0x4DBFu32)
+        || (u >= 0x4E00u32 && u <= 0x9FFFu32)
+        || (u >= 0xF900u32 && u <= 0xFAFFu32)
+        || (u >= 0x20000u32 && u <= 0x3134Fu32)
+}
+
+/// A scalar that continues a word: `_`, any Unicode letter or number, or a combining mark
+/// (e.g. Persian/Arabic harakat). Punctuation, spacing, ZWNJ/ZWJ, NBSP, quotes and CJK
+/// ideographs/kana are not.
+priv fn is_word_scalar(c: std.text.Char) -> bool {
+    let u: u32 = c
+    if u == 95u32 { return true }
+    if is_unspaced_script(u) { return false }
+    std.text.is_alphanumeric(c) || std.text.mark_kind(c).is_some()
+}
+
+/// The byte offset of the scalar after the one starting at `at` (never inside a multi-byte char).
+priv fn next_char_start(s: str, at: u64) -> u64 {
+    let i: u64 = at + 1u64
+    while i < s.len() && (s.byte(i) & 0xC0u8) == 0x80u8 {
+        i += 1u64
+    }
+    i
+}
+
+/// Whether byte offset `idx` of `s` starts a word: the start of text, or preceded by a scalar
+/// that is not a letter, digit, `_` or combining mark. False for offsets inside a scalar.
+pub fn word_boundary_before(s: str, idx: u64) -> bool {
+    if idx == 0u64 { return true }
+    if idx > s.len() || !s.is_char_boundary(idx) { return false }
+    let prev = s.byte(idx - 1u64)
+    if prev < 128u8 { return !is_ascii_word_byte(prev) }
+    let start = std.text.char_start_before(s, idx)
+    !is_word_scalar(std.text.decode_char(s, start).c)
+}
+
+/// Whether byte offset `end_idx` of `s` ends a word: the end of text, or followed by a scalar
+/// that is not a letter, digit, `_` or combining mark. False for offsets inside a scalar.
+pub fn word_boundary_after(s: str, end_idx: u64) -> bool {
+    if end_idx > s.len() { return false }
+    if end_idx == s.len() { return true }
+    if !s.is_char_boundary(end_idx) { return false }
+    let next = s.byte(end_idx)
+    if next < 128u8 { return !is_ascii_word_byte(next) }
+    !is_word_scalar(std.text.decode_char(s, end_idx).c)
+}
+
+@derive(Eq, Copy, Show)
+pub struct MatchRule {
+    pub case_sensitive: bool = false
+    pub whole_word: bool = true
+}
+
+/// Replace all occurrences of `needle` with `replacement` using `rule`.
+/// When `rule.case_sensitive` is false, ASCII case is folded via `ascii_lower_str`.
+/// When `rule.whole_word` is true, the match must not touch a letter, digit, `_` or combining mark
+/// on either side (any script); punctuation and spacing of any script count as boundaries.
+pub fn replace_phrase(
+    text: str,
+    needle: str,
+    replacement: str,
+    rule: MatchRule,
+) -> str {
+    if needle == "" || text == "" { return text.clone() }
+    let hay = if rule.case_sensitive { text.clone() } else { std.text.ascii_lower_str(text) }
+    let pat = if rule.case_sensitive { needle.clone() } else { std.text.ascii_lower_str(needle) }
+    let n_len = pat.len()
+    if n_len == 0u64 || n_len > hay.len() { return text.clone() }
+
+    let out = std.bytes.Bytes.with_capacity(text.len() + 16u64)
+    let pos: u64 = 0u64
+    let total = text.len()
+    while pos < total {
+        let found = try { hay.find_from(pat, pos)? } catch { std.NotFound {} => total }
+        if found >= total {
+            out.push_str(text[pos..total])
+            break
+        }
+        let end_pos = found + n_len
+        let ok = if rule.whole_word {
+            word_boundary_before(hay, found) && word_boundary_after(hay, end_pos)
+        } else {
+            true
+        }
+        if ok {
+            out.push_str(text[pos..found])
+            out.push_str(replacement)
+            pos = end_pos
+        } else {
+            let step = next_char_start(text, found)
+            out.push_str(text[pos..step])
+            pos = step
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => text.clone() }
+}
+
+priv fn apply_snippets(text: str, snippets: [core_protocol.VoiceSnippet]) -> (str, bool) {
+    let trimmed = text.trim()
+    let trimmed_l = std.text.ascii_lower_str(trimmed)
+    for s in snippets {
+        if !s.enabled || s.trigger == "" { continue }
+        let trig_l = std.text.ascii_lower_str(s.trigger.trim())
+        if trig_l != "" && trimmed_l == trig_l {
+            return (s.template.clone(), true)
+        }
+    }
+    (text.clone(), false)
+}
+
+priv fn is_correction_skip_scalar(u: u32) -> bool {
+    u == 0x20u32
+        || u == 0x09u32
+        || u == 0x2Cu32
+        || u == 0x3Au32
+        || u == 0x060Cu32
+        || u == 0x061Bu32
+}
+
+priv fn apply_self_correction(text: str) -> str {
+    let cur = text.clone()
+    let markers: Vec<str> = [
+        "actually make that",
+        "no wait",
+        "scratch that",
+        "wait no",
+        // Persian (FA)
+        "نه صبر کن",
+        "نه ببخشید",
+        "پاک کن",
+        "حذف کن",
+        // Arabic (AR)
+        "امسح ذلك",
+        "لا انتظر",
+        "تراجع",
+    ]
+    for m in markers {
+        let search_from: u64 = 0u64
+        while search_from < cur.len() {
+            let low = std.text.ascii_lower_str(cur)
+            let idx = try { low.find_from(m, search_from)? } catch { std.NotFound {} => cur.len() }
+            if idx >= cur.len() {
+                break
+            }
+            let after_start = idx + m.len()
+            if word_boundary_before(low, idx) && word_boundary_after(low, after_start) {
+                // Skip trailing comma/colon/space (ASCII + Persian/Arabic) after correction cue
+                let skip = after_start
+                while skip < cur.len() {
+                    let cu: u32 = std.text.decode_char(cur, skip).c
+                    if is_correction_skip_scalar(cu) {
+                        skip = next_char_start(cur, skip)
+                    } else {
+                        break
+                    }
+                }
+                let tail = if skip < cur.len() { trim_ascii_ws(cur[skip..cur.len()].clone()) } else { "" }
+                // Keep everything before the sentence containing the superseded phrase, if any.
+                let prefix = trim_ascii_ws(cur[0u64..idx].clone())
+                let last_sent: u64 = 0u64
+                let has_prior_sent = false
+                let pi: u64 = 0u64
+                while pi < prefix.len() {
+                    let pu: u32 = std.text.decode_char(prefix, pi).c
+                    let pnext = next_char_start(prefix, pi)
+                    if pu == 0x2Eu32 || pu == 0x3Fu32 || pu == 0x21u32 || pu == 0x0Au32 || pu == 0x061Fu32 {
+                        last_sent = pnext
+                        has_prior_sent = true
+                    }
+                    pi = pnext
+                }
+                if has_prior_sent && last_sent <= prefix.len() {
+                    let kept = trim_ascii_ws(prefix[0u64..last_sent].clone())
+                    cur = if tail == "" { kept } else if kept == "" { tail } else { "$kept $tail" }
+                } else {
+                    cur = tail
+                }
+                search_from = 0u64
+            } else {
+                search_from = next_char_start(cur, idx)
+            }
+        }
+    }
+    cur
+}
+
+/// Structural newline/paragraph commands kept active under `c.spoken_commands`.
+priv fn apply_spoken_line_commands(text: str) -> str {
+    let rule = MatchRule { case_sensitive: false, whole_word: true }
+    let s = text.clone()
+    // English structural commands
+    s = replace_phrase(s, "new paragraph", "\n\n", rule)
+    s = replace_phrase(s, "new line", "\n", rule)
+    // Persian (FA) structural commands
+    s = replace_phrase(s, "پاراگراف جدید", "\n\n", rule)
+    s = replace_phrase(s, "بند جدید", "\n\n", rule)
+    s = replace_phrase(s, "خط جدید", "\n", rule)
+    s = replace_phrase(s, "سطر جدید", "\n", rule)
+    // Arabic (AR) structural commands
+    s = replace_phrase(s, "فقرة جديدة", "\n\n", rule)
+    s = replace_phrase(s, "سطر جديد", "\n", rule)
+    s
+}
+
+/// Spoken punctuation words gated strictly behind `c.spoken_punctuation_enabled` (default false)
+/// so everyday phrases like "during that period" are never corrupted unintentionally.
+priv fn apply_spoken_punctuation(text: str) -> str {
+    let rule = MatchRule { case_sensitive: false, whole_word: true }
+    let s = text.clone()
+    // English spoken punctuation
+    s = replace_phrase(s, "exclamation point", "!", rule)
+    s = replace_phrase(s, "exclamation mark", "!", rule)
+    s = replace_phrase(s, "question mark", "?", rule)
+    s = replace_phrase(s, "full stop", ".", rule)
+    s = replace_phrase(s, "period", ".", rule)
+    s = replace_phrase(s, "semicolon", ";", rule)
+    s = replace_phrase(s, "colon", ":", rule)
+    s = replace_phrase(s, "comma", ",", rule)
+    // Persian (FA) spoken punctuation (compound phrases before "نقطه" / "ویرگول")
+    s = replace_phrase(s, "نقطه\u{200C}ویرگول", "؛", rule)
+    s = replace_phrase(s, "نقطه ویرگول", "؛", rule)
+    s = replace_phrase(s, "دو نقطه", ":", rule)
+    s = replace_phrase(s, "دونقطه", ":", rule)
+    s = replace_phrase(s, "علامت سؤال", "؟", rule)
+    s = replace_phrase(s, "علامت سوال", "؟", rule)
+    s = replace_phrase(s, "علامت تعجب", "!", rule)
+    s = replace_phrase(s, "ویرگول", "،", rule)
+    s = replace_phrase(s, "نقطه", ".", rule)
+    // Arabic (AR) spoken punctuation (multi-word before "فاصلة")
+    s = replace_phrase(s, "فاصلة منقوطة", "؛", rule)
+    s = replace_phrase(s, "علامة استفهام", "؟", rule)
+    s = replace_phrase(s, "علامة تعجب", "!", rule)
+    s = replace_phrase(s, "نقطتان", ":", rule)
+    s = replace_phrase(s, "فاصلة", "،", rule)
+    s = replace_phrase(s, "نقطة", ".", rule)
+    s
+}
+
+priv fn apply_filler_removal(text: str) -> str {
+    let rule = MatchRule { case_sensitive: false, whole_word: true }
+    let s = text.clone()
+    let fillers: Vec<str> = [
+        "you know,",
+        "you know",
+        "i mean,",
+        "i mean",
+        "umm,",
+        "umm",
+        "uhh,",
+        "uhh",
+        "um,",
+        "um",
+        "uh,",
+        "uh",
+        "erm,",
+        "erm",
+        "er,",
+        "er",
+    ]
+    for f in fillers {
+        s = replace_phrase(s, f, "", rule)
+    }
+    s
+}
+
+priv fn apply_dictionary(
+    text: str,
+    terms: [core_protocol.DictionaryTerm],
+    profile_id: str,
+) -> str {
+    let s = text.clone()
+    for t in terms {
+        if t.spoken == "" { continue }
+        let in_scope = match t.scope_profile_id {
+            .None => true
+            .Some(scope) => scope == "" || scope == profile_id
+        }
+        if !in_scope { continue }
+        let rule = MatchRule { case_sensitive: t.case_sensitive, whole_word: t.whole_word }
+        s = replace_phrase(s, t.spoken, t.replacement, rule)
+    }
+    s
+}
+
+priv fn is_rtl_closing_punct(u: u32) -> bool {
+    u == 0x060Cu32 || u == 0x061Bu32 || u == 0x061Fu32
+}
+
+priv fn is_closing_punct_scalar(u: u32) -> bool {
+    u == 0x2Eu32
+        || u == 0x2Cu32
+        || u == 0x3Fu32
+        || u == 0x21u32
+        || u == 0x3Au32
+        || u == 0x3Bu32
+        || is_rtl_closing_punct(u)
+}
+
+/// Scalar UTF-8 whitespace normalization around ASCII and Persian/Arabic (`،`, `؛`, `؟`)
+/// punctuation and newlines while strictly preserving ZWNJ (`U+200C`) and NBSP (`U+00A0`).
+priv fn normalize_spacing(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len() + 8u64)
+    let pending_space = false
+    let after_rtl_punct = false
+    let at_line_start = true
+    let n = text.len()
+    let i: u64 = 0u64
+    while i < n {
+        let c = std.text.decode_char(text, i).c
+        let u: u32 = c
+        let next = next_char_start(text, i)
+        if u == 0x0Au32 {
+            pending_space = false
+            after_rtl_punct = false
+            out.push_byte(10u8)
+            at_line_start = true
+        } else if u == 0x20u32 || u == 0x09u32 {
+            after_rtl_punct = false
+            if !at_line_start {
+                pending_space = true
+            }
+        } else if is_closing_punct_scalar(u) {
+            // Drop space immediately before punctuation, also drop leading orphan comma at line start
+            pending_space = false
+            after_rtl_punct = false
+            if at_line_start && (u == 0x2Cu32 || u == 0x060Cu32) {
+                i = next
+                continue
+            }
+            out.push_str(text[i..next])
+            at_line_start = false
+            if is_rtl_closing_punct(u) {
+                after_rtl_punct = true
+            }
+        } else if u == 0x200Cu32 {
+            // Strictly preserve ZWNJ (U+200C): never strip or collapse
+            if pending_space {
+                out.push_byte(32u8)
+                pending_space = false
+            }
+            after_rtl_punct = false
+            out.push_str(text[i..next])
+            at_line_start = false
+        } else {
+            if pending_space {
+                out.push_byte(32u8)
+                pending_space = false
+                after_rtl_punct = false
+            } else if after_rtl_punct {
+                if is_word_scalar(c) || u == 0x00ABu32 {
+                    out.push_byte(32u8)
+                }
+                after_rtl_punct = false
+            }
+            out.push_str(text[i..next])
+            at_line_start = false
+        }
+        i = next
+    }
+    let res = out.to_str() catch { std.Malformed { .. } => text.clone() }
+    trim_ascii_ws(res)
+}
+
+priv fn capitalize_sentences(text: str) -> str {
+    if text == "" { return "" }
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let cap_next = true
+    let n = text.len()
+    let i: u64 = 0u64
+    while i < n {
+        let c = std.text.decode_char(text, i).c
+        let u: u32 = c
+        let next = next_char_start(text, i)
+        if cap_next && u >= 97u32 && u <= 122u32 {
+            out.push_byte(text.byte(i) - 32u8)
+            cap_next = false
+        } else {
+            out.push_str(text[i..next])
+            if u == 46u32 || u == 63u32 || u == 33u32 || u == 10u32 || u == 0x061Fu32 {
+                cap_next = true
+            } else if u != 32u32 && u != 9u32 && u != 34u32 && u != 39u32 && u != 40u32 {
+                cap_next = false
+            }
+        }
+        i = next
+    }
+    out.to_str() catch { std.Malformed { .. } => text.clone() }
+}
+
+priv fn is_sentence_end_scalar(u: u32) -> bool {
+    u == 0x2Eu32 || u == 0x3Fu32 || u == 0x21u32 || u == 0x061Fu32
+}
+
+priv fn is_sentence_closer_scalar(u: u32) -> bool {
+    u == 0x22u32
+        || u == 0x27u32
+        || u == 0x29u32
+        || u == 0x5Du32
+        || u == 0x201Du32
+        || u == 0x2019u32
+        || u == 0x00BBu32
+}
+
+/// Break long multi-sentence prose (`>= 4` sentences and `>= 220` bytes) into balanced
+/// 2-3 sentence paragraphs when `\n\n` is not already present (e.g. from TinyPAR).
+priv fn apply_auto_paragraph(text: str) -> str {
+    if text.len() < 220u64 || text.contains("\n\n") {
+        return text.clone()
+    }
+    let sentences: Vec<str> = []
+    let sep_newline: Vec<bool> = []
+    let n = text.len()
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        let u: u32 = std.text.decode_char(text, i).c
+        let next = next_char_start(text, i)
+        if is_sentence_end_scalar(u) {
+            let end = next
+            while end < n {
+                let cu: u32 = std.text.decode_char(text, end).c
+                if is_sentence_end_scalar(cu) {
+                    end = next_char_start(text, end)
+                } else {
+                    break
+                }
+            }
+            while end < n {
+                let cu: u32 = std.text.decode_char(text, end).c
+                if is_sentence_closer_scalar(cu) {
+                    end = next_char_start(text, end)
+                } else {
+                    break
+                }
+            }
+            let at_boundary = if end >= n {
+                true
+            } else {
+                is_ascii_ws_byte(text.byte(end))
+            }
+            if at_boundary {
+                let seg = trim_ascii_ws(text[start..end].clone())
+                let j = end
+                let saw_nl = false
+                while j < n && is_ascii_ws_byte(text.byte(j)) {
+                    if text.byte(j) == 10u8 {
+                        saw_nl = true
+                    }
+                    j += 1u64
+                }
+                if seg != "" {
+                    sentences.push(seg)
+                    sep_newline.push(saw_nl)
+                }
+                start = j
+                i = j
+                continue
+            }
+            i = end
+            continue
+        }
+        i = next
+    }
+    if start < n {
+        let tail = trim_ascii_ws(text[start..n].clone())
+        if tail != "" {
+            sentences.push(tail)
+            sep_newline.push(false)
+        }
+    }
+
+    let total = sentences.len()
+    if total < 4u64 {
+        return text.clone()
+    }
+
+    let out = std.bytes.Bytes.with_capacity(text.len() + 16u64)
+    let idx: u64 = 0u64
+    while idx < total {
+        let rem = total - idx
+        let take: u64 = if rem <= 3u64 {
+            rem
+        } else if rem == 4u64 {
+            2u64
+        } else {
+            3u64
+        }
+        if idx > 0u64 {
+            out.push_str("\n\n")
+        }
+        for k in 0u64..take {
+            if k > 0u64 {
+                if sep_newline[idx + k - 1u64] {
+                    out.push_byte(10u8)
+                } else {
+                    out.push_byte(32u8)
+                }
+            }
+            out.push_str(sentences[idx + k])
+        }
+        idx += take
+    }
+    out.to_str() catch { std.Malformed { .. } => text.clone() }
+}
+
+priv fn enforce_ascii_quotes(text: str) -> str {
+    let s = text.replace("\u{201C}", "\"")
+    s = s.replace("\u{201D}", "\"")
+    s = s.replace("\u{2018}", "'")
+    s = s.replace("\u{2019}", "'")
+    s = s.replace("\u{2014}", "--")
+    s
+}
+
+priv fn strip_trailing_single_period(text: str) -> str {
+    let trimmed = text.trim()
+    let n = trimmed.len()
+    if n == 0u64 { return trimmed }
+    if trimmed.ends_with(".") && !trimmed.ends_with("..") {
+        return trimmed[0u64..n - 1u64].trim()
+    }
+    trimmed
+}
+
+/// Deterministic post-processing pipeline applying snippet expansion, self-correction,
+/// spoken commands, filler removal, dictionary replacement, and profile-aware punctuation.
+pub fn post_process(
+    raw: str,
+    profile: core_protocol.ContextProfile,
+    terms: [core_protocol.DictionaryTerm],
+    snippets: [core_protocol.VoiceSnippet],
+) -> str {
+    let c = profile.cleanup
+    if profile.id == "raw"
+        && !c.remove_fillers
+        && !c.self_correction
+        && !c.smart_punctuation
+        && !c.auto_paragraph
+        && !c.spoken_commands
+        && !c.spoken_punctuation_enabled
+        && !c.ascii_quotes_only
+        && !c.no_trailing_period {
+        return raw.clone()
+    }
+
+    let (after_snip, matched_snippet) = apply_snippets(raw, snippets)
+    if matched_snippet {
+        return after_snip
+    }
+
+    let s = after_snip
+    if c.self_correction {
+        s = apply_self_correction(s)
+    }
+    if c.spoken_commands {
+        s = apply_spoken_line_commands(s)
+    }
+    if c.spoken_punctuation_enabled {
+        s = apply_spoken_punctuation(s)
+    }
+    if c.remove_fillers {
+        s = apply_filler_removal(s)
+    }
+    if c.ascii_quotes_only {
+        s = enforce_ascii_quotes(s)
+    }
+    s = normalize_spacing(s)
+    s = apply_dictionary(s, terms, profile.id)
+    if c.smart_punctuation {
+        s = capitalize_sentences(s)
+    }
+    if c.auto_paragraph {
+        s = apply_auto_paragraph(s)
+    }
+    if c.no_trailing_period {
+        s = strip_trailing_single_period(s)
+    }
+    s
+}
+
+/// Build a capped, deduplicated, profile-scoped list of TinyASR Aho-Corasick context-biasing
+/// phrases from custom dictionary terms applicable to `active_profile_id`.
+pub fn build_tinyasr_context_phrases(
+    terms: [core_protocol.DictionaryTerm],
+    active_profile_id: str,
+    max_phrases: u64,
+) -> Vec<str> {
+    let phrases: Vec<str> = []
+    if max_phrases == 0u64 {
+        return phrases
+    }
+    for t in terms {
+        if phrases.len() >= max_phrases {
+            break
+        }
+        let raw_rep = t.replacement.trim()
+        if raw_rep == "" { continue }
+        let rep = if raw_rep.contains("\n") || raw_rep.contains("\r") {
+            raw_rep.replace("\r", " ").replace("\n", " ").trim()
+        } else {
+            raw_rep
+        }
+        if rep == "" { continue }
+        let in_scope = match t.scope_profile_id {
+            .None => true
+            .Some(scope) => scope == "" || scope == active_profile_id
+        }
+        if !in_scope { continue }
+        if !phrases.contains(rep) {
+            phrases.push(rep)
+        }
+    }
+    phrases
+}
+
+/// Build the TinyASR Aho-Corasick context-biasing phrase list (`tinyasr_*_set_context`)
+/// from custom dictionary terms applicable to `active_profile_id`.
+pub fn build_tinyasr_context(
+    terms: [core_protocol.DictionaryTerm],
+    active_profile_id: str,
+) -> str {
+    std.text.join(build_tinyasr_context_phrases(terms, active_profile_id, 64u64), "\n")
+}
+
+/// Count whitespace-delimited words in `text`.
+pub fn count_words(text: str) -> u64 {
+    let trimmed = text.trim()
+    if trimmed == "" { return 0u64 }
+    let count: u64 = 0u64
+    let in_word = false
+    for i in 0..trimmed.len() {
+        let b = trimmed.byte(i)
+        let ws = b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+        if ws {
+            in_word = false
+        } else if !in_word {
+            in_word = true
+            count += 1u64
+        }
+    }
+    count
+}
+
+// -----------------------------------------------------------------------------
+// Multi-Format Transcript Exporters (.txt, .md, .srt, .vtt, .json)
+// -----------------------------------------------------------------------------
+
+priv fn push_pad2(mut out: std.bytes.Bytes, v: u64) {
+    if v < 10u64 { out.push_byte(48u8) }
+    out.push_u64(v)
+}
+
+priv fn push_pad3(mut out: std.bytes.Bytes, v: u64) {
+    if v < 10u64 {
+        out.push_str("00")
+    } else if v < 100u64 {
+        out.push_byte(48u8)
+    }
+    out.push_u64(v)
+}
+
+priv fn format_timestamp(ms: u64, decimal_sep: str) -> str {
+    let hours = ms / 3_600_000u64
+    let rem_h = ms % 3_600_000u64
+    let mins = rem_h / 60_000u64
+    let rem_m = rem_h % 60_000u64
+    let secs = rem_m / 1_000u64
+    let millis = rem_m % 1_000u64
+    let out = std.bytes.Bytes.with_capacity(16u64)
+    push_pad2(mut out, hours)
+    out.push_byte(58u8)
+    push_pad2(mut out, mins)
+    out.push_byte(58u8)
+    push_pad2(mut out, secs)
+    out.push_str(decimal_sep)
+    push_pad3(mut out, millis)
+    out.to_str() catch { std.Malformed { .. } => "00:00:00,000" }
+}
+
+priv fn effective_segments(rec: core_protocol.TranscriptRecord) -> Vec<core_protocol.TranscriptSegment> {
+    if rec.segments.len() > 0u64 {
+        return rec.segments.clone()
+    }
+    let end_ms = if rec.duration_ms > 0u64 { rec.duration_ms } else { 1000u64 }
+    let text = if rec.cleaned_text != "" { rec.cleaned_text.clone() } else { rec.raw_text.clone() }
+    [core_protocol.TranscriptSegment { start_ms: 0u64, end_ms, text }]
+}
+
+pub fn export_transcript(rec: core_protocol.TranscriptRecord, format: ExportFormat) -> str {
+    match format {
+        ExportFormat.Txt => {
+            if rec.cleaned_text != "" { rec.cleaned_text.clone() } else { rec.raw_text.clone() }
+        }
+        ExportFormat.Md => {
+            let body = if rec.cleaned_text != "" { rec.cleaned_text.clone() } else { rec.raw_text.clone() }
+            let dur_s = rec.duration_ms / 1000u64
+            let out = std.bytes.Bytes.with_capacity(body.len() + 256u64)
+            out.push_str("# Bloodhush Transcript\n\n")
+            out.push_str("- **ID:** ")
+            out.push_str(rec.id)
+            out.push_str("\n- **Language:** ")
+            out.push_str(rec.lang)
+            out.push_str("\n- **Profile:** ")
+            out.push_str(rec.profile_id)
+            out.push_str("\n- **Duration:** ")
+            out.push_u64(dur_s)
+            out.push_str("s\n- **Words:** ")
+            out.push_u64(rec.word_count)
+            out.push_str("\n\n---\n\n")
+            out.push_str(body)
+            out.push_byte(10u8)
+            out.to_str() catch { std.Malformed { .. } => body }
+        }
+        ExportFormat.Srt => {
+            let segs = effective_segments(rec)
+            let out: str = ""
+            for i in 0..segs.len() {
+                let seg = segs[i]
+                std.text.push_u64(mut out, i + 1u64)
+                out.push("\n")
+                out.push(format_timestamp(seg.start_ms, ","))
+                out.push(" --> ")
+                out.push(format_timestamp(seg.end_ms, ","))
+                out.push("\n")
+                out.push(seg.text)
+                out.push("\n\n")
+            }
+            out
+        }
+        ExportFormat.Vtt => {
+            let segs = effective_segments(rec)
+            let out: str = "WEBVTT\n\n"
+            for i in 0..segs.len() {
+                let seg = segs[i]
+                out.push(format_timestamp(seg.start_ms, "."))
+                out.push(" --> ")
+                out.push(format_timestamp(seg.end_ms, "."))
+                out.push("\n")
+                out.push(seg.text)
+                out.push("\n\n")
+            }
+            out
+        }
+        ExportFormat.Json => {
+            std.json.encode<core_protocol.TranscriptRecord>(rec)
+        }
+    }
+}

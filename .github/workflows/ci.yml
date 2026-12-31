@@ -1,0 +1,288 @@
+name: Bloodhush CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: bloodhush-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: "0.0.28"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  ui-check:
+    name: UI Syntax & Asset Integrity
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Check ES module JS syntax
+        run: |
+          for f in ui/js/*.js; do
+            echo "Checking $f"
+            node --check "$f"
+          done
+          for f in design/instruments/*.js design/instruments/kit/*.js; do
+            echo "Checking $f"
+            node --check "$f"
+          done
+          python3 design/instruments/tools/bundle.py
+          git diff --exit-code -- website/index.html
+
+      - name: Verify static C ABI contract
+        run: python3 scripts/verify-abi.py
+
+      - name: Verify required UI entry points exist
+        run: |
+          test -f ui/index.html
+          test -f ui/hud.html
+          test -f ui/styles/tokens.css
+          test -f ui/styles/base.css
+          test -f ui/styles/hud.css
+          test -f ui/styles/studio.css
+
+  macos-arm64:
+    name: macOS arm64 (Tier-1 Verified)
+    runs-on: macos-15
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust stable (>= 1.85 for Edition 2024)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | BLOOD_VERSION="${BLOOD_VERSION}" sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Test native/host Rust crate
+        working-directory: native/host
+        run: cargo test
+
+      - name: Every linked crate has its licence text in the download
+        run: python3 scripts/third-party.py --check
+
+      - name: Validate macOS entitlements.plist
+        run: |
+          plutil -lint packaging/macos/entitlements.plist
+          python3 - <<'PY'
+          import pathlib, plistlib, sys
+          path = pathlib.Path("packaging/macos/entitlements.plist")
+          with path.open("rb") as f:
+              data = plistlib.load(f)
+          if not isinstance(data, dict):
+              sys.exit(f"entitlements.plist root must be a dict, got {type(data).__name__}")
+          forbidden = {
+              "com.apple.security.cs.allow-jit",
+              "com.apple.security.cs.allow-unsigned-executable-memory",
+              "com.apple.security.cs.allow-dyld-environment-variables",
+              "com.apple.security.cs.disable-library-validation",
+              "com.apple.security.cs.disable-executable-page-protection",
+              "com.apple.security.cs.debugger",
+          }
+          present_forbidden = sorted(forbidden.intersection(data.keys()))
+          if present_forbidden:
+              sys.exit(f"Forbidden Hardened Runtime exception(s): {present_forbidden}")
+          expected = {"com.apple.security.device.audio-input": True}
+          if set(data.keys()) != set(expected.keys()) or data.get("com.apple.security.device.audio-input") is not True:
+              sys.exit(f"Expected ONLY {expected!r}, got {data!r}")
+          print("entitlements.plist verified:", data)
+          PY
+
+      - name: Build and stage liblede_host.a + lede_host.h (copy, no symlinks)
+        run: |
+          ./scripts/stage-native.sh
+          test -f packages/host_ffi/native/lib/liblede_host.a
+          test ! -L packages/host_ffi/native/lib/liblede_host.a
+          test -f packages/host_ffi/native/include/lede_host.h
+          test ! -L packages/host_ffi/native/include/lede_host.h
+          nm -gU packages/host_ffi/native/lib/liblede_host.a | grep '_lede_asr_version' > /dev/null
+          nm -gU packages/host_ffi/native/lib/liblede_host.a | grep '_lede_shim_ping' > /dev/null
+          nm -gU packages/host_ffi/native/lib/liblede_host.a | grep '_lede_shim_init' > /dev/null
+          python3 scripts/verify-abi.py --archive packages/host_ffi/native/lib/liblede_host.a
+
+      - name: Blood check, lint, unit tests & ASan
+        run: |
+          blood check
+          blood lint
+          blood test
+          blood test --asan
+
+      - name: Build Bloodhush macOS executable & cdylib
+        run: |
+          mkdir -p out
+          blood build lede_app.main -o out/bloodhush
+          make cdylib
+          ls -lh out/bloodhush
+          otool -L out/bloodhush
+          BAD_LIBS="$(otool -L out/bloodhush | tail -n +2 | awk '{print $1}' | grep -vE '^(/System/Library/|/usr/lib/)' || true)"
+          if [ -n "$BAD_LIBS" ]; then
+            echo "Unexpected non-system dylib dependencies:" >&2
+            echo "$BAD_LIBS" >&2
+            exit 1
+          fi
+
+      - name: Verify --doctor --plain is 7-bit ASCII and read-only
+        run: |
+          TMPH="$(mktemp -d)"
+          OUT="$(mktemp)"
+          trap 'rm -rf "$TMPH" "$OUT"' EXIT
+          set +e
+          HOME="$TMPH" ./out/bloodhush --doctor --plain > "$OUT" 2>&1
+          RC=$?
+          set -e
+          cat "$OUT"
+          test "$RC" -eq 0 -o "$RC" -eq 1
+          test -z "$(ls -A "$TMPH")"
+          python3 - "$OUT" <<'PY'
+          import pathlib, sys
+          raw = pathlib.Path(sys.argv[1]).read_bytes()
+          bad = [b for b in raw if b not in (9, 10) and not (0x20 <= b <= 0x7E)]
+          if bad:
+              sys.exit(f"Non-7-bit-ASCII bytes in --doctor --plain output: {bad[:16]!r}")
+          print(f"doctor --plain ASCII check passed ({len(raw)} bytes)")
+          PY
+
+  linux-x64:
+    name: Linux x64 (CI-Targeted)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Linux toolchain & audio headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libasound2-dev
+
+      - name: Install Rust stable (>= 1.85 for Edition 2024)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | BLOOD_VERSION="${BLOOD_VERSION}" sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Test native/host Rust crate
+        working-directory: native/host
+        run: cargo test
+
+      - name: Build and stage liblede_host.a + lede_host.h (copy, no symlinks)
+        run: |
+          ./scripts/stage-native.sh
+          test -f packages/host_ffi/native/lib/liblede_host.a
+          test ! -L packages/host_ffi/native/lib/liblede_host.a
+          test -f packages/host_ffi/native/include/lede_host.h
+          test ! -L packages/host_ffi/native/include/lede_host.h
+          python3 scripts/verify-abi.py --archive packages/host_ffi/native/lib/liblede_host.a
+
+      - name: Blood check, lint & unit tests
+        run: |
+          blood check
+          blood lint
+          blood test
+
+      - name: Build Bloodhush Linux executable & cdylib
+        run: |
+          mkdir -p out
+          blood build lede_app.main -o out/bloodhush
+          make cdylib
+          ls -lh out/bloodhush
+          ldd out/bloodhush
+          if ldd out/bloodhush | grep -iE '(libgtk|libwebkit|libjavascriptcore|libsoup)' > /dev/null; then
+            echo "Unexpected GTK/WebKit dependency found in out/bloodhush" >&2
+            exit 1
+          fi
+
+      - name: Verify --doctor --plain is 7-bit ASCII and read-only
+        run: |
+          TMPH="$(mktemp -d)"
+          OUT="$(mktemp)"
+          trap 'rm -rf "$TMPH" "$OUT"' EXIT
+          set +e
+          HOME="$TMPH" ./out/bloodhush --doctor --plain > "$OUT" 2>&1
+          RC=$?
+          set -e
+          cat "$OUT"
+          test "$RC" -eq 0 -o "$RC" -eq 1
+          test -z "$(ls -A "$TMPH")"
+          python3 - "$OUT" <<'PY'
+          import pathlib, sys
+          raw = pathlib.Path(sys.argv[1]).read_bytes()
+          bad = [b for b in raw if b not in (9, 10) and not (0x20 <= b <= 0x7E)]
+          if bad:
+              sys.exit(f"Non-7-bit-ASCII bytes in --doctor --plain output: {bad[:16]!r}")
+          print(f"doctor --plain ASCII check passed ({len(raw)} bytes)")
+          PY
+
+  windows-x64:
+    name: Windows x64 (Experimental 0.x + cdylib Escape Hatch)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust stable (>= 1.85 for Edition 2024)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -UseBasicParsing -Uri "https://blood-lang.org/install.ps1" -OutFile "$env:TEMP\blood-install.ps1"
+          pwsh -File "$env:TEMP\blood-install.ps1" -Version "${{ env.BLOOD_VERSION }}" -NoPathUpdate
+          $bloodBin = Join-Path $env:LOCALAPPDATA "Programs\Blood\bin"
+          Add-Content -Path $env:GITHUB_PATH -Value $bloodBin
+          & (Join-Path $bloodBin "blood.exe") --version
+
+      - name: Test native/host Rust crate
+        working-directory: native/host
+        shell: pwsh
+        run: cargo test
+
+      - name: Build and stage lede_host.lib + lede_host.h (copy, no symlinks)
+        shell: pwsh
+        run: |
+          pwsh -File scripts/stage-native.ps1
+          if (-not (Test-Path packages\host_ffi\native\include\lede_host.h)) { exit 1 }
+          if (-not ((Test-Path packages\host_ffi\native\lib\lede_host.lib) -or (Test-Path packages\host_ffi\native\lib\liblede_host.a))) { exit 1 }
+
+      - name: Blood check, lint & unit tests
+        shell: pwsh
+        run: |
+          blood check
+          blood lint
+          blood test
+
+      - name: Build Bloodhush Windows executable (experimental 0.x)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          blood build lede_app.main -o out\bloodhush.exe
+          Get-Item out\bloodhush.exe
+
+      - name: Build lede_core Windows cdylib escape hatch
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          blood build lede_core --emit cdylib --emit-header out\lede_core.h -o out\lede_core.dll
+          Get-Item out\lede_core.dll, out\lede_core.h

@@ -1,0 +1,1476 @@
+/// Capability services (`AsrEngine`, `DesktopHost`) and deterministic in-memory `.Fake` layers
+/// for `lede_core`. Covers TinyASR API v10 (two-pass partials, word timestamps, `join`, TinyPAR
+/// `replace`, 3-slot Aho-Corasick context biasing, `beam`/`low_cpu`/`threads`, streaming file
+/// transcription, and TinyLID speech-gated language detection). Zero `std.Unsafe`.
+namespace lede_core
+
+@derive(Eq, Show)
+pub enum AsrHostError {
+    ModelNotLoaded
+    ModelLoadFailed { reason: str }
+    SessionFailed { reason: str }
+    AudioError { reason: str }
+    Unsupported
+}
+
+@derive(Eq, Show)
+pub enum HostError {
+    PermissionDenied
+    DownloadFailed { reason: str }
+    IoError { reason: str }
+    Unsupported
+}
+
+/// Session configuration forwarded to TinyASR v10 (`tinyasr_session_new` + `tinyasr_session_set_context`).
+@derive(Eq, Show)
+pub struct AsrSessionConfig {
+    pub pack_id: str = "en-ru-uk"
+    pub lang: str = "en"
+    pub beam: u32 = 4u32
+    pub low_cpu: bool = false
+    pub ctx_title: str = ""
+    pub ctx_description: str = ""
+    pub ctx_caption: str = ""
+    pub ctx_phrases: Vec<str> = []
+    pub ctx_score: f32 = 1.3f32
+}
+
+/// File transcription configuration forwarded to TinyASR v10 (`tinyasr_file_new` + `tinyasr_file_set_context`).
+@derive(Eq, Show)
+pub struct AsrFileConfig {
+    pub pack_id: str = "en-ru-uk"
+    pub wav_path: str
+    pub lang: str = "en"
+    pub beam: u32 = 4u32
+    pub ctx_title: str = ""
+    pub ctx_description: str = ""
+    pub ctx_caption: str = ""
+    pub ctx_phrases: Vec<str> = []
+    pub ctx_score: f32 = 1.3f32
+}
+
+/// Dual restricted/unrestricted TinyLID result used for Auto-LID and out-of-pack language suggestions.
+@derive(Eq, Show)
+pub struct LidDetailedResult {
+    pub restricted_lang: Option<str> = .None
+    pub restricted_prob: f32 = 0.0f32
+    pub unrestricted_lang: Option<str> = .None
+    pub unrestricted_prob: f32 = 0.0f32
+}
+
+/// Parsed streaming events from one `tinyasr_session_push` call:
+/// - `partial`: two-pass `open_text` (beam-redecoded) + `tail_text` (volatile greedy)
+/// - `commit`: committed `words` with `start_ms`/`end_ms`/`join`
+/// - `replace`: `replaced = true` replaces all committed words (TinyPAR paragraph pass)
+/// - `eou`: end-of-utterance probability `eou_prob` (`> 0.5` finalizes sentence) at `eou_at_sec`
+@derive(Eq, Show)
+pub struct AsrStepResult {
+    pub stable_text: str = ""
+    pub interim_text: str = ""
+    pub open_text: str = ""
+    pub tail_text: str = ""
+    /// True when TinyASR emitted a `"partial"` event in this step (even if empty, replacing prior partial).
+    /// When false and no words were committed, prior open/tail text must be preserved across sub-chunk ticks.
+    pub has_partial: bool = false
+    pub words: Vec<core_protocol.WordTimestamp> = []
+    pub detected_lang: Option<str> = .None
+    pub eou_prob: Option<f32> = .None
+    pub eou_at_sec: Option<f32> = .None
+    pub vad_prob: Option<f32> = .None
+    pub is_eou: bool = false
+    pub replaced: bool = false
+}
+
+/// Finalized session or file result from `tinyasr_session_finish`, honoring TinyPAR `replace`
+/// and `word.join` spacing semantics.
+@derive(Eq, Show)
+pub struct AsrFinishResult {
+    pub text: str = ""
+    pub words: Vec<core_protocol.WordTimestamp> = []
+    pub replaced: bool = false
+    pub detected_lang: Option<str> = .None
+    pub duration_ms: u64 = 0u64
+}
+
+/// One incremental step returned by `tinyasr_file_step` + `tinyasr_file_progress`/`tinyasr_file_position`.
+@derive(Eq, Show)
+pub struct FileProgressState {
+    pub progress: f32 = 0.0f32
+    pub position_sec: f32 = 0.0f32
+    pub text_delta: str = ""
+    pub words_delta: Vec<core_protocol.WordTimestamp> = []
+    pub replaced: bool = false
+    pub done: bool = false
+    pub detected_lang: Option<str> = .None
+    pub duration_sec: f32 = 0.0f32
+}
+
+/// Join TinyASR word tokens honoring `word.join == true` (no preceding space for CJK, Khmer,
+/// attached punctuation, and TinyPAR `\n` / `\n\n` paragraph breaks) and suppressing leading spaces
+/// immediately after a newline.
+pub fn join_word_timestamps(words: [core_protocol.WordTimestamp]) -> str {
+    let out: str = ""
+    for i in 0..words.len() {
+        let w = words[i]
+        if w.text == "" { continue }
+        if out.len() > 0u64
+            && !w.join
+            && !w.text.starts_with("\n")
+            && !out.ends_with("\n")
+            && !out.ends_with(" ") {
+            out.push(" ")
+        }
+        out.push(w.text)
+    }
+    out
+}
+
+@derive(Eq, Show)
+pub struct AudioLevels {
+    pub bands: Vec<u8> = []
+    pub rms: u8 = 0u8
+    pub vad: u8 = 0u8
+    pub clip: bool = false
+}
+
+pub fn AudioLevels.silent() -> AudioLevels {
+    AudioLevels {
+        bands: Vec.filled<u8>(16u64, 0u8)
+        rms: 0u8
+        vad: 0u8
+        clip: false
+    }
+}
+
+@derive(Eq, Show)
+pub struct InjectOutcome {
+    pub injected: bool = true
+    pub clipboard_only: bool = false
+    pub kind: core_protocol.InjectionOutcomeKind = core_protocol.InjectionOutcomeKind.Inserted
+    pub notice: Option<str> = .None
+}
+
+@derive(Eq, Show)
+pub struct ActiveAppInfo {
+    pub app_id: str = ""
+    pub app_name: str = ""
+    pub process_name: str = ""
+    pub window_title: str = ""
+    pub secure_input: bool = false
+}
+
+@derive(Eq, Show)
+pub struct DownloadPollState {
+    pub job_id: str
+    pub pack_id: str
+    pub done: bool = false
+    pub failed: bool = false
+    pub error: Option<str> = .None
+    pub downloaded_bytes: u64 = 0u64
+    pub total_bytes: u64 = 0u64
+    pub speed_bps: u64 = 0u64
+    pub gz_bytes: Vec<u8> = []
+}
+
+@derive(Eq, Copy, Show)
+pub enum TrayStatus {
+    Idle
+    Listening
+    Processing
+    Meeting
+    Error
+}
+
+@derive(Eq, Copy, Show)
+pub struct HudGeometry {
+    pub width: u32 = 368u32
+    pub height: u32 = 48u32
+}
+
+@derive(Eq, Show)
+pub struct RewriteResult {
+    pub ok: bool = false
+    pub text: str = ""
+    pub error: str = ""
+}
+
+// -----------------------------------------------------------------------------
+// Service Interfaces
+// -----------------------------------------------------------------------------
+
+pub service AsrEngine {
+    fn version() -> u32
+    fn perf_cores() -> u32
+    fn load_model(
+        pack_id: str,
+        model_path: str,
+        vad_path: str,
+        para_path: Option<str>,
+        threads: u32,
+    ) -> core_protocol.LoadedModelInfo fails { AsrHostError }
+    fn unload_model(pack_id: str)
+    fn inspect_loaded_models() -> Vec<core_protocol.LoadedModelInfo>
+    fn set_para(pack_id: str, para_path: Option<str>) fails { AsrHostError }
+    fn set_threads(pack_id: str, threads: u32)
+    fn load_lid(lid_path: str, vad_path: str, threads: u32) fails { AsrHostError }
+    fn detect_language(pcm: [f32], candidates_csv: str) -> Option<(str, f32)>
+    fn detect_language_detailed(pcm: [f32], candidates_csv: str) -> LidDetailedResult
+    fn lid_speech_samples(pcm: [f32]) -> u64
+    fn detect_wav_language(wav_path: str, candidates_csv: str) -> Option<(str, f32)> fails { AsrHostError }
+    fn session_start(cfg: AsrSessionConfig) -> u64 fails { AsrHostError }
+    fn session_push(session_handle: u64, pcm: [f32]) -> AsrStepResult fails { AsrHostError }
+    fn session_finish(session_handle: u64) -> AsrFinishResult fails { AsrHostError }
+    fn session_cancel(session_handle: u64)
+    fn file_start(cfg: AsrFileConfig) -> u64 fails { AsrHostError }
+    fn file_step(file_handle: u64) -> FileProgressState fails { AsrHostError }
+    fn file_cancel(file_handle: u64)
+    fn transcribe_wav_file(cfg: AsrFileConfig) -> AsrFinishResult fails { AsrHostError }
+    fn shutdown_all()
+}
+
+pub service DesktopHost {
+    fn platform() -> core_protocol.Platform
+    fn has_altgr_layout() -> bool
+    fn app_data_dir() -> str
+    fn permissions_status() -> core_protocol.PermissionsSnapshot
+    fn request_permission(kind: str) -> core_protocol.PermissionState
+    fn open_permission_settings(kind: str) -> bool
+    fn list_audio_devices() -> Vec<core_protocol.MicDevice>
+    fn audio_start(mic_id: str, policy: core_protocol.MicPolicy, system_loopback: bool) -> str fails { HostError }
+    fn audio_stop()
+    fn audio_capture_state() -> i32
+    fn audio_read_pcm(max_samples: u64) -> Vec<f32>
+    fn audio_levels() -> AudioLevels
+    fn play_earcon(kind: i32, volume: f32) -> bool
+    fn register_hotkeys(bindings: [core_protocol.KeyBinding]) -> bool
+    fn clear_hotkeys()
+    fn poll_key_events() -> Vec<core_shortcuts.RawKeyEvent>
+    fn open_wayland_portal(action_id: str) -> bool
+    fn inject_text(text: str, mode: core_protocol.InjectionMode, restore_delay_ms: u32, keep_on_clipboard: bool) -> InjectOutcome
+    fn clipboard_set(text: str) -> bool
+    fn active_app(force_refresh: bool) -> ActiveAppInfo
+    fn set_tray_status(status: TrayStatus)
+    fn set_tray_state(status: TrayStatus, tooltip: str)
+    fn set_hud_geometry(geom: HudGeometry)
+    fn set_hud_visible(visible: bool)
+    fn set_hud_anchor(anchor: i32)
+    fn open_audio_dialog(allow_multiple: bool) -> Vec<str>
+    fn save_file_dialog(default_name: str) -> Option<str>
+    fn cleanup_upload(path: str)
+    fn open_studio(route: str)
+    fn window_action(action: str) -> bool
+    fn webview_send(json_payload: str)
+    fn https_download_start(url: str, pack_id: str) -> str fails { HostError }
+    fn https_download_poll(job_id: str) -> DownloadPollState fails { HostError }
+    fn https_download_cancel(job_id: str)
+    fn rewrite_text(endpoint: str, model: str, system_prompt: str, text: str) -> RewriteResult
+    fn rewrite_start(endpoint: str, model: str, system_prompt: str, text: str) -> u64 fails { HostError }
+    fn rewrite_poll(job_id: u64) -> Option<str> fails { HostError }
+    fn set_launch_at_login(enabled: bool) -> i32
+    fn get_launch_at_login() -> i32
+}
+
+// -----------------------------------------------------------------------------
+// Deterministic Fake ASR Layer (`AsrEngine.Fake` + `FakeAsrCtrl`)
+// -----------------------------------------------------------------------------
+
+priv struct FakeAsrState {
+    perf_cores_val: u32
+    loaded_models: Vec<core_protocol.LoadedModelInfo>
+    lid_loaded: bool
+    last_threads: u32
+    last_para_path: Option<str>
+    next_session: u64
+    active_sessions: Vec<u64>
+    session_history: Vec<AsrSessionConfig>
+    next_file_handle: u64
+    active_file_handles: Vec<u64>
+    file_step_queue: Vec<FileProgressState>
+    next_step: AsrStepResult
+    next_finish: AsrFinishResult
+    next_file_result: AsrFinishResult
+    next_detected_lang: Option<(str, f32)>
+    next_lid_detailed: Option<LidDetailedResult>
+    voiced_samples_override: Option<u64>
+    fail_load: Option<str>
+    last_session_cfg: Option<AsrSessionConfig>
+    last_file_cfg: Option<AsrFileConfig>
+    last_lid_candidates: str
+    samples_pushed: u64
+    sessions_cancelled: u64
+    files_cancelled: u64
+    shutdown_all_calls: u64
+}
+
+priv fn default_fake_asr_state() -> FakeAsrState {
+    FakeAsrState {
+        perf_cores_val: 8u32
+        loaded_models: []
+        lid_loaded: false
+        last_threads: 0u32
+        last_para_path: .None
+        next_session: 1u64
+        active_sessions: []
+        session_history: []
+        next_file_handle: 1u64
+        active_file_handles: []
+        file_step_queue: []
+        next_step: AsrStepResult {}
+        next_finish: AsrFinishResult { text: "hello world" }
+        next_file_result: AsrFinishResult { text: "file transcript ready" }
+        next_detected_lang: .Some(("en", 0.97f32))
+        next_lid_detailed: .None
+        voiced_samples_override: .None
+        fail_load: .None
+        last_session_cfg: .None
+        last_file_cfg: .None
+        last_lid_candidates: ""
+        samples_pushed: 0u64
+        sessions_cancelled: 0u64
+        files_cancelled: 0u64
+        shutdown_all_calls: 0u64
+    }
+}
+
+pub service FakeAsrCtrl {
+    fn set_perf_cores(cores: u32)
+    fn set_next_step(move step: AsrStepResult)
+    fn set_next_final_text(text: str)
+    fn set_next_finish(move res: AsrFinishResult)
+    fn set_next_file_text(text: str)
+    fn set_next_file_result(move res: AsrFinishResult)
+    fn set_file_steps(move steps: Vec<FileProgressState>)
+    fn set_next_detected_lang(lang: Option<(str, f32)>)
+    fn set_next_lid_detailed(res: Option<LidDetailedResult>)
+    fn set_voiced_samples_override(samples: Option<u64>)
+    fn set_fail_load(reason: Option<str>)
+    fn loaded_packs() -> Vec<str>
+    fn last_context_phrases() -> str
+    fn last_ctx_phrases() -> Vec<str>
+    fn last_session_cfg() -> Option<AsrSessionConfig>
+    fn session_history() -> Vec<AsrSessionConfig>
+    fn last_file_cfg() -> Option<AsrFileConfig>
+    fn last_lid_candidates() -> str
+    fn last_threads() -> u32
+    fn last_para_path() -> Option<str>
+    fn samples_pushed() -> u64
+    fn sessions_cancelled() -> u64
+    fn files_cancelled() -> u64
+    fn shutdown_all_calls() -> u64
+}
+
+pub layer AsrEngine.Fake: AsrEngine, FakeAsrCtrl {
+    let state: std.sync.Shared<std.sync.Mutex<FakeAsrState>> = std.sync.Shared.new_mutex(default_fake_asr_state())
+
+    fn set_perf_cores(cores: u32) {
+        state.with_mutex { mut st => st.perf_cores_val = cores }
+    }
+
+    fn set_next_step(move step: AsrStepResult) {
+        state.with_mutex { mut st => st.next_step = step.clone() }
+    }
+
+    fn set_next_final_text(text: str) {
+        state.with_mutex { mut st =>
+            st.next_finish = AsrFinishResult { text: text.clone(), words: [], replaced: false }
+        }
+    }
+
+    fn set_next_finish(move res: AsrFinishResult) {
+        state.with_mutex { mut st => st.next_finish = res.clone() }
+    }
+
+    fn set_next_file_text(text: str) {
+        state.with_mutex { mut st =>
+            st.next_file_result = AsrFinishResult { text: text.clone(), words: [], replaced: false }
+        }
+    }
+
+    fn set_next_file_result(move res: AsrFinishResult) {
+        state.with_mutex { mut st => st.next_file_result = res.clone() }
+    }
+
+    fn set_file_steps(move steps: Vec<FileProgressState>) {
+        state.with_mutex { mut st => st.file_step_queue = steps.clone() }
+    }
+
+    fn set_next_detected_lang(lang: Option<(str, f32)>) {
+        state.with_mutex { mut st => st.next_detected_lang = lang.clone() }
+    }
+
+    fn set_next_lid_detailed(res: Option<LidDetailedResult>) {
+        state.with_mutex { mut st => st.next_lid_detailed = res.clone() }
+    }
+
+    fn set_voiced_samples_override(samples: Option<u64>) {
+        state.with_mutex { mut st => st.voiced_samples_override = samples }
+    }
+
+    fn set_fail_load(reason: Option<str>) {
+        state.with_mutex { mut st => st.fail_load = reason.clone() }
+    }
+
+    fn loaded_packs() -> Vec<str> {
+        state.with_mutex { mut st =>
+            let out: Vec<str> = []
+            for m in st.loaded_models {
+                out.push(m.pack_id.clone())
+            }
+            out
+        }
+    }
+
+    fn last_context_phrases() -> str {
+        state.with_mutex { mut st =>
+            match st.last_session_cfg {
+                .Some(cfg) => cfg.ctx_title.clone()
+                .None => match st.last_file_cfg {
+                    .Some(fc) => fc.ctx_title.clone()
+                    .None => ""
+                }
+            }
+        }
+    }
+
+    fn last_ctx_phrases() -> Vec<str> {
+        state.with_mutex { mut st =>
+            match st.last_session_cfg {
+                .Some(cfg) => cfg.ctx_phrases.clone()
+                .None => match st.last_file_cfg {
+                    .Some(fc) => fc.ctx_phrases.clone()
+                    .None => []
+                }
+            }
+        }
+    }
+
+    fn last_session_cfg() -> Option<AsrSessionConfig> {
+        state.with_mutex { mut st => st.last_session_cfg.clone() }
+    }
+
+    fn session_history() -> Vec<AsrSessionConfig> {
+        state.with_mutex { mut st => st.session_history.clone() }
+    }
+
+    fn last_file_cfg() -> Option<AsrFileConfig> {
+        state.with_mutex { mut st => st.last_file_cfg.clone() }
+    }
+
+    fn last_lid_candidates() -> str {
+        state.with_mutex { mut st => st.last_lid_candidates.clone() }
+    }
+
+    fn last_threads() -> u32 {
+        state.with_mutex { mut st => st.last_threads }
+    }
+
+    fn last_para_path() -> Option<str> {
+        state.with_mutex { mut st => st.last_para_path.clone() }
+    }
+
+    fn samples_pushed() -> u64 {
+        state.with_mutex { mut st => st.samples_pushed }
+    }
+
+    fn sessions_cancelled() -> u64 {
+        state.with_mutex { mut st => st.sessions_cancelled }
+    }
+
+    fn files_cancelled() -> u64 {
+        state.with_mutex { mut st => st.files_cancelled }
+    }
+
+    fn shutdown_all_calls() -> u64 {
+        state.with_mutex { mut st => st.shutdown_all_calls }
+    }
+
+    fn version() -> u32 {
+        10u32
+    }
+
+    fn perf_cores() -> u32 {
+        state.with_mutex { mut st => st.perf_cores_val }
+    }
+
+    fn load_model(
+        pack_id: str,
+        _model_path: str,
+        _vad_path: str,
+        para_path: Option<str>,
+        threads: u32,
+    ) -> core_protocol.LoadedModelInfo fails { AsrHostError } {
+        let langs = try { core_models.find_by_id(pack_id)?.languages } catch {
+            core_models.ModelError.ModelCorrupt { .. }
+            | core_models.ModelError.GzipFailed { .. }
+            | core_models.ModelError.EmptyPayload
+            | core_models.ModelError.UnknownModel { .. } => Vec.filled<str>(1u64, pack_id.clone())
+        }
+        let info = core_protocol.LoadedModelInfo {
+            pack_id: pack_id.clone()
+            chunk_ms: 80u32
+            model_langs: move langs
+            para_loaded: para_path is .Some(_)
+        }
+        let err: Option<str> = state.with_mutex { mut st =>
+            if st.fail_load is .Some(msg) {
+                return .Some(msg.clone())
+            }
+            st.last_threads = threads
+            st.last_para_path = para_path.clone()
+            let replaced = for i in 0..st.loaded_models.len() {
+                if st.loaded_models[i].pack_id == pack_id {
+                    st.loaded_models[i] = info.clone()
+                    break true
+                }
+            } else {
+                false
+            }
+            if !replaced {
+                st.loaded_models.push(info.clone())
+            }
+            .None
+        }
+        if err is .Some(reason) {
+            fail AsrHostError.ModelLoadFailed { reason }
+        }
+        info
+    }
+
+    fn unload_model(pack_id: str) {
+        state.with_mutex { mut st =>
+            st.loaded_models.retain { m => m.pack_id != pack_id }
+        }
+    }
+
+    fn inspect_loaded_models() -> Vec<core_protocol.LoadedModelInfo> {
+        state.with_mutex { mut st => st.loaded_models.clone() }
+    }
+
+    fn set_para(pack_id: str, para_path: Option<str>) fails { AsrHostError } {
+        let has_para = para_path is .Some(_)
+        state.with_mutex { mut st =>
+            st.last_para_path = para_path.clone()
+            for i in 0..st.loaded_models.len() {
+                if st.loaded_models[i].pack_id == pack_id {
+                    st.loaded_models[i].para_loaded = has_para
+                }
+            }
+        }
+    }
+
+    fn set_threads(_pack_id: str, threads: u32) {
+        state.with_mutex { mut st => st.last_threads = threads }
+    }
+
+    fn load_lid(_lid_path: str, _vad_path: str, threads: u32) fails { AsrHostError } {
+        let err: Option<str> = state.with_mutex { mut st =>
+            if st.fail_load is .Some(msg) {
+                return .Some(msg.clone())
+            }
+            st.lid_loaded = true
+            st.last_threads = threads
+            .None
+        }
+        if err is .Some(reason) {
+            fail AsrHostError.ModelLoadFailed { reason }
+        }
+    }
+
+    fn detect_language(_pcm: [f32], candidates_csv: str) -> Option<(str, f32)> {
+        state.with_mutex { mut st =>
+            st.last_lid_candidates = candidates_csv.clone()
+            st.next_detected_lang.clone()
+        }
+    }
+
+    fn detect_language_detailed(_pcm: [f32], candidates_csv: str) -> LidDetailedResult {
+        state.with_mutex { mut st =>
+            st.last_lid_candidates = candidates_csv.clone()
+            if st.next_lid_detailed is .Some(d) {
+                return d.clone()
+            }
+            match st.next_detected_lang {
+                .Some((l, p)) => LidDetailedResult {
+                    restricted_lang: .Some(l.clone())
+                    restricted_prob: p
+                    unrestricted_lang: .Some(l.clone())
+                    unrestricted_prob: p
+                }
+                .None => LidDetailedResult {}
+            }
+        }
+    }
+
+    fn lid_speech_samples(pcm: [f32]) -> u64 {
+        state.with_mutex { mut st =>
+            match st.voiced_samples_override {
+                .Some(n) => n
+                .None => pcm.len
+            }
+        }
+    }
+
+    fn detect_wav_language(_wav_path: str, candidates_csv: str) -> Option<(str, f32)> fails { AsrHostError } {
+        state.with_mutex { mut st =>
+            st.last_lid_candidates = candidates_csv.clone()
+            st.next_detected_lang.clone()
+        }
+    }
+
+    fn session_start(cfg: AsrSessionConfig) -> u64 fails { AsrHostError } {
+        state.with_mutex { mut st =>
+            let h = st.next_session
+            st.next_session += 1u64
+            st.active_sessions.push(h)
+            st.last_session_cfg = .Some(cfg.clone())
+            st.session_history.push(cfg.clone())
+            h
+        }
+    }
+
+    fn session_push(session_handle: u64, pcm: [f32]) -> AsrStepResult fails { AsrHostError } {
+        let (ok, step) = state.with_mutex { mut st =>
+            let exists = st.active_sessions.contains(session_handle)
+            if exists {
+                st.samples_pushed += pcm.len
+            }
+            (exists, st.next_step.clone())
+        }
+        if !ok {
+            fail AsrHostError.SessionFailed { reason: "unknown session handle" }
+        }
+        step
+    }
+
+    fn session_finish(session_handle: u64) -> AsrFinishResult fails { AsrHostError } {
+        let (ok, fin) = state.with_mutex { mut st =>
+            let exists = st.active_sessions.contains(session_handle)
+            st.active_sessions.retain { h => h != session_handle }
+            (exists, st.next_finish.clone())
+        }
+        if !ok {
+            fail AsrHostError.SessionFailed { reason: "unknown session handle" }
+        }
+        fin
+    }
+
+    fn session_cancel(session_handle: u64) {
+        state.with_mutex { mut st =>
+            st.active_sessions.retain { h => h != session_handle }
+            st.sessions_cancelled += 1u64
+        }
+    }
+
+    fn file_start(cfg: AsrFileConfig) -> u64 fails { AsrHostError } {
+        state.with_mutex { mut st =>
+            let h = st.next_file_handle
+            st.next_file_handle += 1u64
+            st.active_file_handles.push(h)
+            st.last_file_cfg = .Some(cfg.clone())
+            h
+        }
+    }
+
+    fn file_step(file_handle: u64) -> FileProgressState fails { AsrHostError } {
+        let (ok, step) = state.with_mutex { mut st =>
+            let exists = st.active_file_handles.contains(file_handle)
+            if !exists {
+                return (false, FileProgressState {})
+            }
+            if st.file_step_queue.len() > 0u64 {
+                let first = st.file_step_queue[0u64].clone()
+                if st.file_step_queue.len() > 1u64 {
+                    st.file_step_queue = st.file_step_queue.slice(1u64, st.file_step_queue.len())
+                } else {
+                    st.file_step_queue.clear()
+                }
+                if first.done {
+                    st.active_file_handles.retain { h => h != file_handle }
+                }
+                return (true, first)
+            }
+            st.active_file_handles.retain { h => h != file_handle }
+            let auto_lang: Option<str> = match st.last_file_cfg {
+                .Some(fc) => if fc.lang == "auto" {
+                    match st.next_detected_lang {
+                        .Some((l, _p)) => .Some(l.clone())
+                        .None => .None
+                    }
+                } else {
+                    .Some(fc.lang.clone())
+                }
+                .None => .None
+            }
+            let fin = FileProgressState {
+                progress: 1.0f32
+                position_sec: 1.0f32
+                text_delta: st.next_file_result.text.clone()
+                words_delta: st.next_file_result.words.clone()
+                replaced: st.next_file_result.replaced
+                done: true
+                detected_lang: auto_lang
+                duration_sec: 1.0f32
+            }
+            (true, fin)
+        }
+        if !ok {
+            fail AsrHostError.SessionFailed { reason: "unknown file handle" }
+        }
+        step
+    }
+
+    fn file_cancel(file_handle: u64) {
+        state.with_mutex { mut st =>
+            st.active_file_handles.retain { h => h != file_handle }
+            st.files_cancelled += 1u64
+        }
+    }
+
+    fn transcribe_wav_file(cfg: AsrFileConfig) -> AsrFinishResult fails { AsrHostError } {
+        state.with_mutex { mut st =>
+            st.last_file_cfg = .Some(cfg.clone())
+            st.next_file_result.clone()
+        }
+    }
+
+    fn shutdown_all() {
+        state.with_mutex { mut st =>
+            st.active_sessions.clear()
+            st.active_file_handles.clear()
+            st.loaded_models.clear()
+            st.lid_loaded = false
+            st.shutdown_all_calls += 1u64
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Deterministic Fake DesktopHost Layer (`DesktopHost.Fake` + `FakeHostCtrl`)
+// -----------------------------------------------------------------------------
+
+priv struct FakeHostState {
+    platform: core_protocol.Platform
+    altgr: bool
+    data_dir: str
+    permissions: core_protocol.PermissionsSnapshot
+    mic_devices: Vec<core_protocol.MicDevice>
+    audio_running: bool
+    audio_start_calls: u64
+    audio_stop_calls: u64
+    audio_start_fail: Option<HostError>
+    audio_start_resolved_id: Option<str>
+    last_audio_policy: core_protocol.MicPolicy
+    audio_capture_state_val: i32
+    earcons_played: Vec<(i32, f32)>
+    pcm_queue: Vec<f32>
+    levels: AudioLevels
+    key_queue: Vec<core_shortcuts.RawKeyEvent>
+    registered_hotkeys_count: u64
+    hotkey_register_calls: u64
+    opened_settings_kinds: Vec<str>
+    active_app: ActiveAppInfo
+    active_app_force_refresh_calls: u64
+    inject_outcome: InjectOutcome
+    injected_texts: Vec<str>
+    clipboard_texts: Vec<str>
+    last_restore_delay_ms: u32
+    last_keep_on_clipboard: bool
+    tray_status: TrayStatus
+    tray_tooltip: str
+    tray_tooltip_history: Vec<str>
+    last_hud_geom: HudGeometry
+    hud_visible: bool
+    hud_visible_history: Vec<bool>
+    hud_anchor: i32
+    hud_anchor_history: Vec<i32>
+    next_dialog_paths: Vec<str>
+    next_save_dialog_path: Option<str>
+    cleaned_uploads: Vec<str>
+    opened_studio_routes: Vec<str>
+    window_actions: Vec<str>
+    outbound_messages: Vec<str>
+    next_dl_id: u64
+    staged_downloads: Map<str, DownloadPollState>
+    active_downloads: Map<str, DownloadPollState>
+    next_rewrite_result: RewriteResult
+    rewrite_calls: u64
+    last_rewrite_endpoint: str
+    last_rewrite_model: str
+    last_rewrite_prompt: str
+    last_rewrite_text: str
+    next_rewrite_job_id: u64
+    rewrite_start_calls: u64
+    rewrite_poll_queue: Vec<Option<str>>
+    rewrite_poll_error: Option<str>
+    launch_at_login_status: i32
+    launch_at_login_calls: Vec<bool>
+}
+
+priv fn default_fake_host_state() -> FakeHostState {
+    FakeHostState {
+        platform: core_protocol.Platform.Macos
+        altgr: false
+        data_dir: "/bloodhush-app-data"
+        permissions: core_protocol.PermissionsSnapshot {
+            microphone: core_protocol.PermissionState.Granted
+            accessibility: core_protocol.PermissionState.Granted
+            input_monitoring: core_protocol.PermissionState.Granted
+            system_audio: core_protocol.PermissionState.NotDetermined
+            wayland_global_shortcuts: core_protocol.PermissionState.NotApplicable
+        }
+        mic_devices: [
+            core_protocol.MicDevice { id: "default", name: "Built-in Microphone", is_default: true },
+            core_protocol.MicDevice { id: "usb-mic", name: "USB Studio Mic", is_default: false },
+        ]
+        audio_running: false
+        audio_start_calls: 0u64
+        audio_stop_calls: 0u64
+        audio_start_fail: .None
+        audio_start_resolved_id: .None
+        last_audio_policy: core_protocol.MicPolicy.PreferNonBluetooth
+        audio_capture_state_val: 0i32
+        earcons_played: []
+        pcm_queue: []
+        levels: AudioLevels.silent()
+        key_queue: []
+        registered_hotkeys_count: 0u64
+        hotkey_register_calls: 0u64
+        opened_settings_kinds: []
+        active_app: ActiveAppInfo {
+            app_id: "com.tinyspeck.slackmacgap"
+            app_name: "Slack"
+            process_name: "Slack"
+            window_title: "#general"
+        }
+        active_app_force_refresh_calls: 0u64
+        inject_outcome: InjectOutcome {}
+        injected_texts: []
+        clipboard_texts: []
+        last_restore_delay_ms: 0u32
+        last_keep_on_clipboard: false
+        tray_status: TrayStatus.Idle
+        tray_tooltip: "Bloodhush — Ready"
+        tray_tooltip_history: []
+        last_hud_geom: HudGeometry {}
+        hud_visible: false
+        hud_visible_history: []
+        hud_anchor: 0i32
+        hud_anchor_history: []
+        next_dialog_paths: []
+        next_save_dialog_path: .None
+        cleaned_uploads: []
+        opened_studio_routes: []
+        window_actions: []
+        outbound_messages: []
+        next_dl_id: 1u64
+        staged_downloads: Map.new()
+        active_downloads: Map.new()
+        next_rewrite_result: RewriteResult { ok: false, text: "", error: "local rewrite offline" }
+        rewrite_calls: 0u64
+        last_rewrite_endpoint: ""
+        last_rewrite_model: ""
+        last_rewrite_prompt: ""
+        last_rewrite_text: ""
+        next_rewrite_job_id: 1u64
+        rewrite_start_calls: 0u64
+        rewrite_poll_queue: []
+        rewrite_poll_error: .None
+        launch_at_login_status: 0i32
+        launch_at_login_calls: []
+    }
+}
+
+pub service FakeHostCtrl {
+    fn set_platform(p: core_protocol.Platform, altgr: bool)
+    fn set_data_dir(dir: str)
+    fn set_permissions(perms: core_protocol.PermissionsSnapshot)
+    fn set_active_app(move app: ActiveAppInfo)
+    fn set_inject_outcome(move outcome: InjectOutcome)
+    fn push_key_event(move ev: core_shortcuts.RawKeyEvent)
+    fn push_pcm_samples(samples: [f32])
+    fn set_audio_levels(move levels: AudioLevels)
+    fn set_audio_start_fail(err: Option<HostError>)
+    fn set_audio_start_resolved_id(id: Option<str>)
+    fn last_audio_policy() -> core_protocol.MicPolicy
+    fn set_audio_capture_state(state_code: i32)
+    fn earcons_played() -> Vec<(i32, f32)>
+    fn stage_download(pack_id: str, move poll_state: DownloadPollState)
+    fn audio_running() -> bool
+    fn audio_start_calls() -> u64
+    fn audio_stop_calls() -> u64
+    fn injected_texts() -> Vec<str>
+    fn clipboard_texts() -> Vec<str>
+    fn last_restore_delay_ms() -> u32
+    fn last_keep_on_clipboard() -> bool
+    fn active_app_force_refresh_calls() -> u64
+    fn outbound_messages() -> Vec<str>
+    fn clear_outbound_messages()
+    fn tray_status() -> TrayStatus
+    fn tray_tooltip() -> str
+    fn tray_tooltip_history() -> Vec<str>
+    fn opened_studio_routes() -> Vec<str>
+    fn hotkey_register_calls() -> u64
+    fn opened_settings_kinds() -> Vec<str>
+    fn hud_visible() -> bool
+    fn hud_visible_history() -> Vec<bool>
+    fn hud_anchor() -> i32
+    fn hud_anchor_history() -> Vec<i32>
+    fn last_hud_geom() -> HudGeometry
+    fn set_next_dialog_path(path: Option<str>)
+    fn set_next_dialog_paths(move paths: Vec<str>)
+    fn set_next_save_dialog_path(path: Option<str>)
+    fn cleaned_uploads() -> Vec<str>
+    fn window_actions() -> Vec<str>
+    fn set_next_rewrite_result(move res: RewriteResult)
+    fn rewrite_calls() -> u64
+    fn last_rewrite_request() -> (str, str, str, str)
+    fn rewrite_start_calls() -> u64
+    fn set_rewrite_poll_queue(move items: Vec<Option<str>>)
+    fn set_rewrite_poll_error(err: Option<str>)
+    fn set_launch_at_login_status(status: i32)
+    fn launch_at_login_calls() -> Vec<bool>
+}
+
+pub layer DesktopHost.Fake: DesktopHost, FakeHostCtrl {
+    let state: std.sync.Shared<std.sync.Mutex<FakeHostState>> = std.sync.Shared.new_mutex(default_fake_host_state())
+
+    fn set_platform(p: core_protocol.Platform, altgr: bool) {
+        state.with_mutex { mut st => st.platform = p; st.altgr = altgr }
+    }
+
+    fn set_data_dir(dir: str) {
+        state.with_mutex { mut st => st.data_dir = dir.clone() }
+    }
+
+    fn set_permissions(perms: core_protocol.PermissionsSnapshot) {
+        state.with_mutex { mut st => st.permissions = perms }
+    }
+
+    fn set_active_app(move app: ActiveAppInfo) {
+        state.with_mutex { mut st => st.active_app = app.clone() }
+    }
+
+    fn set_inject_outcome(move outcome: InjectOutcome) {
+        state.with_mutex { mut st => st.inject_outcome = outcome.clone() }
+    }
+
+    fn push_key_event(move ev: core_shortcuts.RawKeyEvent) {
+        state.with_mutex { mut st => st.key_queue.push(ev.clone()) }
+    }
+
+    fn push_pcm_samples(samples: [f32]) {
+        state.with_mutex { mut st =>
+            for i in 0..samples.len {
+                st.pcm_queue.push(samples[i])
+            }
+        }
+    }
+
+    fn set_audio_levels(move levels: AudioLevels) {
+        state.with_mutex { mut st => st.levels = levels.clone() }
+    }
+
+    fn set_audio_start_fail(err: Option<HostError>) {
+        state.with_mutex { mut st => st.audio_start_fail = err.clone() }
+    }
+
+    fn set_audio_start_resolved_id(id: Option<str>) {
+        state.with_mutex { mut st => st.audio_start_resolved_id = id.clone() }
+    }
+
+    fn last_audio_policy() -> core_protocol.MicPolicy {
+        state.with_mutex { mut st => st.last_audio_policy }
+    }
+
+    fn set_audio_capture_state(state_code: i32) {
+        state.with_mutex { mut st => st.audio_capture_state_val = state_code }
+    }
+
+    fn earcons_played() -> Vec<(i32, f32)> {
+        state.with_mutex { mut st => st.earcons_played.clone() }
+    }
+
+    fn stage_download(pack_id: str, move poll_state: DownloadPollState) {
+        state.with_mutex { mut st =>
+            st.staged_downloads.insert(pack_id.clone(), poll_state.clone())
+        }
+    }
+
+    fn audio_running() -> bool {
+        state.with_mutex { mut st => st.audio_running }
+    }
+
+    fn audio_start_calls() -> u64 {
+        state.with_mutex { mut st => st.audio_start_calls }
+    }
+
+    fn audio_stop_calls() -> u64 {
+        state.with_mutex { mut st => st.audio_stop_calls }
+    }
+
+    fn injected_texts() -> Vec<str> {
+        state.with_mutex { mut st => st.injected_texts.clone() }
+    }
+
+    fn clipboard_texts() -> Vec<str> {
+        state.with_mutex { mut st => st.clipboard_texts.clone() }
+    }
+
+    fn last_restore_delay_ms() -> u32 {
+        state.with_mutex { mut st => st.last_restore_delay_ms }
+    }
+
+    fn last_keep_on_clipboard() -> bool {
+        state.with_mutex { mut st => st.last_keep_on_clipboard }
+    }
+
+    fn active_app_force_refresh_calls() -> u64 {
+        state.with_mutex { mut st => st.active_app_force_refresh_calls }
+    }
+
+    fn outbound_messages() -> Vec<str> {
+        state.with_mutex { mut st => st.outbound_messages.clone() }
+    }
+
+    fn clear_outbound_messages() {
+        state.with_mutex { mut st => st.outbound_messages.clear() }
+    }
+
+    fn tray_status() -> TrayStatus {
+        state.with_mutex { mut st => st.tray_status }
+    }
+
+    fn tray_tooltip() -> str {
+        state.with_mutex { mut st => st.tray_tooltip.clone() }
+    }
+
+    fn tray_tooltip_history() -> Vec<str> {
+        state.with_mutex { mut st => st.tray_tooltip_history.clone() }
+    }
+
+    fn opened_studio_routes() -> Vec<str> {
+        state.with_mutex { mut st => st.opened_studio_routes.clone() }
+    }
+
+    fn hotkey_register_calls() -> u64 {
+        state.with_mutex { mut st => st.hotkey_register_calls }
+    }
+
+    fn opened_settings_kinds() -> Vec<str> {
+        state.with_mutex { mut st => st.opened_settings_kinds.clone() }
+    }
+
+    fn hud_visible() -> bool {
+        state.with_mutex { mut st => st.hud_visible }
+    }
+
+    fn hud_visible_history() -> Vec<bool> {
+        state.with_mutex { mut st => st.hud_visible_history.clone() }
+    }
+
+    fn hud_anchor() -> i32 {
+        state.with_mutex { mut st => st.hud_anchor }
+    }
+
+    fn hud_anchor_history() -> Vec<i32> {
+        state.with_mutex { mut st => st.hud_anchor_history.clone() }
+    }
+
+    fn last_hud_geom() -> HudGeometry {
+        state.with_mutex { mut st => st.last_hud_geom }
+    }
+
+    fn set_next_dialog_path(path: Option<str>) {
+        state.with_mutex { mut st =>
+            st.next_dialog_paths = match path {
+                .Some(p) => if p == "" { [] } else { [p.clone()] }
+                .None => []
+            }
+        }
+    }
+
+    fn set_next_dialog_paths(move paths: Vec<str>) {
+        state.with_mutex { mut st => st.next_dialog_paths = paths.clone() }
+    }
+
+    fn set_next_save_dialog_path(path: Option<str>) {
+        state.with_mutex { mut st => st.next_save_dialog_path = path.clone() }
+    }
+
+    fn cleaned_uploads() -> Vec<str> {
+        state.with_mutex { mut st => st.cleaned_uploads.clone() }
+    }
+
+    fn window_actions() -> Vec<str> {
+        state.with_mutex { mut st => st.window_actions.clone() }
+    }
+
+    fn set_next_rewrite_result(move res: RewriteResult) {
+        state.with_mutex { mut st => st.next_rewrite_result = res.clone() }
+    }
+
+    fn rewrite_calls() -> u64 {
+        state.with_mutex { mut st => st.rewrite_calls }
+    }
+
+    fn last_rewrite_request() -> (str, str, str, str) {
+        state.with_mutex { mut st =>
+            (
+                st.last_rewrite_endpoint.clone(),
+                st.last_rewrite_model.clone(),
+                st.last_rewrite_prompt.clone(),
+                st.last_rewrite_text.clone(),
+            )
+        }
+    }
+
+    fn rewrite_start_calls() -> u64 {
+        state.with_mutex { mut st => st.rewrite_start_calls }
+    }
+
+    fn set_rewrite_poll_queue(move items: Vec<Option<str>>) {
+        state.with_mutex { mut st => st.rewrite_poll_queue = items.clone() }
+    }
+
+    fn set_rewrite_poll_error(err: Option<str>) {
+        state.with_mutex { mut st => st.rewrite_poll_error = err.clone() }
+    }
+
+    fn set_launch_at_login_status(status: i32) {
+        state.with_mutex { mut st => st.launch_at_login_status = status }
+    }
+
+    fn launch_at_login_calls() -> Vec<bool> {
+        state.with_mutex { mut st => st.launch_at_login_calls.clone() }
+    }
+
+    fn platform() -> core_protocol.Platform {
+        state.with_mutex { mut st => st.platform }
+    }
+
+    fn has_altgr_layout() -> bool {
+        state.with_mutex { mut st => st.altgr }
+    }
+
+    fn app_data_dir() -> str {
+        state.with_mutex { mut st => st.data_dir.clone() }
+    }
+
+    fn permissions_status() -> core_protocol.PermissionsSnapshot {
+        state.with_mutex { mut st => st.permissions }
+    }
+
+    fn request_permission(kind: str) -> core_protocol.PermissionState {
+        state.with_mutex { mut st =>
+            match kind {
+                "microphone" => {
+                    st.permissions.microphone = core_protocol.PermissionState.Granted
+                    st.permissions.microphone
+                }
+                "accessibility" => {
+                    st.permissions.accessibility = core_protocol.PermissionState.Granted
+                    st.permissions.accessibility
+                }
+                "inputMonitoring" => {
+                    st.permissions.input_monitoring = core_protocol.PermissionState.Granted
+                    st.permissions.input_monitoring
+                }
+                "systemAudio" => {
+                    st.permissions.system_audio = core_protocol.PermissionState.Granted
+                    st.permissions.system_audio
+                }
+                _ => core_protocol.PermissionState.Unsupported
+            }
+        }
+    }
+
+    fn open_permission_settings(kind: str) -> bool {
+        state.with_mutex { mut st =>
+            st.opened_settings_kinds.push(kind.clone())
+            true
+        }
+    }
+
+    fn list_audio_devices() -> Vec<core_protocol.MicDevice> {
+        state.with_mutex { mut st => st.mic_devices.clone() }
+    }
+
+    fn audio_start(mic_id: str, policy: core_protocol.MicPolicy, _system_loopback: bool) -> str fails { HostError } {
+        let res: Result<str, HostError> = state.with_mutex { mut st =>
+            st.last_audio_policy = policy
+            if st.audio_start_fail is .Some(err) {
+                return .Err(err.clone())
+            }
+            st.audio_running = true
+            st.audio_start_calls += 1u64
+            st.audio_capture_state_val = 2i32
+            let resolved = match st.audio_start_resolved_id {
+                .Some(id) => id.clone()
+                .None => if mic_id == "" { "default" } else { mic_id.clone() }
+            }
+            .Ok(resolved)
+        }
+        match res {
+            .Ok(id) => id
+            .Err(e) => fail e
+        }
+    }
+
+    fn audio_stop() {
+        state.with_mutex { mut st =>
+            st.audio_running = false
+            st.audio_stop_calls += 1u64
+            st.audio_capture_state_val = 0i32
+        }
+    }
+
+    fn audio_capture_state() -> i32 {
+        state.with_mutex { mut st => st.audio_capture_state_val }
+    }
+
+    fn audio_read_pcm(max_samples: u64) -> Vec<f32> {
+        state.with_mutex { mut st =>
+            let take = if max_samples < st.pcm_queue.len() { max_samples } else { st.pcm_queue.len() }
+            if take == 0u64 { return [] }
+            let out = st.pcm_queue.slice(0u64, take)
+            let rest = st.pcm_queue.slice(take, st.pcm_queue.len())
+            st.pcm_queue = move rest
+            out
+        }
+    }
+
+    fn audio_levels() -> AudioLevels {
+        state.with_mutex { mut st => st.levels.clone() }
+    }
+
+    fn play_earcon(kind: i32, volume: f32) -> bool {
+        state.with_mutex { mut st =>
+            st.earcons_played.push((kind, volume))
+            true
+        }
+    }
+
+    fn register_hotkeys(bindings: [core_protocol.KeyBinding]) -> bool {
+        state.with_mutex { mut st =>
+            st.registered_hotkeys_count = bindings.len
+            st.hotkey_register_calls += 1u64
+            true
+        }
+    }
+
+    fn clear_hotkeys() {
+        state.with_mutex { mut st => st.registered_hotkeys_count = 0u64 }
+    }
+
+    fn poll_key_events() -> Vec<core_shortcuts.RawKeyEvent> {
+        state.with_mutex { mut st =>
+            std.mem.replace(mut st.key_queue, [])
+        }
+    }
+
+    fn open_wayland_portal(_action_id: str) -> bool {
+        true
+    }
+
+    fn inject_text(text: str, _mode: core_protocol.InjectionMode, restore_delay_ms: u32, keep_on_clipboard: bool) -> InjectOutcome {
+        state.with_mutex { mut st =>
+            st.last_restore_delay_ms = restore_delay_ms
+            st.last_keep_on_clipboard = keep_on_clipboard
+            st.injected_texts.push(text.clone())
+            st.inject_outcome.clone()
+        }
+    }
+
+    fn clipboard_set(text: str) -> bool {
+        state.with_mutex { mut st =>
+            st.clipboard_texts.push(text.clone())
+            true
+        }
+    }
+
+    fn active_app(force_refresh: bool) -> ActiveAppInfo {
+        state.with_mutex { mut st =>
+            if force_refresh {
+                st.active_app_force_refresh_calls += 1u64
+            }
+            st.active_app.clone()
+        }
+    }
+
+    fn set_tray_status(status: TrayStatus) {
+        state.with_mutex { mut st =>
+            st.tray_status = status
+            st.tray_tooltip = match status {
+                TrayStatus.Idle => "Bloodhush — Ready"
+                TrayStatus.Listening => "Bloodhush — Listening"
+                TrayStatus.Processing => "Bloodhush — Processing"
+                TrayStatus.Meeting => "Bloodhush — Meeting"
+                TrayStatus.Error => "Bloodhush — Error"
+            }
+        }
+    }
+
+    fn set_tray_state(status: TrayStatus, tooltip: str) {
+        state.with_mutex { mut st =>
+            st.tray_status = status
+            st.tray_tooltip = tooltip.clone()
+            st.tray_tooltip_history.push(tooltip.clone())
+        }
+    }
+
+    fn set_hud_geometry(geom: HudGeometry) {
+        state.with_mutex { mut st => st.last_hud_geom = geom }
+    }
+
+    fn set_hud_visible(visible: bool) {
+        state.with_mutex { mut st =>
+            st.hud_visible = visible
+            st.hud_visible_history.push(visible)
+        }
+    }
+
+    fn set_hud_anchor(anchor: i32) {
+        state.with_mutex { mut st =>
+            st.hud_anchor = anchor
+            st.hud_anchor_history.push(anchor)
+        }
+    }
+
+    fn open_audio_dialog(allow_multiple: bool) -> Vec<str> {
+        state.with_mutex { mut st =>
+            if !allow_multiple && st.next_dialog_paths.len() > 1u64 {
+                return [st.next_dialog_paths[0u64].clone()]
+            }
+            st.next_dialog_paths.clone()
+        }
+    }
+
+    fn save_file_dialog(_default_name: str) -> Option<str> {
+        state.with_mutex { mut st => st.next_save_dialog_path.clone() }
+    }
+
+    fn cleanup_upload(path: str) {
+        state.with_mutex { mut st => st.cleaned_uploads.push(path.clone()) }
+    }
+
+    fn open_studio(route: str) {
+        state.with_mutex { mut st => st.opened_studio_routes.push(route.clone()) }
+    }
+
+    fn window_action(action: str) -> bool {
+        let valid = action == "drag" || action == "zoom" || action == "minimize" || action == "close"
+        if !valid { return false }
+        state.with_mutex { mut st =>
+            st.window_actions.push(action.clone())
+            true
+        }
+    }
+
+    fn webview_send(json_payload: str) {
+        state.with_mutex { mut st => st.outbound_messages.push(json_payload.clone()) }
+    }
+
+    fn https_download_start(_url: str, pack_id: str) -> str fails { HostError } {
+        state.with_mutex { mut st =>
+            let id = "dl-${st.next_dl_id}"
+            st.next_dl_id += 1u64
+            let poll = match st.staged_downloads.lookup(pack_id) {
+                .Some(staged) => DownloadPollState {
+                    job_id: id.clone()
+                    pack_id: pack_id.clone()
+                    done: staged.done
+                    failed: staged.failed
+                    error: staged.error.clone()
+                    downloaded_bytes: staged.downloaded_bytes
+                    total_bytes: staged.total_bytes
+                    speed_bps: staged.speed_bps
+                    gz_bytes: staged.gz_bytes.clone()
+                }
+                .None => DownloadPollState {
+                    job_id: id.clone()
+                    pack_id: pack_id.clone()
+                    done: false
+                    failed: true
+                    error: .Some("no staged fake download")
+                }
+            }
+            st.active_downloads.insert(id.clone(), move poll)
+            id
+        }
+    }
+
+    fn https_download_poll(job_id: str) -> DownloadPollState fails { HostError } {
+        let got = state.with_mutex { mut st => st.active_downloads.lookup(job_id) }
+        match got {
+            .Some(s) => s
+            .None => fail HostError.DownloadFailed { reason: "unknown download job $job_id" }
+        }
+    }
+
+    fn https_download_cancel(job_id: str) {
+        state.with_mutex { mut st =>
+            let _ = st.active_downloads.remove(job_id)
+        }
+    }
+
+    fn rewrite_text(endpoint: str, model: str, system_prompt: str, text: str) -> RewriteResult {
+        state.with_mutex { mut st =>
+            st.rewrite_calls += 1u64
+            st.last_rewrite_endpoint = endpoint.clone()
+            st.last_rewrite_model = model.clone()
+            st.last_rewrite_prompt = system_prompt.clone()
+            st.last_rewrite_text = text.clone()
+            st.next_rewrite_result.clone()
+        }
+    }
+
+    fn rewrite_start(endpoint: str, model: str, system_prompt: str, text: str) -> u64 fails { HostError } {
+        state.with_mutex { mut st =>
+            st.rewrite_start_calls += 1u64
+            st.last_rewrite_endpoint = endpoint.clone()
+            st.last_rewrite_model = model.clone()
+            st.last_rewrite_prompt = system_prompt.clone()
+            st.last_rewrite_text = text.clone()
+            let jid = st.next_rewrite_job_id
+            st.next_rewrite_job_id += 1u64
+            jid
+        }
+    }
+
+    fn rewrite_poll(_job_id: u64) -> Option<str> fails { HostError } {
+        let step: Result<Option<str>, HostError> = state.with_mutex { mut st =>
+            if st.rewrite_poll_queue.len() > 0u64 {
+                let first = st.rewrite_poll_queue[0u64].clone()
+                if st.rewrite_poll_queue.len() > 1u64 {
+                    st.rewrite_poll_queue = st.rewrite_poll_queue.slice(1u64, st.rewrite_poll_queue.len())
+                } else {
+                    st.rewrite_poll_queue.clear()
+                }
+                return .Ok(first)
+            }
+            if st.rewrite_poll_error is .Some(msg) {
+                return .Err(HostError.IoError { reason: msg.clone() })
+            }
+            if st.next_rewrite_result.ok {
+                return .Ok(.Some(st.next_rewrite_result.text.clone()))
+            }
+            .Err(HostError.IoError { reason: st.next_rewrite_result.error.clone() })
+        }
+        match step {
+            .Ok(v) => v
+            .Err(e) => fail e
+        }
+    }
+
+    fn set_launch_at_login(enabled: bool) -> i32 {
+        state.with_mutex { mut st =>
+            st.launch_at_login_calls.push(enabled)
+            st.launch_at_login_status = if enabled { 1i32 } else { 0i32 }
+            st.launch_at_login_status
+        }
+    }
+
+    fn get_launch_at_login() -> i32 {
+        state.with_mutex { mut st => st.launch_at_login_status }
+    }
+}

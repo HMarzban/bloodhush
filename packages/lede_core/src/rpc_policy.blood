@@ -1,0 +1,46 @@
+/// Pure JSON-RPC 2.0 policy helpers for `lede_core`: studio route allowlist,
+/// loopback-only rewrite endpoint validation, and clipboard restore delay clamping.
+/// Zero capabilities, zero `std.Unsafe`.
+namespace lede_core
+
+pub const CLIPBOARD_RESTORE_MIN_MS: u32 = 50u32
+pub const CLIPBOARD_RESTORE_MAX_MS: u32 = 5000u32
+
+/// Clamp clipboard restore delay to the safe `50..=5000 ms` range.
+pub fn clamp_restore_delay_ms(ms: u64) -> u32 {
+    std.num.clamp(ms, CLIPBOARD_RESTORE_MIN_MS.to_u64(), CLIPBOARD_RESTORE_MAX_MS.to_u64()).to_u32()
+}
+
+/// Strictly enforce loopback `http://` URLs (`127.0.0.1`, `localhost`, `[::1]`)
+/// for local LLM rewrite endpoints.
+pub fn validate_rewrite_endpoint(url: str) -> bool {
+    core_protocol.is_loopback_http_url(url.trim())
+}
+
+/// Allowlist of canonical Studio routes matching `ui/js/views.js` (`ROUTES` incl. `profiles`)
+/// plus Settings subroutes. Rejects whitespace, control chars, query/fragment, protocol-relative
+/// `//`, traversal, and unknown paths. Returns the canonical `"/..."` route or `.None`.
+pub fn validate_studio_route(raw: str) -> Option<str> {
+    if raw == "" || raw.starts_with("//") {
+        return .None
+    }
+    let trimmed = if raw.starts_with("/") {
+        raw[1u64..raw.len()].clone()
+    } else {
+        raw.clone()
+    }
+    match trimmed {
+        "capture" => .Some("/capture")
+        "dictate" => .Some("/dictate")
+        "history" => .Some("/history")
+        "models" => .Some("/models")
+        "languages" => .Some("/languages")
+        "appearance" => .Some("/appearance")
+        "style" => .Some("/style")
+        "settings" | "settings/general" => .Some("/settings")
+        "shortcuts" | "settings/shortcuts" => .Some("/shortcuts")
+        "profiles" | "settings/profiles" => .Some("/profiles")
+        "dictionary" | "settings/vocabulary" => .Some("/dictionary")
+        _ => .None
+    }
+}

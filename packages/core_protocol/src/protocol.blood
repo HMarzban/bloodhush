@@ -1,0 +1,692 @@
+/// Canonical JSON-RPC 2.0 wire types and domain state snapshot for Bloodhush (`app.bloodhush.desktop`).
+/// Pure Blood (`caps: []`, zero `std.Unsafe`). Wire keys follow camelCase / kebab-case / snake_case
+/// matching `docs/design/ui-ux-spec.md`.
+namespace core_protocol
+
+pub const SCHEMA_VERSION: str = "1.0.0"
+pub const APP_NAME: str = "Bloodhush"
+pub const APP_BUNDLE_ID: str = "app.bloodhush.desktop"
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum Platform {
+    @std.Json(rename_all: "snake_case") Macos
+    Windows
+    LinuxX11
+    LinuxWayland
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum HudPreset {
+    @std.Json(rename_all: "kebab-case") NotchIsland
+    GlassPill
+    KineticOrb
+    CaptionBar
+    StudioDock
+    Stealth
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum ThemeMode {
+    @std.Json(rename_all: "lowercase") System
+    Light
+    Dark
+    Oled
+    Blood
+    Cyberpunk
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum AccentPreset {
+    @std.Json(rename_all: "lowercase") Ember
+    Cobalt
+    Amber
+    Emerald
+    Crimson
+    Violet
+    Custom
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum DensityMode {
+    @std.Json(rename_all: "lowercase") Compact
+    Comfortable
+    Spacious
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum MotionMode {
+    @std.Json(rename_all: "lowercase") System
+    Full
+    Reduced
+    None
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum HudPositionMode {
+    @std.Json(rename_all: "snake_case") AutoEdge
+    NearCursor
+    PinnedCustom
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum UiDirection {
+    @std.Json(rename_all: "lowercase") Ltr
+    Rtl
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum MicPolicy {
+    @std.Json(rename_all: "snake_case") PreferNonBluetooth
+    SystemDefault
+    SpecificDevice
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum InjectionOutcomeKind {
+    @std.Json(rename_all: "snake_case") Inserted
+    ClipboardOnly
+    SecureInput
+    CopiedElevated
+    CopiedWayland
+    Skipped
+}
+
+@derive(std.Json, Eq, Show)
+pub struct LidSuggestion {
+    @std.Json(rename_all: "camelCase") pub lang: str
+    pub name_native: str = ""
+    pub prob: f32 = 0.0f32
+    pub pack_id: str = ""
+}
+
+priv fn is_valid_loopback_port(port_s: str) -> bool {
+    let n = port_s.len()
+    if n == 0u64 || n > 5u64 { return false }
+    let bytes = std.bytes.of_str(port_s)
+    // Reject leading zero (also rejects port 0).
+    if bytes[0u64] == 0x30u8 { return false }
+    let val: u64 = 0u64
+    for i in 0..n {
+        let b = bytes[i]
+        if b < 0x30u8 || b > 0x39u8 { return false }
+        val = val * 10u64 + (b - 0x30u8).to_u64()
+    }
+    val >= 1u64 && val <= 65535u64
+}
+
+/// Strict `http://` ASCII loopback URL validator (`127.0.0.1`, `localhost`, or `[::1]`).
+/// Rejects `https://`, non-ASCII, control/whitespace, `@`, `\`, `?`, `#`, port 0 / >65535 /
+/// leading-zero ports, trailing dots, and all non-loopback hosts.
+pub fn is_loopback_http_url(url: str) -> bool {
+    let n = url.len()
+    if n < 8u64 || n > 2048u64 { return false }
+    if !url.starts_with("http://") { return false }
+    let bytes = std.bytes.of_str(url)
+    for i in 0..n {
+        let b = bytes[i]
+        if b <= 0x20u8 || b >= 0x7Fu8 { return false }
+        if b == 0x5Cu8 || b == 0x3Fu8 || b == 0x23u8 || b == 0x40u8 { return false }
+    }
+    // Find first '/' after "http://" (offset 7).
+    let auth_end = n
+    for i in 7u64..n {
+        if bytes[i] == 0x2Fu8 {
+            auth_end = i
+            break
+        }
+    }
+    if auth_end <= 7u64 { return false }
+    let authority = url[7u64..auth_end].clone()
+    if authority.starts_with("[::1]") {
+        let alen = authority.len()
+        if alen == 5u64 { return true }
+        let ab = std.bytes.of_str(authority)
+        if ab[5u64] != 0x3Au8 { return false }
+        let port_s = authority[6u64..alen].clone()
+        return is_valid_loopback_port(port_s)
+    }
+    let ab = std.bytes.of_str(authority)
+    let alen = authority.len()
+    let colon_idx = alen
+    for i in 0..alen {
+        if ab[i] == 0x3Au8 {
+            colon_idx = i
+            break
+        }
+    }
+    let host = authority[0u64..colon_idx].clone()
+    if !(host == "127.0.0.1" || std.text.ascii_lower_str(host) == "localhost") {
+        return false
+    }
+    if colon_idx < alen {
+        let port_s = authority[colon_idx + 1u64..alen].clone()
+        return is_valid_loopback_port(port_s)
+    }
+    true
+}
+
+/// Canonical supported audio/media file extensions (without leading dots) for each platform.
+/// Mirrors `SUPPORTED_MEDIA_EXTENSIONS` in `native/host/src/media.rs`.
+pub fn supported_media_extensions_for_platform(platform: Platform) -> Vec<str> {
+    match platform {
+        Platform.Macos => ["wav", "mp3", "m4a", "aac", "flac", "alac", "aiff", "caf", "mp4", "mov"]
+        Platform.Windows | Platform.LinuxX11 | Platform.LinuxWayland => ["wav"]
+    }
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub struct HslColor {
+    pub h: u16 = 5u16
+    pub s: u8 = 70u8
+    pub l: u8 = 51u8
+}
+
+@derive(std.Json, Eq, Show)
+pub struct HudCoords {
+    @std.Json(rename_all: "camelCase") pub x: i32 = 0i32
+    pub y: i32 = 0i32
+    pub display_id: str = "primary"
+}
+
+@derive(std.Json, Eq, Show)
+pub struct UiPreferences {
+    @std.Json(rename_all: "camelCase") pub preset: HudPreset = HudPreset.GlassPill
+    pub theme: ThemeMode = ThemeMode.System
+    pub accent: AccentPreset = AccentPreset.Ember
+    @std.Json(omit_empty: true) pub custom_accent_hsl: Option<HslColor> = .None
+    pub density: DensityMode = DensityMode.Comfortable
+    pub motion: MotionMode = MotionMode.System
+    pub transparency: bool = true
+    pub hud_show_live_preview: bool = true
+    pub hud_position_mode: HudPositionMode = HudPositionMode.AutoEdge
+    @std.Json(omit_empty: true) pub hud_custom_coords: Option<HudCoords> = .None
+    pub earcons_enabled: bool = true
+    pub earcons_volume: f32 = 0.65f32
+    pub ui_locale: str = "en"
+    pub ui_direction: UiDirection = UiDirection.Ltr
+    /// Delay before restoring the previous clipboard after a paste-injection (ms).
+    pub clipboard_restore_ms: u32 = 300u32
+    pub keep_on_clipboard: bool = false
+    pub mic_policy: MicPolicy = MicPolicy.PreferNonBluetooth
+    pub launch_at_login: bool = false
+    pub secondary_language: str = ""
+}
+
+pub fn UiPreferences.defaults() -> UiPreferences {
+    UiPreferences {}
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub struct CustomHudModules {
+    pub preview: bool = true
+    pub eou: bool = true
+    pub profile: bool = true
+    pub lang: bool = true
+    pub timer: bool = true
+    pub actions: bool = true
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CustomHudConfig {
+    @std.Json(rename_all: "camelCase") pub version: u32 = 1u32
+    pub base: str = "pill"
+    pub radius: u32 = 14u32
+    pub opacity: f32 = 0.92f32
+    pub blur: u32 = 18u32
+    pub border: str = "acoustic-glow"
+    pub waveform: str = "bars"
+    pub accent_hue: u32 = 351u32
+    pub modules: CustomHudModules = CustomHudModules {}
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CustomHudState {
+    pub enabled: bool = false
+    pub config: CustomHudConfig = CustomHudConfig {}
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RewriteConfig {
+    @std.Json(rename_all: "camelCase") pub enabled: bool = false
+    pub endpoint: str = "http://127.0.0.1:11434/v1"
+    pub model: str = "llama3.2:3b"
+    pub system_prompt: str = "Fix grammar and formatting concisely while preserving exact technical identifiers."
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum DictationPhase {
+    @std.Json(rename_all: "snake_case") Idle
+    Arming
+    ListeningSilence
+    ListeningSpeech
+    Processing
+    Cleaning
+    Committed
+    Cancelled
+    Error
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum TriggerMode {
+    @std.Json(rename_all: "snake_case") Hybrid
+    Hold
+    Toggle
+    DoubleTap
+    Chord
+}
+
+@derive(std.Json, Eq, Show)
+pub struct KeyBinding {
+    @std.Json(rename_all: "camelCase") pub action_id: str
+    pub mode: TriggerMode
+    pub keys: Vec<str>
+    pub display_label: str
+    pub hold_threshold_ms: u32 = 220u32
+    pub double_tap_window_ms: u32 = 320u32
+    pub enabled: bool = true
+    pub portal_managed: bool = false
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum ConflictSeverity {
+    @std.Json(rename_all: "lowercase") Clean
+    Warning
+    Blocked
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SuggestedBinding {
+    @std.Json(rename_all: "camelCase") pub keys: Vec<str>
+    pub display_label: str
+    pub mode: TriggerMode
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ConflictReport {
+    @std.Json(rename_all: "camelCase") pub severity: ConflictSeverity
+    @std.Json(omit_empty: true) pub conflict_with: Option<str> = .None
+    @std.Json(omit_empty: true) pub reason: Option<str> = .None
+    pub suggested_alternatives: Vec<SuggestedBinding> = []
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub struct CleanupOptions {
+    @std.Json(rename_all: "camelCase") pub remove_fillers: bool = true
+    pub self_correction: bool = true
+    pub smart_punctuation: bool = true
+    pub auto_paragraph: bool = false
+    pub spoken_commands: bool = true
+    pub ascii_quotes_only: bool = false
+    pub no_trailing_period: bool = false
+    pub spoken_punctuation_enabled: bool = false
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum InjectionMode {
+    @std.Json(rename_all: "snake_case") Auto
+    ClipboardPaste
+    TerminalPaste
+    UnicodeType
+    None
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ContextProfile {
+    @std.Json(rename_all: "camelCase") pub id: str
+    pub name: str
+    pub icon: str
+    pub badge_label: str
+    pub match_apps: Vec<str> = []
+    @std.Json(omit_empty: true) pub match_window_title: Option<str> = .None
+    pub cleanup: CleanupOptions = CleanupOptions {}
+    pub injection_mode: InjectionMode = InjectionMode.Auto
+    @std.Json(omit_empty: true) pub rewrite_mode_id: Option<str> = .None
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AsrConfig {
+    @std.Json(rename_all: "camelCase") pub beam: u32 = 4u32
+    pub low_cpu: bool = false
+    pub threads: u32 = 0u32
+    pub enable_tinypar: bool = true
+    pub enable_tinylid: bool = true
+    pub lid_candidates: Vec<str> = []
+    pub context_score: f32 = 1.3f32
+    pub context_description: str = ""
+    pub eou_auto_commit: bool = false
+    pub eou_threshold: f32 = 0.85f32
+}
+
+@derive(std.Json, Eq, Show)
+pub struct LanguageOption {
+    @std.Json(rename_all: "camelCase") pub code: str
+    pub label_en: str
+    pub label_native: str
+    pub pack_id: str
+    pub rtl: bool = false
+    pub is_variant: bool = false
+}
+
+@derive(std.Json, Eq, Show)
+pub struct WordTimestamp {
+    @std.Json(rename_all: "camelCase") pub text: str
+    pub start_ms: u64 = 0u64
+    pub end_ms: u64 = 0u64
+    pub join: bool = false
+}
+
+@derive(std.Json, Eq, Show)
+pub struct LoadedModelInfo {
+    @std.Json(rename_all: "camelCase") pub pack_id: str
+    pub chunk_ms: u32 = 0u32
+    pub model_langs: Vec<str> = []
+    pub para_loaded: bool = false
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum ModelKind {
+    @std.Json(rename_all: "lowercase") Asr
+    Vad
+    Lid
+    Par
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum ModelStatus {
+    @std.Json(rename_all: "lowercase") Available
+    Downloading
+    Verifying
+    Installed
+    Error
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ModelPack {
+    @std.Json(rename_all: "camelCase") pub id: str
+    pub filename: str
+    pub url: str
+    pub sha256: str
+    pub kind: ModelKind = ModelKind.Asr
+    pub name_en: str
+    pub name_native: str
+    pub languages: Vec<str> = []
+    pub rtl: bool = false
+    pub size_bytes: u64
+    pub ram_bytes: u64
+    pub status: ModelStatus = ModelStatus.Available
+    pub progress: f32 = 0.0f32
+    pub speed_bps: u64 = 0u64
+    pub pinned_in_ram: bool = false
+    pub sha256_verified: bool = false
+    pub legacy: bool = false
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TranscriptSegment {
+    @std.Json(rename_all: "camelCase") pub start_ms: u64
+    pub end_ms: u64
+    pub text: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TranscriptRecord {
+    @std.Json(rename_all: "camelCase") pub id: str
+    pub created_at_ms: u64
+    pub duration_ms: u64
+    pub source: str
+    pub lang: str
+    pub rtl: bool = false
+    pub profile_id: str = "chat"
+    pub raw_text: str
+    pub cleaned_text: str
+    pub word_count: u64 = 0u64
+    pub starred: bool = false
+    pub injected: bool = false
+    pub segments: Vec<TranscriptSegment> = []
+    pub words: Vec<WordTimestamp> = []
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DictionaryTerm {
+    @std.Json(rename_all: "camelCase") pub id: str
+    pub spoken: str
+    pub replacement: str
+    @std.Json(omit_empty: true) pub scope_profile_id: Option<str> = .None
+    pub case_sensitive: bool = false
+    pub whole_word: bool = true
+}
+
+@derive(std.Json, Eq, Show)
+pub struct VoiceSnippet {
+    @std.Json(rename_all: "camelCase") pub id: str
+    pub trigger: str
+    pub template: str
+    pub enabled: bool = true
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum PermissionState {
+    @std.Json(rename_all: "snake_case") Granted
+    Denied
+    NotDetermined
+    NotRequired
+    Unsupported
+    Available
+    Unavailable
+    NotApplicable
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub struct PermissionsSnapshot {
+    @std.Json(rename_all: "camelCase") pub microphone: PermissionState = PermissionState.NotDetermined
+    pub accessibility: PermissionState = PermissionState.NotDetermined
+    pub input_monitoring: PermissionState = PermissionState.NotDetermined
+    pub system_audio: PermissionState = PermissionState.Unsupported
+    pub wayland_global_shortcuts: PermissionState = PermissionState.NotApplicable
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ForegroundApp {
+    @std.Json(rename_all: "camelCase") pub id: str
+    pub name: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DictationError {
+    @std.Json(rename_all: "camelCase") pub code: str
+    pub message: str
+    @std.Json(omit_empty: true) pub action: Option<str> = .None
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DictationSnapshot {
+    @std.Json(rename_all: "camelCase") pub phase: DictationPhase = DictationPhase.Idle
+    @std.Json(omit_empty: true) pub session_id: Option<str> = .None
+    pub elapsed_ms: u64 = 0u64
+    pub interim_text: str = ""
+    pub open_text: str = ""
+    pub tail_text: str = ""
+    pub final_text: str = ""
+    @std.Json(omit_empty: true) pub eou_prob: Option<f32> = .None
+    @std.Json(omit_empty: true) pub detected_lang: Option<str> = .None
+    pub detected_lang_rtl: bool = false
+    pub active_lang_setting: str = "auto"
+    pub active_profile_id: str = "chat"
+    @std.Json(omit_empty: true) pub pinned_profile_id: Option<str> = .None
+    @std.Json(omit_empty: true) pub active_foreground_app: Option<ForegroundApp> = .None
+    @std.Json(omit_empty: true) pub last_error: Option<DictationError> = .None
+    @std.Json(omit_empty: true) pub lid_suggestion: Option<LidSuggestion> = .None
+    pub mic_connecting: bool = false
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub struct CoreModelsStatus {
+    @std.Json(rename_all: "camelCase") pub silero_vad: ModelStatus = ModelStatus.Available
+    pub tiny_lid: ModelStatus = ModelStatus.Available
+    pub tiny_par: ModelStatus = ModelStatus.Available
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ModelsSnapshot {
+    @std.Json(rename_all: "camelCase") pub core: CoreModelsStatus = CoreModelsStatus {}
+    pub packs: Vec<ModelPack> = []
+    pub total_disk_bytes: u64 = 0u64
+    pub active_ram_bytes: u64 = 0u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct MicDevice {
+    @std.Json(rename_all: "camelCase") pub id: str
+    pub name: str
+    pub is_default: bool = false
+    pub is_bluetooth: bool = false
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AudioSnapshot {
+    @std.Json(rename_all: "camelCase") pub selected_mic_id: str = "default"
+    pub effective_mic_id: str = "default"
+    pub mic_policy: MicPolicy = MicPolicy.PreferNonBluetooth
+    pub mic_devices: Vec<MicDevice> = []
+    pub system_audio_supported: bool = false
+    pub system_audio_enabled: bool = false
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AppStateSnapshot {
+    @std.Json(rename_all: "camelCase") pub schema_version: str = SCHEMA_VERSION
+    pub platform: Platform = Platform.Macos
+    pub onboarding_completed: bool = false
+    pub permissions: PermissionsSnapshot = PermissionsSnapshot {}
+    pub ui: UiPreferences = UiPreferences {}
+    pub asr: AsrConfig = AsrConfig {}
+    pub dictation: DictationSnapshot = DictationSnapshot {}
+    pub shortcuts: Vec<KeyBinding> = []
+    pub profiles: Vec<ContextProfile> = []
+    pub models: ModelsSnapshot = ModelsSnapshot {}
+    pub language_options: Vec<LanguageOption> = []
+    pub audio: AudioSnapshot = AudioSnapshot {}
+    pub supported_media_extensions: Vec<str> = []
+    pub native_earcons: bool = false
+}
+
+pub fn AppStateSnapshot.initial(platform: Platform) -> AppStateSnapshot {
+    let perms = match platform {
+        Platform.Macos => PermissionsSnapshot {
+            microphone: PermissionState.NotDetermined
+            accessibility: PermissionState.NotDetermined
+            input_monitoring: PermissionState.NotDetermined
+            system_audio: PermissionState.NotDetermined
+            wayland_global_shortcuts: PermissionState.NotApplicable
+        }
+        Platform.Windows => PermissionsSnapshot {
+            microphone: PermissionState.NotDetermined
+            accessibility: PermissionState.NotRequired
+            input_monitoring: PermissionState.NotRequired
+            system_audio: PermissionState.Available
+            wayland_global_shortcuts: PermissionState.NotApplicable
+        }
+        Platform.LinuxX11 => PermissionsSnapshot {
+            microphone: PermissionState.NotDetermined
+            accessibility: PermissionState.NotRequired
+            input_monitoring: PermissionState.NotRequired
+            system_audio: PermissionState.Available
+            wayland_global_shortcuts: PermissionState.NotApplicable
+        }
+        Platform.LinuxWayland => PermissionsSnapshot {
+            microphone: PermissionState.NotDetermined
+            accessibility: PermissionState.NotRequired
+            input_monitoring: PermissionState.NotRequired
+            system_audio: PermissionState.Available
+            wayland_global_shortcuts: PermissionState.Available
+        }
+    }
+    AppStateSnapshot {
+        platform
+        permissions: perms
+        supported_media_extensions: supported_media_extensions_for_platform(platform)
+        native_earcons: platform is Platform.Macos
+    }
+}
+
+// -----------------------------------------------------------------------------
+// JSON-RPC 2.0 Transport Envelopes
+// -----------------------------------------------------------------------------
+
+pub const RPC_PARSE_ERROR: i32 = -32700i32
+pub const RPC_INVALID_REQUEST: i32 = -32600i32
+pub const RPC_METHOD_NOT_FOUND: i32 = -32601i32
+pub const RPC_INVALID_PARAMS: i32 = -32602i32
+pub const RPC_INTERNAL_ERROR: i32 = -32603i32
+
+@derive(std.Json, Eq, Show)
+pub struct RpcError {
+    pub code: i32
+    pub message: str
+}
+
+@derive(std.Json, Show)
+pub struct RpcRequest {
+    pub jsonrpc: str = "2.0"
+    @std.Json(omit_empty: true) pub id: Option<std.json.Value> = .None
+    pub method: str
+    pub params: std.json.Value = std.json.Value.Null
+}
+
+@derive(std.Json, Show)
+pub struct RpcResponse {
+    pub jsonrpc: str = "2.0"
+    pub id: std.json.Value = std.json.Value.Null
+    @std.Json(omit_empty: true) pub result: Option<std.json.Value> = .None
+    @std.Json(omit_empty: true) pub error: Option<RpcError> = .None
+}
+
+@derive(std.Json, Show)
+pub struct RpcNotification {
+    pub jsonrpc: str = "2.0"
+    pub method: str
+    pub params: std.json.Value = std.json.Value.Null
+}
+
+pub fn RpcResponse.ok(move id: std.json.Value, move result: std.json.Value) -> RpcResponse {
+    RpcResponse {
+        jsonrpc: "2.0"
+        id: move id
+        result: .Some(move result)
+        error: .None
+    }
+}
+
+pub fn RpcResponse.err(move id: std.json.Value, code: i32, message: str) -> RpcResponse {
+    RpcResponse {
+        jsonrpc: "2.0"
+        id: move id
+        result: .None
+        error: .Some(RpcError { code, message: message.clone() })
+    }
+}
+
+pub fn RpcNotification.make(method: str, move params: std.json.Value) -> RpcNotification {
+    RpcNotification {
+        jsonrpc: "2.0"
+        method: method.clone()
+        params: move params
+    }
+}
+
+/// Helper to convert any `@derive(std.Json)` value into a `std.json.Value` for RPC payloads.
+pub fn to_json_value<T: std.Json>(val: T) -> std.json.Value fails { std.json.Bad } {
+    std.json.Value.parse(std.json.encode<T>(val))?
+}
+
+/// Helper to encode a typed JSON-RPC 2.0 success response.
+pub fn encode_rpc_ok<T: std.Json>(move id: std.json.Value, payload: T) -> str fails { std.json.Bad } {
+    let val = to_json_value<T>(payload)?
+    std.json.encode<RpcResponse>(RpcResponse.ok(move id, move val))
+}
+
+/// Helper to encode a typed JSON-RPC 2.0 push notification (no `id`).
+pub fn encode_rpc_notification<T: std.Json>(method: str, payload: T) -> str fails { std.json.Bad } {
+    let val = to_json_value<T>(payload)?
+    std.json.encode<RpcNotification>(RpcNotification.make(method, move val))
+}

@@ -1,0 +1,478 @@
+namespace core_store
+
+priv fn sample_rec(
+    id: str,
+    created_at_ms: u64,
+    source: str,
+    lang: str,
+    profile_id: str,
+    raw_text: str,
+    cleaned_text: str,
+    starred: bool,
+) -> core_protocol.TranscriptRecord {
+    core_protocol.TranscriptRecord {
+        id: id.clone()
+        created_at_ms
+        duration_ms: 2100u64
+        source: source.clone()
+        lang: lang.clone()
+        rtl: lang == "fa" || lang == "ar" || lang == "he"
+        profile_id: profile_id.clone()
+        raw_text: raw_text.clone()
+        cleaned_text: cleaned_text.clone()
+        word_count: core_context.count_words(cleaned_text)
+        starred
+        injected: true
+        segments: [core_protocol.TranscriptSegment { start_ms: 0u64, end_ms: 2100u64, text: cleaned_text.clone() }]
+    }
+}
+
+test "MemFs round-trip persistence for UI prefs, shortcuts, profiles, mic, lang, and onboarding" {
+    provide { std.sys.MemFs } {
+        let dir = "/bloodhush-data"
+        let store = LocalStore.open(dir, core_protocol.Platform.Macos)?
+        assert !store.settings.onboarding_completed
+        assert store.settings.shortcuts.len() == 11u64
+        assert store.settings.profiles.len() == 6u64
+
+        let prefs = core_protocol.UiPreferences {
+            preset: core_protocol.HudPreset.NotchIsland
+            theme: core_protocol.ThemeMode.Oled
+            accent: core_protocol.AccentPreset.Ember
+            ui_locale: "fa"
+            ui_direction: core_protocol.UiDirection.Rtl
+        }
+        store.set_ui_preferences(move prefs)?
+        store.set_active_lang("fa")?
+        store.set_selected_mic("usb-shure-mv7")?
+        store.set_onboarding_completed(true)?
+        store.set_model_pinned("fa", true)?
+        store.set_model_pinned("en-ru-uk", true)?
+        store.set_model_pinned("en-ru-uk", false)?
+        store.set_asr_config(core_protocol.AsrConfig {
+            beam: 2u32
+            low_cpu: true
+            threads: 4u32
+            enable_tinypar: true
+            enable_tinylid: true
+            lid_candidates: ["fa", "en"]
+            context_score: 1.6f32
+            context_description: "software architecture"
+        })?
+
+        // Reopen from MemFs and verify atomic persistence survived cleanly
+        let reopened = LocalStore.open(dir, core_protocol.Platform.Macos)?
+        assert !reopened.settings_recovered
+        assert reopened.settings.onboarding_completed
+        assert reopened.settings.active_lang_setting == "fa"
+        assert reopened.settings.selected_mic_id == "usb-shure-mv7"
+        assert reopened.settings.ui.preset == core_protocol.HudPreset.NotchIsland
+        assert reopened.settings.ui.theme == core_protocol.ThemeMode.Oled
+        assert reopened.settings.ui.ui_direction == core_protocol.UiDirection.Rtl
+        assert reopened.settings.pinned_model_ids == ["fa"]
+        assert reopened.settings.asr.beam == 2u32
+        assert reopened.settings.asr.low_cpu
+        assert reopened.settings.asr.threads == 4u32
+        assert reopened.settings.asr.lid_candidates == ["fa", "en"]
+        assert reopened.settings.asr.context_description == "software architecture"
+    }
+}
+
+test "Corrupt settings recovery and strict error surfacing plus corrupt NDJSON line skipping" {
+    provide { std.sys.MemFs } {
+        let dir = "/corrupt-test"
+        std.sys.Fs.make_dir_all(dir)?
+        let settings_path = std.path.join(dir, SETTINGS_FILENAME)
+        std.sys.write_text(settings_path, "{ not valid json")?
+
+        // Strict loader fails closed with StoreError.CorruptData
+        let strict_failed = try {
+            let _ = load_settings_strict(dir, core_protocol.Platform.LinuxX11)?
+            false
+        } catch {
+            StoreError.CorruptData { .. } => true
+            StoreError.Io { .. } | StoreError.NotFound { .. } => false
+        }
+        assert strict_failed
+
+        // Write mixed valid + corrupt NDJSON history lines
+        let valid_rec = sample_rec("ok-1", 1000u64, "mic", "en", "chat", "hello", "Hello.", false)
+        let hist_path = std.path.join(dir, HISTORY_FILENAME)
+        let valid_line = std.json.encode<core_protocol.TranscriptRecord>(valid_rec)
+        std.sys.write_text(hist_path, "${valid_line}\n{broken line}\n\n")?
+
+        // Lenient open backs up corrupt settings.json -> settings.json.corrupt and skips broken NDJSON line
+        let recovered = LocalStore.open(dir, core_protocol.Platform.LinuxX11)?
+        assert recovered.settings_recovered
+        assert std.sys.Fs.exists("${settings_path}${CORRUPT_BACKUP_SUFFIX}")?
+        assert recovered.corrupt_history_lines == 1u64
+        assert recovered.history.len() == 1u64
+        assert recovered.history[0u64].id == "ok-1"
+    }
+}
+
+test "Dictionary and Voice Snippet CRUD persists across reopens" {
+    provide { std.sys.MemFs } {
+        let dir = "/dict-test"
+        let store = LocalStore.open(dir, core_protocol.Platform.Windows)?
+
+        store.upsert_term(core_protocol.DictionaryTerm {
+            id: "t1"
+            spoken: "tiny asr"
+            replacement: "TinyASR"
+            scope_profile_id: .Some("code")
+        })?
+        store.upsert_term(core_protocol.DictionaryTerm {
+            id: "t1"
+            spoken: "tiny asr"
+            replacement: "TinyASR v10"
+            scope_profile_id: .None
+        })?
+        store.upsert_term(core_protocol.DictionaryTerm {
+            id: "t2"
+            spoken: "blood"
+            replacement: "Blood"
+        })?
+        assert store.settings.dictionary.len() == 2u64
+        assert store.settings.dictionary[0u64].replacement == "TinyASR v10"
+        assert store.delete_term("t2")?
+        assert !store.delete_term("missing")?
+
+        store.upsert_snippet(core_protocol.VoiceSnippet {
+            id: "s1"
+            trigger: "sig"
+            template: "Best regards, Bloodhush"
+        })?
+        assert store.settings.snippets.len() == 1u64
+
+        let again = LocalStore.open(dir, core_protocol.Platform.Windows)?
+        assert again.settings.dictionary.len() == 1u64
+        assert again.settings.dictionary[0u64].replacement == "TinyASR v10"
+        assert again.settings.snippets.len() == 1u64
+        assert again.delete_snippet("s1")?
+        assert again.settings.snippets.len() == 0u64
+    }
+}
+
+test "Multi-token scored full-text search, filters, star/delete, pagination, and export" {
+    provide { std.sys.MemFs } {
+        let dir = "/hist-test"
+        let store = LocalStore.open(dir, core_protocol.Platform.Macos)?
+
+        store.append_transcript(sample_rec(
+            "r1", 1000u64, "mic", "en", "code",
+            "refactor blood compiler ffi", "Refactor Blood compiler FFI", false,
+        ))?
+        store.append_transcript(sample_rec(
+            "r2", 2000u64, "meeting", "en", "meetings",
+            "blood desktop release plan", "Blood desktop release plan.", true,
+        ))?
+        store.append_transcript(sample_rec(
+            "r3", 3000u64, "mic", "fa", "chat",
+            "سلام دنیا با لید", "سلام دنیا با لید", false,
+        ))?
+        store.append_transcript(sample_rec(
+            "r4", 4000u64, "mic", "en", "email",
+            "ship blood desktop build today", "Ship Blood desktop build today.", false,
+        ))?
+
+        // Multi-token AND query ranks exact phrase "blood desktop" higher and filters non-matches
+        let page = store.query_history(HistoryQuery {
+            q: .Some("blood desktop")
+            limit: 10u64
+        })
+        assert page.total_matched == 2u64
+        assert page.items.len() == 2u64
+        // r2 is starred (+5 bonus) so r2 outscores r4 for the exact phrase "blood desktop"
+        assert page.items[0u64].id == "r2"
+        assert page.items[1u64].id == "r4"
+
+        // UTF-8 Persian substring search + lang filter
+        let fa_page = store.query_history(HistoryQuery {
+            q: .Some("سلام")
+            lang: .Some("fa")
+            limit: 10u64
+        })
+        assert fa_page.total_matched == 1u64
+        assert fa_page.items[0u64].id == "r3"
+        assert fa_page.items[0u64].rtl
+
+        // Starred-only + source filter
+        let starred = store.query_history(HistoryQuery {
+            source: .Some("meeting")
+            starred_only: true
+            limit: 10u64
+        })
+        assert starred.total_matched == 1u64
+        assert starred.items[0u64].id == "r2"
+
+        // Cursor pagination (2 per page across 4 records, newest first)
+        let p1 = store.query_history(HistoryQuery { limit: 2u64 })
+        assert p1.total_matched == 4u64
+        assert p1.items.len() == 2u64
+        assert p1.items[0u64].id == "r4"
+        assert p1.items[1u64].id == "r3"
+        assert p1.next_cursor == .Some("2")
+
+        let p2 = store.query_history(HistoryQuery { limit: 2u64, cursor: p1.next_cursor })
+        assert p2.items.len() == 2u64
+        assert p2.items[0u64].id == "r2"
+        assert p2.items[1u64].id == "r1"
+        assert p2.next_cursor == .None
+
+        // Toggle star, export to MemFs file, and delete
+        assert store.toggle_star("r1")?
+        assert store.get_transcript("r1")?.starred
+        let out_srt = store.export_transcript_file("r2", core_context.ExportFormat.Srt, "/exports/r2.srt")?
+        assert std.sys.Fs.exists(out_srt)?
+        let srt_text = std.sys.Fs.read_text(out_srt)?
+        assert srt_text.contains("00:00:00,000 --> 00:00:02,100")
+
+        assert store.delete_transcript("r3")?
+        assert store.history.len() == 3u64
+    }
+}
+
+test "StoreService.FsLayer works through capability provide" {
+    provide { std.sys.MemFs, StoreService.FsLayer } {
+        let dir = "/svc-test"
+        std.sys.Fs.make_dir_all(dir)?
+        let s = PersistedSettings.defaults(core_protocol.Platform.LinuxWayland)
+        StoreService.save_settings(dir, s)?
+        let loaded = StoreService.load_settings(dir, core_protocol.Platform.LinuxWayland)?
+        assert loaded == s
+    }
+}
+
+test "History search over Persian, CJK and curly-quoted text uses Unicode word boundaries" {
+    let records: Vec<core_protocol.TranscriptRecord> = [
+        sample_rec(
+            "f1", 1000u64, "mic", "fa", "chat",
+            "سلام، دنیا؟ این یک آزمایش\u{200C}است", "سلام، دنیا؟ این یک آزمایش\u{200C}است", false,
+        ),
+        sample_rec("f2", 2000u64, "mic", "fa", "chat", "دنیایی دیگر", "دنیایی دیگر", false),
+        sample_rec("c1", 3000u64, "mic", "zh", "chat", "我们用TinyASR。很好，真的", "我们用TinyASR。很好，真的", false),
+        sample_rec(
+            "e1", 4000u64, "mic", "en", "chat",
+            "curly \u{201C}quoted\u{201D} words\u{00A0}here", "Curly \u{201C}quoted\u{201D} words\u{00A0}here", false,
+        ),
+    ]
+
+    // Whole-word hit ("دنیا" before "؟") outranks the newer in-word hit ("دنیایی").
+    let p = search_records(records.view_of(), HistoryQuery { q: .Some("دنیا"), limit: 10u64 })
+    assert p.total_matched == 2u64
+    assert p.items[0u64].id == "f1"
+    assert p.items[1u64].id == "f2"
+
+    let zwnj = search_records(records.view_of(), HistoryQuery { q: .Some("آزمایش"), limit: 10u64 })
+    assert zwnj.total_matched == 1u64
+    assert zwnj.items[0u64].id == "f1"
+
+    let multi = search_records(records.view_of(), HistoryQuery { q: .Some("سلام دنیا"), limit: 10u64 })
+    assert multi.total_matched == 1u64
+    assert multi.items[0u64].id == "f1"
+
+    let cjk = search_records(records.view_of(), HistoryQuery { q: .Some("tinyasr 很好"), limit: 10u64 })
+    assert cjk.total_matched == 1u64
+    assert cjk.items[0u64].id == "c1"
+
+    let quoted = search_records(records.view_of(), HistoryQuery { q: .Some("quoted words"), limit: 10u64 })
+    assert quoted.total_matched == 1u64
+    assert quoted.items[0u64].id == "e1"
+
+    // A single Persian letter occurs only inside words: scanning steps over multi-byte chars, newest first.
+    let letter = search_records(records.view_of(), HistoryQuery { q: .Some("ی"), limit: 10u64 })
+    assert letter.total_matched == 2u64
+    assert letter.items[0u64].id == "f2"
+    assert letter.items[1u64].id == "f1"
+}
+
+test "Legacy settings.json without customHud or rewriteConfig loads cleanly with defaults" {
+    provide { std.sys.MemFs } {
+        let dir = "/legacy-settings"
+        std.sys.Fs.make_dir_all(dir)?
+        let path = std.path.join(dir, SETTINGS_FILENAME)
+        let legacy = "{\"schemaVersion\":\"1.0.0\",\"onboardingCompleted\":true,\"activeLangSetting\":\"fa\",\"selectedMicId\":\"default\",\"pinnedModelIds\":[\"fa\"],\"ui\":{\"preset\":\"notch-island\",\"theme\":\"blood\"}}"
+        std.sys.write_text(path, legacy)?
+
+        let opened = LocalStore.open(dir, core_protocol.Platform.Macos)?
+        assert !opened.settings_recovered
+        assert opened.settings.onboarding_completed
+        assert opened.settings.active_lang_setting == "fa"
+        assert opened.settings.ui.preset == core_protocol.HudPreset.NotchIsland
+        assert opened.settings.ui.theme == core_protocol.ThemeMode.Blood
+        assert !opened.settings.custom_hud.enabled
+        assert opened.settings.custom_hud.config.base == "pill"
+        assert !opened.settings.rewrite_config.enabled
+        assert opened.settings.rewrite_config.model == "llama3.2:3b"
+    }
+}
+
+test "LocalStore.open_readonly performs zero writes on missing dir and corrupt settings" {
+    provide { std.sys.MemFs } {
+        // 1. Missing directory: must NOT create directory or any files.
+        let missing_dir = "/never-created-doctor-dir"
+        let miss = LocalStore.open_readonly(missing_dir, core_protocol.Platform.Macos)
+        assert !miss.dir_exists
+        assert !miss.settings_exists
+        assert !miss.settings_valid
+        assert !miss.settings_corrupt
+        assert !miss.history_exists
+        assert miss.history_count == 0u64
+        assert miss.corrupt_history_lines == 0u64
+        assert miss.io_error is .None
+        assert !std.sys.Fs.exists(missing_dir)?
+
+        // 2. Corrupt settings.json + mixed history.ndjson: must NOT rename to .corrupt or write anything.
+        let dir = "/readonly-corrupt"
+        std.sys.Fs.make_dir_all(dir)?
+        let settings_path = std.path.join(dir, SETTINGS_FILENAME)
+        let broken_json = "{ broken settings json"
+        std.sys.write_text(settings_path, broken_json)?
+
+        let hist_path = std.path.join(dir, HISTORY_FILENAME)
+        let rec = sample_rec("ro-1", 5000u64, "mic", "en", "chat", "hello", "Hello.", false)
+        let line = std.json.encode<core_protocol.TranscriptRecord>(rec)
+        std.sys.write_text(hist_path, "${line}\n{not json}\n")?
+
+        let ro = LocalStore.open_readonly(dir, core_protocol.Platform.Macos)
+        assert ro.dir_exists
+        assert ro.settings_exists
+        assert !ro.settings_valid
+        assert ro.settings_corrupt
+        assert ro.settings_error is .Some(_)
+        assert ro.history_exists
+        assert ro.history_count == 1u64
+        assert ro.corrupt_history_lines == 1u64
+        assert ro.io_error is .None
+        // Zero writes: original file intact, no .corrupt backup created.
+        assert std.sys.Fs.exists(settings_path)?
+        assert !std.sys.Fs.exists("${settings_path}${CORRUPT_BACKUP_SUFFIX}")?
+        assert std.sys.Fs.read_text(settings_path)? == broken_json
+
+        // 3. Valid populated store reads cleanly without mutating disk.
+        let good_dir = "/readonly-valid"
+        let st = LocalStore.open(good_dir, core_protocol.Platform.Macos)?
+        st.set_active_lang("fa")?
+        st.append_transcript(sample_rec("v1", 100u64, "mic", "fa", "chat", "یک", "یک", false))?
+        st.append_transcript(sample_rec("v2", 200u64, "mic", "en", "chat", "two", "Two.", false))?
+
+        let ro_ok = LocalStore.open_readonly(good_dir, core_protocol.Platform.Macos)
+        assert ro_ok.dir_exists
+        assert ro_ok.settings_exists
+        assert ro_ok.settings_valid
+        assert !ro_ok.settings_corrupt
+        assert ro_ok.settings.active_lang_setting == "fa"
+        assert ro_ok.history_exists
+        assert ro_ok.history_count == 2u64
+        assert ro_ok.corrupt_history_lines == 0u64
+    }
+}
+
+test "O(1) append_transcript and load_history_fs descending sort across 2000 records (0.1.0 compatible)" {
+    provide { std.sys.MemFs } {
+        let dir = "/hist-2000"
+        std.sys.Fs.make_dir_all(dir)?
+
+        // Seed 2 legacy 0.1.0 newest-first records first, then append 1998 records via O(1) append.
+        let legacy_hi = sample_rec("legacy-hi", 9000u64, "mic", "en", "chat", "hi", "Hi.", false)
+        let legacy_lo = sample_rec("legacy-lo", 100u64, "mic", "en", "chat", "lo", "Lo.", false)
+        let hist_path = std.path.join(dir, HISTORY_FILENAME)
+        let seed_body = "${std.json.encode<core_protocol.TranscriptRecord>(legacy_hi)}\n${std.json.encode<core_protocol.TranscriptRecord>(legacy_lo)}\n"
+        std.sys.write_text(hist_path, seed_body)?
+
+        let reopened = LocalStore.open(dir, core_protocol.Platform.Macos)?
+        assert reopened.history.len() == 2u64
+        assert reopened.history[0u64].id == "legacy-hi"
+        assert reopened.history[1u64].id == "legacy-lo"
+
+        let i: u64 = 0u64
+        while i < 1998u64 {
+            let ts = 1000u64 + i * 10u64
+            let id = "rec-$i"
+            reopened.append_transcript(sample_rec(id, ts, "mic", "en", "chat", "msg $i", "Msg $i.", false))?
+            i += 1u64
+        }
+        assert reopened.history.len() == 2000u64
+        assert reopened.history[0u64].id == "rec-1997"
+
+        // Verify on-disk file was appended chronologically (last line is rec-1997) with 2000 lines.
+        let raw_disk = std.sys.Fs.read_text(hist_path)?
+        let line_count: u64 = 0u64
+        let last_line = ""
+        for ln in raw_disk.lines() {
+            let t = ln.trim()
+            if t != "" {
+                line_count += 1u64
+                last_line = t
+            }
+        }
+        assert line_count == 2000u64
+        assert last_line.contains("\"id\":\"rec-1997\"")
+
+        // Reload via load_history_fs and verify strictly descending order by created_at_ms.
+        let report = load_history_fs(dir)?
+        assert report.corrupt_lines_skipped == 0u64
+        assert report.records.len() == 2000u64
+        // Max timestamp is 1000 + 1997 * 10 = 20970 (rec-1997), min is 100 (legacy-lo).
+        assert report.records[0u64].id == "rec-1997"
+        assert report.records[0u64].created_at_ms == 20970u64
+        assert report.records[1999u64].id == "legacy-lo"
+        assert report.records[1999u64].created_at_ms == 100u64
+
+        let j: u64 = 1u64
+        while j < report.records.len() {
+            assert report.records[j - 1u64].created_at_ms >= report.records[j].created_at_ms
+            j += 1u64
+        }
+    }
+}
+
+test "migrate_settings upgrades 0.1.0 fixture idempotently while preserving custom bindings and clipboardRestoreMs" {
+    // Realistic 0.1.0 settings.json: schemaVersion 0.1.0, clipboardRestoreMs 180, empty profiles,
+    // and 10 legacy shortcuts (missing dictate.flipLanguage) with customized dictate.primary.
+    let v01_json = "{\"schemaVersion\":\"0.1.0\",\"onboardingCompleted\":true,\"activeLangSetting\":\"en\",\"selectedMicId\":\"Built-in Mic\",\"pinnedModelIds\":[\"en-ru-uk\"],\"ui\":{\"preset\":\"glass-pill\",\"theme\":\"dark\",\"accent\":\"ember\",\"clipboardRestoreMs\":180},\"shortcuts\":[{\"actionId\":\"dictate.primary\",\"mode\":\"toggle\",\"keys\":[\"ControlLeft\"],\"displayLabel\":\"Left ⌃\",\"holdThresholdMs\":220,\"doubleTapWindowMs\":320,\"enabled\":true,\"portalManaged\":false},{\"actionId\":\"dictate.toggle\",\"mode\":\"toggle\",\"keys\":[\"AltLeft\",\"ShiftLeft\",\"KeyD\"],\"displayLabel\":\"⌥ + ⇧ + D\",\"enabled\":true},{\"actionId\":\"dictate.command\",\"mode\":\"chord\",\"keys\":[\"AltLeft\",\"ShiftLeft\",\"Space\"],\"displayLabel\":\"⌥ + ⇧ + Space\",\"enabled\":true},{\"actionId\":\"dictate.send\",\"mode\":\"chord\",\"keys\":[\"Enter\"],\"displayLabel\":\"Return\",\"enabled\":true},{\"actionId\":\"dictate.cancel\",\"mode\":\"chord\",\"keys\":[\"Escape\"],\"displayLabel\":\"Esc\",\"enabled\":true},{\"actionId\":\"profile.switcher\",\"mode\":\"chord\",\"keys\":[\"AltLeft\",\"KeyM\"],\"displayLabel\":\"⌥ + M\",\"enabled\":true},{\"actionId\":\"ui.cycle_preset\",\"mode\":\"chord\",\"keys\":[\"AltLeft\",\"ShiftLeft\",\"KeyU\"],\"displayLabel\":\"⌥ + ⇧ + U\",\"enabled\":true},{\"actionId\":\"history.paste_last\",\"mode\":\"chord\",\"keys\":[\"AltLeft\",\"ShiftLeft\",\"KeyV\"],\"displayLabel\":\"⌥ + ⇧ + V\",\"enabled\":true},{\"actionId\":\"meeting.toggle\",\"mode\":\"chord\",\"keys\":[\"AltLeft\",\"ShiftLeft\",\"KeyR\"],\"displayLabel\":\"⌥ + ⇧ + R\",\"enabled\":true},{\"actionId\":\"studio.toggle\",\"mode\":\"chord\",\"keys\":[\"AltLeft\",\"ShiftLeft\",\"KeyS\"],\"displayLabel\":\"⌥ + ⇧ + S\",\"enabled\":true}],\"profiles\":[],\"dictionary\":[],\"snippets\":[]}"
+
+    let settings = std.json.decode<PersistedSettings>(v01_json)?
+    assert settings.schema_version == "0.1.0"
+    assert settings.ui.clipboard_restore_ms == 180u32
+    assert settings.shortcuts.len() == 10u64
+    assert settings.profiles.len() == 0u64
+
+    // First migration modifies settings and returns true.
+    let changed1 = migrate_settings(mut settings, core_protocol.Platform.Macos, false)
+    assert changed1
+    assert settings.schema_version == core_protocol.SCHEMA_VERSION
+    // Legacy clipboard_restore_ms=180 MUST be preserved!
+    assert settings.ui.clipboard_restore_ms == 180u32
+    // Profiles backfilled from defaults.
+    assert settings.profiles.len() == 6u64
+    // Missing dictate.flipLanguage appended; total bindings now 11.
+    assert settings.shortcuts.len() == 11u64
+    // User-customized dictate.primary binding MUST NOT be overwritten.
+    assert settings.shortcuts[0u64].action_id == "dictate.primary"
+    assert settings.shortcuts[0u64].mode == core_protocol.TriggerMode.Toggle
+    assert settings.shortcuts[0u64].keys == ["ControlLeft"]
+    assert settings.shortcuts[0u64].display_label == "Left ⌃"
+    // Newly appended dictate.flipLanguage is present.
+    assert settings.shortcuts[10u64].action_id == "dictate.flipLanguage"
+
+    // Second migration is strictly idempotent (returns false, no duplicates).
+    let changed2 = migrate_settings(mut settings, core_protocol.Platform.Macos, false)
+    assert !changed2
+    assert settings.shortcuts.len() == 11u64
+    assert settings.profiles.len() == 6u64
+    assert settings.ui.clipboard_restore_ms == 180u32
+
+    // Windows AltGr layout variant appends Windows-specific missing defaults without clobbering existing ones.
+    let win_settings = PersistedSettings {
+        schema_version: "0.1.0"
+        shortcuts: []
+        profiles: [core_context.default_profiles()[0u64].clone()]
+    }
+    assert migrate_settings(mut win_settings, core_protocol.Platform.Windows, true)
+    assert win_settings.shortcuts.len() == 11u64
+    // Existing non-empty profile list preserved (not overwritten).
+    assert win_settings.profiles.len() == 1u64
+    assert !migrate_settings(mut win_settings, core_protocol.Platform.Windows, true)
+}

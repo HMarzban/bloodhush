@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>one key, two meanings</title>
+<link rel="stylesheet" href="kit/ink.css">
+<style>
+.pic{position:relative;user-select:none;-webkit-user-select:none}
+.pic>:not(canvas){position:absolute}
+/* the button is the cap itself; its box and the legend follow the cap down (--drop) */
+.key{left:var(--kx);top:var(--ky);width:var(--kw);height:var(--kh);touch-action:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:#0000;transform:translateY(var(--drop,0px));color:#0a0a0a;border-radius:14px}
+.key:focus-visible{outline-offset:6px}
+.legend{position:absolute;inset:0 0 auto;height:var(--dish);display:grid;place-content:center;justify-items:center;line-height:1.1;font-weight:600;pointer-events:none}
+.legend i{font:500 calc(var(--dish)*.42)/1 -apple-system,system-ui,sans-serif;transform:scaleY(.84)}
+.legend span{font-size:clamp(11.5px,calc(var(--dish)*.115),17px);margin-top:.35em;font-weight:650}
+.now{left:var(--x0);bottom:calc(100% - var(--ny));white-space:nowrap;color:var(--soft);display:flex;align-items:baseline;gap:10px}
+.way{color:var(--soft);line-height:1.45;text-wrap:balance}
+.way b{margin-right:.35em}
+.way.off,.way.off b{color:var(--faint);font-weight:300}
+.up{left:var(--wx);width:var(--ww);bottom:calc(100% - var(--uy))}
+.lo{left:var(--wx);width:var(--ww);bottom:calc(100% - var(--ly))}
+.tick{top:var(--ty);color:var(--faint);font-size:var(--t1);line-height:1;white-space:nowrap;transform:translateX(-50%)}
+.rows{list-style:none;margin:0;padding:0;inset:0;pointer-events:none}
+.rows li{position:absolute;white-space:nowrap;font-size:var(--t1);line-height:20px;color:var(--soft);transform:translateY(-50%)}
+.rows li:first-child b{color:var(--ink)}
+.rows b{font-weight:400;color:var(--body)}
+.read{min-height:3.6em}
+.read .stamp{margin-right:.6em}
+.tall .up{left:0;width:100%;text-align:right}
+.tall .way{font-size:var(--t1)}.tall .lo{width:auto;right:0}
+.tall .now{right:0;gap:6px;flex-direction:column;white-space:normal;line-height:1.4;min-height:112px}
+@media(max-width:560px){.way,.rows li{font-size:var(--t1)}.now{font-size:var(--t1)}.big{font-size:46px}.read{min-height:5.4em}}
+</style>
+</head>
+<body>
+<main class="ink" id="keys">
+  <div class="top">
+    <div class="tabs" aria-label="shortcut mode"></div>
+    <div class="acts"><button class="act" id="show" type="button">show me</button><button class="act" id="clear" type="button">clear</button></div>
+  </div>
+  <p class="cap" id="cap"></p>
+  <div class="pic">
+    <canvas aria-hidden="true"></canvas>
+    <button class="key" type="button" aria-describedby="cap"><span class="legend"><i aria-hidden="true">&#x2325;</i><span>right option</span></span></button>
+    <p class="now" aria-hidden="true"><span class="big">220</span><span id="unit"></span></p>
+    <p class="way up"></p>
+    <p class="way lo"></p>
+    <span class="tick" aria-hidden="true">0</span><span class="tick" aria-hidden="true">220 ms</span><span class="tick" aria-hidden="true">1 s</span><span class="tick" aria-hidden="true">5 s</span>
+    <ol class="rows" aria-label="your last presses, newest first"></ol>
+  </div>
+  <p class="read" role="status"><span class="stamp"></span><span id="say"></span></p>
+</main>
+<script src="kit/ink.js"></script>
+<script src="kit/key.js"></script>
+<script src="keys.js"></script>
+</body>
+</html>

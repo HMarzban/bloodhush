@@ -1,0 +1,269 @@
+namespace core_protocol
+
+test "UiPreferences round-trips all 6 live presets and wire names" {
+    let presets: Vec<(HudPreset, str)> = [
+        (HudPreset.NotchIsland, "\"notch-island\""),
+        (HudPreset.GlassPill, "\"glass-pill\""),
+        (HudPreset.KineticOrb, "\"kinetic-orb\""),
+        (HudPreset.CaptionBar, "\"caption-bar\""),
+        (HudPreset.StudioDock, "\"studio-dock\""),
+        (HudPreset.Stealth, "\"stealth\""),
+    ]
+    for p in presets {
+        let encoded = std.json.encode<HudPreset>(p.0)
+        assert encoded == p.1
+        assert std.json.decode<HudPreset>(encoded)? == p.0
+    }
+
+    let prefs = UiPreferences {
+        preset: HudPreset.NotchIsland
+        theme: ThemeMode.Oled
+        accent: AccentPreset.Ember
+        density: DensityMode.Compact
+        motion: MotionMode.Reduced
+        ui_locale: "fa"
+        ui_direction: UiDirection.Rtl
+    }
+    let wire = std.json.encode<UiPreferences>(prefs)
+    assert wire.contains("\"preset\":\"notch-island\"")
+    assert wire.contains("\"theme\":\"oled\"")
+    assert wire.contains("\"accent\":\"ember\"")
+    assert wire.contains("\"uiDirection\":\"rtl\"")
+    assert wire.contains("\"hudShowLivePreview\":true")
+    let back = std.json.decode<UiPreferences>(wire)?
+    assert back == prefs
+}
+
+test "AppStateSnapshot initial platform permissions and JSON round-trip" {
+    let snap = AppStateSnapshot.initial(Platform.LinuxWayland)
+    assert snap.schema_version == "1.0.0"
+    assert snap.permissions.wayland_global_shortcuts == PermissionState.Available
+    let wire = std.json.encode<AppStateSnapshot>(snap)
+    assert wire.contains("\"schemaVersion\":\"1.0.0\"")
+    assert wire.contains("\"platform\":\"linux_wayland\"")
+    assert wire.contains("\"waylandGlobalShortcuts\":\"available\"")
+    let decoded = std.json.decode<AppStateSnapshot>(wire)?
+    assert decoded == snap
+}
+
+test "KeyBinding, ConflictReport, ContextProfile, ModelPack, TranscriptRecord round-trip" {
+    let kb = KeyBinding {
+        action_id: "dictate.primary"
+        mode: TriggerMode.Hybrid
+        keys: ["AltRight"]
+        display_label: "Right ⌥"
+    }
+    assert std.json.decode<KeyBinding>(std.json.encode<KeyBinding>(kb))? == kb
+
+    let cr = ConflictReport {
+        severity: ConflictSeverity.Warning
+        conflict_with: .Some("macOS Spotlight (⌘+Space)")
+        reason: .Some("Reserved by system search")
+        suggested_alternatives: [
+            SuggestedBinding {
+                keys: ["AltRight"]
+                display_label: "Right ⌥"
+                mode: TriggerMode.Hybrid
+            },
+        ]
+    }
+    let cr_wire = std.json.encode<ConflictReport>(cr)
+    assert cr_wire.contains("\"severity\":\"warning\"")
+    assert cr_wire.contains("\"suggestedAlternatives\"")
+    assert std.json.decode<ConflictReport>(cr_wire)? == cr
+
+    let term = DictionaryTerm {
+        id: "t1"
+        spoken: "tiny asr"
+        replacement: "TinyASR"
+        scope_profile_id: .Some("code")
+    }
+    assert std.json.decode<DictionaryTerm>(std.json.encode<DictionaryTerm>(term))? == term
+
+    let snip = VoiceSnippet {
+        id: "s1"
+        trigger: "my email"
+        template: "hello@example.com"
+    }
+    assert std.json.decode<VoiceSnippet>(std.json.encode<VoiceSnippet>(snip))? == snip
+
+    let rec = TranscriptRecord {
+        id: "rec-1"
+        created_at_ms: 1735550000000u64
+        duration_ms: 2450u64
+        source: "mic"
+        lang: "en"
+        raw_text: "um hello world"
+        cleaned_text: "Hello world."
+        word_count: 2u64
+        segments: [TranscriptSegment { start_ms: 0u64, end_ms: 2450u64, text: "Hello world." }]
+        words: [
+            WordTimestamp { text: "Hello", start_ms: 120u64, end_ms: 440u64, join: false },
+            WordTimestamp { text: "world.", start_ms: 480u64, end_ms: 820u64, join: false },
+        ]
+    }
+    assert std.json.decode<TranscriptRecord>(std.json.encode<TranscriptRecord>(rec))? == rec
+
+    let asr_cfg = AsrConfig {
+        beam: 2u32
+        low_cpu: true
+        threads: 4u32
+        enable_tinypar: true
+        enable_tinylid: true
+        lid_candidates: ["en", "fa", "ar-EG"]
+        context_score: 1.8f32
+        context_description: "compiler terminology"
+    }
+    let asr_wire = std.json.encode<AsrConfig>(asr_cfg)
+    assert asr_wire.contains("\"lowCpu\":true")
+    assert asr_wire.contains("\"enableTinypar\":true")
+    assert asr_wire.contains("\"lidCandidates\"")
+    assert std.json.decode<AsrConfig>(asr_wire)? == asr_cfg
+
+    let lo = LanguageOption {
+        code: "ku-Sorani"
+        label_en: "Kurdish (Sorani)"
+        label_native: "کوردی (سۆرانی)"
+        pack_id: "ku"
+        rtl: true
+        is_variant: true
+    }
+    assert std.json.decode<LanguageOption>(std.json.encode<LanguageOption>(lo))? == lo
+
+    let lmi = LoadedModelInfo {
+        pack_id: "en-ru-uk"
+        chunk_ms: 320u32
+        model_langs: ["en", "ru", "uk"]
+        para_loaded: true
+    }
+    assert std.json.decode<LoadedModelInfo>(std.json.encode<LoadedModelInfo>(lmi))? == lmi
+}
+
+test "JSON-RPC 2.0 request, response, and notification envelopes" {
+    let req_json = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ui.setPreferences\",\"params\":{\"preset\":\"kinetic-orb\"}}"
+    let req = std.json.decode<RpcRequest>(req_json)?
+    assert req.jsonrpc == "2.0"
+    assert req.method == "ui.setPreferences"
+    assert req.id is .Some(_)
+
+    let ok_wire = encode_rpc_ok<UiPreferences>(std.json.Value.from_u64(7u64), UiPreferences.defaults())?
+    assert ok_wire.contains("\"jsonrpc\":\"2.0\"")
+    assert ok_wire.contains("\"id\":7")
+    assert ok_wire.contains("\"result\":")
+    assert !ok_wire.contains("\"error\"")
+
+    let err_wire = std.json.encode<RpcResponse>(
+        RpcResponse.err(std.json.Value.from_u64(8u64), RPC_METHOD_NOT_FOUND, "unknown method")
+    )
+    assert err_wire.contains("\"code\":-32601")
+    assert !err_wire.contains("\"result\"")
+
+    let notif = encode_rpc_notification<DictationSnapshot>("dictation.state", DictationSnapshot {})?
+    assert notif.contains("\"method\":\"dictation.state\"")
+    assert !notif.contains("\"id\"")
+}
+
+test "0.1.0 legacy JSON decodes cleanly with v1.0.0 defaults and preserves legacy clipboardRestoreMs" {
+    let legacy_ui = "{\"preset\":\"glass-pill\",\"theme\":\"dark\",\"accent\":\"ember\",\"density\":\"comfortable\",\"motion\":\"system\",\"transparency\":true,\"hudShowLivePreview\":true,\"hudPositionMode\":\"auto_edge\",\"earconsEnabled\":true,\"earconsVolume\":0.65,\"uiLocale\":\"en\",\"uiDirection\":\"ltr\",\"clipboardRestoreMs\":180}"
+    let ui = std.json.decode<UiPreferences>(legacy_ui)?
+    assert ui.clipboard_restore_ms == 180u32
+    assert !ui.keep_on_clipboard
+    assert ui.mic_policy == MicPolicy.PreferNonBluetooth
+    assert !ui.launch_at_login
+    assert ui.secondary_language == ""
+
+    // Fresh default uses 300ms
+    let fresh = UiPreferences.defaults()
+    assert fresh.clipboard_restore_ms == 300u32
+
+    let legacy_cleanup = "{\"removeFillers\":true,\"selfCorrection\":true,\"smartPunctuation\":true,\"autoParagraph\":false,\"spokenCommands\":true,\"asciiQuotesOnly\":false,\"noTrailingPeriod\":false}"
+    let cleanup = std.json.decode<CleanupOptions>(legacy_cleanup)?
+    assert !cleanup.spoken_punctuation_enabled
+
+    let legacy_asr = "{\"beam\":4,\"lowCpu\":false,\"threads\":0,\"enableTinypar\":true,\"enableTinylid\":true,\"lidCandidates\":[],\"contextScore\":1.3,\"contextDescription\":\"\"}"
+    let asr = std.json.decode<AsrConfig>(legacy_asr)?
+    assert !asr.eou_auto_commit
+    assert asr.eou_threshold == 0.85f32
+
+    let legacy_dict = "{\"phase\":\"idle\",\"elapsedMs\":0,\"interimText\":\"\",\"openText\":\"\",\"tailText\":\"\",\"finalText\":\"\",\"detectedLangRtl\":false,\"activeLangSetting\":\"auto\",\"activeProfileId\":\"chat\"}"
+    let dict = std.json.decode<DictationSnapshot>(legacy_dict)?
+    assert dict.lid_suggestion is .None
+    assert !dict.mic_connecting
+
+    let legacy_audio = "{\"selectedMicId\":\"default\",\"micDevices\":[{\"id\":\"default\",\"name\":\"Built-in\",\"isDefault\":true}],\"systemAudioSupported\":false,\"systemAudioEnabled\":false}"
+    let audio = std.json.decode<AudioSnapshot>(legacy_audio)?
+    assert audio.effective_mic_id == "default"
+    assert audio.mic_policy == MicPolicy.PreferNonBluetooth
+    assert audio.mic_devices.len() == 1u64
+    assert !audio.mic_devices[0u64].is_bluetooth
+
+    let legacy_snap = "{\"schemaVersion\":\"1.0.0\",\"platform\":\"macos\",\"onboardingCompleted\":true}"
+    let snap = std.json.decode<AppStateSnapshot>(legacy_snap)?
+    assert snap.supported_media_extensions.len() == 0u64
+    assert !snap.native_earcons
+}
+
+test "is_loopback_http_url enforces strict http:// ASCII loopback grammar across 24 vectors" {
+    // Valid loopback HTTP URLs (7 vectors)
+    assert is_loopback_http_url("http://127.0.0.1")
+    assert is_loopback_http_url("http://127.0.0.1:11434/v1")
+    assert is_loopback_http_url("http://127.0.0.1:65535/v1/chat/completions")
+    assert is_loopback_http_url("http://localhost:11434/v1")
+    assert is_loopback_http_url("http://LOCALHOST:8080/v1/")
+    assert is_loopback_http_url("http://[::1]:8080/v1")
+    assert is_loopback_http_url("http://[::1]/v1")
+
+    // Rejected non-loopback, https, malformed, and smuggling URLs (17 vectors)
+    let bad: Vec<str> = [
+        "",
+        "https://127.0.0.1:11434/v1",
+        "https://api.openai.com/v1",
+        "http://example.com/v1",
+        "http://127.0.0.1.evil.com/v1",
+        "http://localhost.evil.com:11434/v1",
+        "http://localhost./v1",
+        "http://127.0.0.1:80@evil.com/v1",
+        "http://127.0.0.1:80\\@evil.com/v1",
+        "http://[::1]@evil.com/v1",
+        "http://127.0.0.1:0/v1",
+        "http://127.0.0.1:08080/v1",
+        "http://127.0.0.1:65536/v1",
+        "http://127.0.0.1:/v1",
+        "http://0.0.0.0:11434/v1",
+        "http://169.254.169.254/latest",
+        "http://127.0.0.1:11434/v1?x=1",
+        "http://127.0.0.1:11434/v1#frag",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "http://127.0.0.1:11434/v1\r\n",
+    ]
+    for url in bad {
+        assert !is_loopback_http_url(url)
+    }
+}
+
+test "supported_media_extensions_for_platform, MicPolicy, InjectionOutcomeKind, and LidSuggestion round-trip" {
+    assert supported_media_extensions_for_platform(Platform.Macos)
+        == ["wav", "mp3", "m4a", "aac", "flac", "alac", "aiff", "caf", "mp4", "mov"]
+    assert supported_media_extensions_for_platform(Platform.LinuxX11) == ["wav"]
+    assert supported_media_extensions_for_platform(Platform.LinuxWayland) == ["wav"]
+    assert supported_media_extensions_for_platform(Platform.Windows) == ["wav"]
+
+    let mac_snap = AppStateSnapshot.initial(Platform.Macos)
+    assert mac_snap.native_earcons
+    assert mac_snap.supported_media_extensions.len() == 10u64
+    let lin_snap = AppStateSnapshot.initial(Platform.LinuxX11)
+    assert !lin_snap.native_earcons
+    assert lin_snap.supported_media_extensions == ["wav"]
+
+    assert std.json.encode<MicPolicy>(MicPolicy.PreferNonBluetooth) == "\"prefer_non_bluetooth\""
+    assert std.json.encode<MicPolicy>(MicPolicy.SystemDefault) == "\"system_default\""
+    assert std.json.encode<MicPolicy>(MicPolicy.SpecificDevice) == "\"specific_device\""
+    assert std.json.encode<InjectionOutcomeKind>(InjectionOutcomeKind.SecureInput) == "\"secure_input\""
+
+    let sug = LidSuggestion { lang: "fa", name_native: "فارسی", prob: 0.92f32, pack_id: "fa" }
+    let wire = std.json.encode<LidSuggestion>(sug)
+    assert wire.contains("\"nameNative\":\"فارسی\"")
+    assert wire.contains("\"packId\":\"fa\"")
+    assert std.json.decode<LidSuggestion>(wire)? == sug
+}

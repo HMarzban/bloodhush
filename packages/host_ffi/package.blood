@@ -1,0 +1,43 @@
+Package {
+    name: "host_ffi"
+    caps: [.Fs, .Clock]
+    deps: [
+        Dep { name: "core_protocol" },
+        Dep { name: "core_shortcuts" },
+        Dep { name: "core_models" },
+        Dep { name: "lede_core", caps: [.Fs, .Clock], allow_ffi: true },
+    ]
+    ffi: Ffi {
+        symbols: ["tinyasr_version", "lede_asr_*", "lede_lid_*", "lede_shim_*"]
+        common: Link {
+            lib_dirs: ["native/lib"]
+            libs: ["lede_host"]
+        }
+        macos: Link {
+            libs: ["iconv", "m"]
+            frameworks: [
+                "AudioUnit",
+                "CoreAudio",
+                "CoreFoundation",
+                "Cocoa",
+                "WebKit",
+                "CoreGraphics",
+                "ApplicationServices",
+                "AVFoundation",
+                "AudioToolbox",
+                "QuartzCore",
+                "Carbon",
+                "ServiceManagement",
+                "UniformTypeIdentifiers",
+                "CoreMedia",
+            ]
+        }
+        linux: Link {
+            libs: ["m", "dl", "asound"]
+            ld_flags: ["-pthread"]
+        }
+        windows: Link {
+            libs: ["kernel32", "advapi32", "bcrypt", "ntdll", "userenv", "ws2_32", "ole32", "avrt"]
+        }
+    }
+}

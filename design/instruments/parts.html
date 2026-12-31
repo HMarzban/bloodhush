@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>bloodhush: the parts</title>
+<link rel="stylesheet" href="kit/ink.css">
+<link rel="stylesheet" href="kit/parts.css">
+<style>
+.win{display:grid;grid-template-columns:184px minmax(0,1fr);grid-template-rows:44px minmax(0,1fr);background:var(--panel);border:1px solid var(--rule);height:600px}
+.win>header{grid-column:1/-1;display:flex;align-items:center;gap:8px;padding:0 16px;border-bottom:1px solid var(--lift)}
+.win>header i{width:10px;height:10px;border:1px solid var(--soft)}
+.win>header svg{display:block;margin-inline-start:12px}
+.win>header span{margin-inline-start:auto}
+.nav{display:flex;flex-direction:column;padding:16px 0;border-inline-end:1px solid var(--lift)}
+.nav button{position:relative;height:40px;padding:0 20px;text-align:start;color:var(--soft)}
+.nav button:hover{color:var(--ink)}
+.nav [aria-selected=true]{color:var(--ink);font-weight:550}
+.nav [aria-selected=true]::before{content:"";position:absolute;inset:8px auto 8px 0;width:3px;background:var(--ink)}
+.nav :focus-visible{outline-offset:-3px}
+.pane{overflow-y:auto;padding:24px 28px 28px;scrollbar-color:var(--rule) #0000;scrollbar-width:thin}
+.pane h2{margin:0 0 18px;font-size:var(--t3);font-weight:450;color:var(--ink);line-height:1.3}
+.pane.talk{display:flex;flex-direction:column}
+.talk .top{align-items:center;gap:12px 24px}.talk h2{margin:0}
+.talk canvas{margin-block:22px 18px}
+.said{flex:1;margin:0;font-size:var(--t3);line-height:1.65;color:var(--ink);text-wrap:pretty}
+.said u{text-decoration:none;color:var(--faint);font-weight:200}
+.said:empty::before,.said.idle{color:var(--faint)}
+.said::after{content:"";display:inline-block;width:2px;height:1.1em;margin-inline-start:3px;vertical-align:-.18em;background:var(--red)}
+.foot{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;padding-top:16px;border-top:1px solid var(--lift)}
+.hist{list-style:none;margin:0;padding:0}
+.hist li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 20px;padding:13px 0;border-top:1px solid var(--lift);align-items:baseline}
+.hist p{color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.hist .fa{line-height:1.9;text-align:right}
+.hist .btn{height:28px}
+.pack{display:grid;grid-template-columns:minmax(0,1fr) 92px 104px;align-items:center;gap:4px 20px;min-height:56px;border-top:1px solid var(--lift)}
+.pack .note{text-align:end;font-variant-numeric:tabular-nums}.pack .btn{height:32px;padding:0 10px}.pack .bar{grid-column:1/-1;margin-bottom:12px}
+.empty{padding:36px 0;color:var(--soft)}
+.grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:26px 20px;align-items:center}
+.grid.head{color:var(--soft);font-size:var(--t1);margin-bottom:18px}
+.grid>span:first-child{color:var(--body)}
+.scroll{overflow-x:auto;padding:4px 4px 16px;margin:0 -4px}.scroll>div{min-width:860px}
+.scale{display:grid;grid-template-columns:112px minmax(0,1fr);gap:22px 32px;align-items:baseline}
+.scale>.note b{display:block;font-weight:450}
+.own p{font-size:var(--t3);line-height:1.8;color:var(--ink);margin-bottom:14px}
+.gear{display:grid;grid-template-columns:200px minmax(0,1fr);gap:0 32px}
+.gear>*{padding-block:26px;border-top:1px solid var(--lift)}.gear>.note b{display:block;font-size:var(--t2);font-weight:450}
+.gear .line{display:flex;flex-wrap:wrap;align-items:center;gap:18px 32px}
+.gear .state{display:grid;justify-items:center;gap:8px;min-width:76px}.gear .aim{width:112px}.gear .aim canvas{pointer-events:none}
+.gear #flap{font-size:30px}.gear #where{margin-top:10px}
+.things{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:24px 16px}.things button{display:grid;justify-items:center;gap:8px}.things canvas{max-width:100%;image-rendering:pixelated}
+.moves .move{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr) minmax(0,1.3fr) auto;gap:8px 32px;align-items:center;min-height:92px;border-top:1px solid var(--lift);padding:14px 0}
+.moves .note b{display:block;font-size:var(--t2);font-weight:450}
+.rule{position:relative;height:18px;width:calc(var(--ms)*.24%);max-width:100%;background:repeating-linear-gradient(90deg,var(--rule) 0 calc(100%/var(--n) - 2px),var(--ground) 0 calc(100%/var(--n)))}
+.rule i{position:absolute;inset:0;background:repeating-linear-gradient(90deg,var(--ink) 0 calc(100%/var(--n) - 2px),var(--ground) 0 calc(100%/var(--n)))}
+.slow{display:flex;align-items:center;gap:14px;padding:0 0 22px}
+@media(max-width:760px){.things{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:24px 16px}.things button{display:grid;justify-items:center;gap:8px}.things canvas{max-width:100%;image-rendering:pixelated}
+.moves .move{grid-template-columns:minmax(0,1fr) auto}.moves .move>:nth-child(1),.moves .move>:nth-child(3){grid-column:1/-1}}
+@media(max-width:760px){.gear{grid-template-columns:minmax(0,1fr)}.gear>.note{padding-bottom:0}.gear>:not(.note){border-top:0;padding-top:14px}.gear #flap{font-size:24px}}
+.swatches{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:26px 24px;margin-top:36px}
+.swatches i{display:block;height:56px;border:1px solid var(--rule)}.swatches p{margin-top:8px}
+.space{display:flex;align-items:flex-end;gap:22px;flex-wrap:wrap;margin-top:36px}.space i{display:block;background:var(--ink)}.space span{font-size:var(--t1);color:var(--soft)}
+@media(max-width:760px){
+  .win{grid-template-columns:minmax(0,1fr);grid-template-rows:44px 48px minmax(0,1fr);height:680px}
+  .nav{flex-direction:row;overflow-x:auto;padding:0 8px;border:0;border-bottom:1px solid var(--lift);scrollbar-width:none}
+  .nav button{flex:none;padding:0 12px;height:47px}.win>header span{display:none}.nav [aria-selected=true]::before{inset:auto 12px 0;width:auto;height:2px}
+  .pane{padding:20px 18px 24px}.pack{grid-template-columns:minmax(0,1fr) auto;padding-block:10px}.pack>.note{display:none}
+  .scale{grid-template-columns:minmax(0,1fr);gap:4px}.scale>.note{margin-top:18px}
+}
+</style>
+</head>
+<body>
+<main class="ink parts">
+  <h1 class="sr">the parts of the app</h1>
+  <div class="top"><div class="tabs" id="tabs" aria-label="parts"></div><div class="acts"><button class="act" id="theme" type="button">on paper</button></div></div>
+  <p class="cap"><span id="grey"></span> <b id="white"></b></p>
+
+  <section data-tab="window">
+    <div class="win">
+      <header><i></i><i></i><i></i><div id="name"></div><span class="note" id="status">on this machine only</span></header>
+      <div class="nav" id="nav" aria-label="sections" aria-orientation="vertical"></div>
+      <div class="pane talk" data-pane="dictate">
+        <div class="top"><h2>dictate</h2><span class="note">press <span class="keycap">right option</span> in any app</span></div>
+        <canvas id="level" role="img" aria-label="level of the clip while it plays"></canvas>
+        <p class="said idle" id="said" aria-live="off">ready.</p>
+        <div class="foot"><button class="btn main" id="rec" type="button">start</button><button class="btn" id="copy" type="button" disabled>copy</button><span class="note" id="clock">plays a 9.6 s clip. the words are what the engine wrote.</span></div>
+      </div>
+      <div class="pane" data-pane="history" hidden><h2>history</h2><input class="field" id="find" type="search" placeholder="search history" aria-label="search history"><ul class="hist" id="hist" style="margin-top:18px"></ul><p class="empty" id="none" hidden>no matches. try fewer words.</p></div>
+      <div class="pane" data-pane="languages" hidden><h2>languages</h2><p class="note" style="margin-bottom:16px">download only what you speak. a pack works without a connection from then on.</p><div id="packs"></div></div>
+      <div class="pane" data-pane="style" hidden><h2>style</h2><div id="style"></div></div>
+      <div class="pane" data-pane="settings" hidden><h2>settings</h2><div id="settings"></div></div>
+    </div>
+    <p class="read"><span class="stamp" id="say">dictate</span> <span id="means"></span></p>
+  </section>
+
+  <section data-tab="controls"><div class="scroll" tabindex="0" role="region" aria-label="every control in every state"><div id="matrix"></div></div>
+    <p class="read"><span class="stamp">live</span> solid is chosen. red is listening, or it failed. nothing else in the app may be red.</p></section>
+
+  <section data-tab="machines"><div class="gear">
+    <div class="note"><b>dial</b>for a few exact steps. what is taken is solid</div><div class="line"><div id="beam"></div><div id="cpu"></div><p class="note" id="dials"></p></div>
+    <div class="note"><b>flaps</b>for a word that changes by itself</div><div class="line"><div id="flap"></div><button class="btn" id="turn" type="button">turn</button></div>
+    <div class="note"><b>shutter</b>the only thing that ever says busy</div><div class="line" id="shutters"></div>
+    <div class="note"><b>tape</b>for moving through a recording. one hole is a tenth of a second</div><div><div id="reel"></div><p class="note" id="where"></p></div>
+    <div class="note"><b>aim</b>four corners, for a picture you can choose</div><div class="line" id="aims"></div>
+  </div><p class="read"><span class="stamp">red</span> shows up only where something is heard, looked at or has failed.</p></section>
+
+  <section data-tab="things"><div class="things" id="things"></div>
+    <p class="read"><span class="stamp">red</span> is where the cursor stands. it lights up on the one that is chosen, and nowhere else.</p></section>
+
+  <section data-tab="motion"><div class="moves" id="moves"></div>
+    <p class="read"><span class="stamp">3 lengths</span> and hard steps, never a soft glide. if you asked your system for less motion, none of this moves.</p></section>
+
+  <section data-tab="type"><div class="scale" id="scale"></div></section>
+
+  <section data-tab="ink"><canvas id="ramps" role="img" aria-label="white and red ink, each dithered from nothing to full in three tones"></canvas><div class="swatches" id="swatches"></div><div class="space" id="space"></div>
+    <p class="read"><span class="stamp">7 steps</span> of space, in pixels. nothing in between.</p></section>
+</main>
+<script src="kit/ink.js"></script>
+<script src="kit/speech.js"></script>
+<script src="kit/gear.js"></script>
+<script src="kit/key.js"></script>
+<script src="kit/things.js"></script>
+<script src="brand/shapes.js"></script>
+<script src="kit/word.js"></script>
+<script src="kit/languages.js"></script>
+<script src="kit/tongue.js"></script>
+<script src="parts.js"></script>
+</body>
+</html>

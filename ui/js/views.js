@@ -1,0 +1,2702 @@
+/**
+ * Studio window: five sections (Dictate, History, Languages, Style, Settings) + 3-step onboarding sheet.
+ * Plain HTML-string renderers with delegated wiring; every dynamic value goes through escapeHtml.
+ * Copy budget: 1-3 words per label. Anything longer lives in a `title` tooltip.
+ */
+
+import { icon } from "./icons.js";
+import { BRAND } from "./brand.js";
+import {
+  escapeHtml, renderLanguagePicker, wireLanguagePickers, renderAsrControls, wireAsrControls,
+  renderWordChips, wireWordChips, lidPill, liveText, clearLiveText, setDictationLanguage,
+  rangeField, syncRange,
+} from "./asr-controls.js";
+import {
+  store, HUD_PRESETS, ACCENT_PRESETS, CORE_MODELS, PACK_REGIONS, CUSTOM_BASE_TO_PRESET,
+  getPackRegion, exportCustomHudJson, formatBytes, formatSpeed, formatTimer, getActiveProfile, STUDIO_HUE_SL,
+} from "./store.js";
+import { rpc, mutate, hasNativeBridge, getTransportMode } from "./ipc.js";
+import { playEarcon } from "./earcons.js";
+import { mountHud } from "./presets.js";
+import { mountShortcutRecorder, renderKeycaps } from "./shortcuts.js";
+import { SpectrumRenderer } from "./spectrum.js";
+
+/* ==========================================================================
+   Navigation, routes and short display names
+   ========================================================================== */
+const NAV_ITEMS = [
+  { id: "dictate",   label: "Dictate",   iconName: "mic" },
+  { id: "history",   label: "History",   iconName: "history" },
+  { id: "languages", label: "Languages", iconName: "globe" },
+  { id: "style",     label: "Style",     iconName: "palette" },
+  { id: "settings",  label: "Settings",  iconName: "settings" },
+];
+
+/** Every route the HUD, tray and backend may open, old names included. */
+const ROUTES = {
+  capture:    { section: "dictate" },
+  dictate:    { section: "dictate" },
+  history:    { section: "history" },
+  models:     { section: "languages" },
+  languages:  { section: "languages" },
+  appearance: { section: "style" },
+  style:      { section: "style" },
+  settings:   { section: "settings", tab: "general" },
+  shortcuts:  { section: "settings", tab: "shortcuts" },
+  profiles:   { section: "settings", tab: "profiles" },
+  dictionary: { section: "settings", tab: "vocabulary" },
+};
+
+function resolveRoute(route) {
+  const raw = String(route || "dictate").replace(/^\//, "");
+  return ROUTES[raw] || ROUTES.dictate;
+}
+
+/** Open a route even when it is already the active one, so a Settings link always lands on its own tab. */
+function goTo(localUi, route) {
+  localUi.lastRoute = null;
+  store.update((s) => { s.activeRoute = route; });
+}
+
+const PRESET_LABELS = {
+  "glass-pill": "Pill",
+  "notch-island": "Notch",
+  "kinetic-orb": "Orb",
+  "caption-bar": "Captions",
+  "studio-dock": "Dock",
+  stealth: "Menu Bar",
+};
+
+const REGION_LABELS = {
+  mena: "MENA",
+  east_se_asia: "East Asia",
+  south_africa: "South Asia",
+  central_asia: "Central Asia",
+};
+
+const PROFILE_LABELS = {
+  code: "Code",
+  terminal: "Terminal",
+  chat: "Chat",
+  email: "Email",
+  meetings: "Meetings",
+  raw: "Raw",
+};
+
+const SHORTCUT_LABELS = {
+  "dictate.primary": "Dictate",
+  "dictate.toggle": "Hands-Free",
+  "dictate.command": "Rewrite Selection",
+  "dictate.send": "Commit & Return",
+  "dictate.cancel": "Cancel",
+  "profile.switcher": "Switch Profile",
+  "ui.cycle_preset": "Switch HUD",
+  "history.paste_last": "Paste Last",
+  "meeting.toggle": "Meeting",
+  "studio.toggle": "Show Window",
+  "dictate.flipLanguage": "Flip Language",
+};
+
+const SHORTCUT_MODES = { hybrid: "Hybrid", hold: "Hold", toggle: "Toggle", double_tap: "Double-Tap", chord: "Chord" };
+
+/** Catalog names carry technical notes in parentheses; tooltips and search keep the full detail. */
+const plainName = (name) => String(name || "").replace(/\s*\([^)]*\)/g, "").trim();
+
+const presetLabel = (id) => PRESET_LABELS[id] || id;
+const profileLabel = (state, id) => PROFILE_LABELS[id] || plainName(state.profiles.find((p) => p.id === id)?.name) || id;
+
+const FRIENDLY_APP_NAMES = {
+  "com.microsoft.VSCode": "VS Code",
+  "com.todesktop.230313mzl4w4u92": "Cursor",
+  "com.apple.dt.Xcode": "Xcode",
+  "dev.zed.Zed": "Zed",
+  "com.apple.Terminal": "Terminal",
+  "com.googlecode.iterm2": "iTerm2",
+  "com.mitchellh.ghostty": "Ghostty",
+  "dev.warp.Warp-Stable": "Warp",
+  "com.tinyspeck.slackmacgap": "Slack",
+  "com.hnc.Discord": "Discord",
+  "ru.keepcoder.Telegram": "Telegram",
+  "com.apple.MobileSMS": "Messages",
+  "com.apple.mail": "Apple Mail",
+  "md.obsidian": "Obsidian",
+  "com.apple.Notes": "Notes",
+  "us.zoom.xos": "Zoom",
+  "com.t3tools.t3code": "T3 Code",
+  WindowsTerminal: "Windows Terminal",
+  "gnome-terminal": "GNOME Terminal",
+  winword: "Word",
+};
+
+function friendlyAppList(matchApps) {
+  if (!Array.isArray(matchApps) || !matchApps.length) return ["Manual"];
+  const seen = new Set();
+  const out = [];
+  for (const raw of matchApps) {
+    const mapped = FRIENDLY_APP_NAMES[raw] || raw;
+    const norm = mapped.toLowerCase();
+    if (seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(mapped);
+  }
+  return out;
+}
+
+/* ==========================================================================
+   Dictation, HUD and preset helpers shared by the shell, the views and onboarding
+   ========================================================================== */
+const isListeningPhase = (ph) => ph === "listening_speech" || ph === "listening_silence" || ph === "arming";
+const canStartPhase = (ph) => ph === "idle" || ph === "committed" || ph === "cancelled" || ph === "error";
+
+let dictationRpcInFlight = false;
+function toggleDictation(source = "mic") {
+  if (dictationRpcInFlight) return;
+  dictationRpcInFlight = true;
+  const req = canStartPhase(store.getState().dictation.phase)
+    ? rpc("dictation.start", { source })
+    : rpc("dictation.stop", { commit: true });
+  req.catch((err) => {
+    store.pushToast(`Dictation failed: ${err.message}`, "error");
+  }).finally(() => {
+    dictationRpcInFlight = false;
+  });
+}
+
+function setUiPref(patch) {
+  const keys = Object.keys(patch || {});
+  const seq = store.beginUiPref(patch);
+  return rpc("ui.setPreferences", patch).catch((err) => {
+    store.pushToast(`Preference failed: ${err.message}`, "error");
+  }).finally(() => {
+    store.endUiPref(keys, seq);
+  });
+}
+
+let customHudSyncTimer = 0;
+function syncCustomHudToBackend(customHud, { immediate = false } = {}) {
+  clearTimeout(customHudSyncTimer);
+  const send = () => {
+    rpc("ui.setCustomHud", { enabled: Boolean(customHud.enabled), config: customHud.config }).catch(() => {});
+  };
+  if (immediate) send();
+  else customHudSyncTimer = setTimeout(send, 55);
+}
+
+function activePreset({ customHud, ui }) {
+  return customHud.enabled
+    ? (CUSTOM_BASE_TO_PRESET[customHud.config.base] || "glass-pill")
+    : (ui.preset || "glass-pill");
+}
+
+function selectPreset(preset) {
+  const res = store.setCustomHud(null, { enabled: false });
+  syncCustomHudToBackend(res, { immediate: true });
+  setUiPref({ preset });
+}
+
+function setHudVisible(visible) {
+  const curPreset = activePreset(store.getState());
+  store.update((s) => { s.hudVisible = visible; });
+  rpc("ui.showHud", { visible, preset: curPreset }).then((res) => {
+    if (typeof res?.visible === "boolean" && res.visible !== store.getState().hudVisible) {
+      store.update((s) => { s.hudVisible = res.visible; });
+    }
+    if (res?.switchedFromStealth) {
+      const nextName = presetLabel(store.getState().ui.preset);
+      store.pushToast(`Switched from Menu Bar to ${nextName}`, "info");
+    }
+  }).catch((err) => {
+    store.update((s) => { s.hudVisible = !visible; });
+    store.pushToast(`HUD failed: ${err.message}`, "error");
+  });
+}
+
+/** Live level meter that survives re-renders: a new renderer continues from the previous one's levels. */
+function mountMeter(canvas, barCount, phase, localUi, cleanups) {
+  const sr = new SpectrumRenderer(canvas, { mode: "bars", barCount });
+  sr.setReducedMotion(store.isReducedMotion());
+  sr.restoreLevels(localUi.meterLevels);
+  sr.setPhase(phase);
+  const unsub = store.onSpectrum((f) => sr.pushFrame(f));
+  cleanups.push(() => {
+    unsub();
+    localUi.meterLevels = sr.snapshotLevels();
+    sr.destroy();
+  });
+}
+
+/* ==========================================================================
+   Markup helpers. `hook` is the data-* name the wiring listens for.
+   ========================================================================== */
+function segmented(label, hook, options, current, { tabs = false, className = "" } = {}) {
+  const stateAttr = tabs ? "aria-selected" : "aria-pressed";
+  return `
+    <div class="segmented segmented-rail ${className}" role="${tabs ? "tablist" : "group"}" aria-label="${escapeHtml(label)}">
+      ${options.map(([id, text]) => `
+        <button type="button" class="segmented-btn" ${tabs ? `role="tab"` : ""} ${stateAttr}="${current === id}" data-${hook}="${escapeHtml(id)}">${escapeHtml(text)}</button>
+      `).join("")}
+    </div>
+  `;
+}
+
+function group(label, rows) {
+  return `
+    <section>
+      <h2 class="group-label ui-prose">${escapeHtml(label)}</h2>
+      <div class="inset-group">${rows}</div>
+    </section>
+  `;
+}
+
+function settingRow(label, control, title = "") {
+  return `
+    <div class="inset-row" ${title ? `title="${escapeHtml(title)}"` : ""}>
+      <span class="ui-prose">${escapeHtml(label)}</span>
+      ${control}
+    </div>
+  `;
+}
+
+/** `hook` is a complete, already-escaped attribute, e.g. `data-toggle-pref="transparency"`. */
+function switchRow(label, on, hook, title = "", ariaLabel = label) {
+  return settingRow(label, `<button type="button" class="switch" role="switch" aria-checked="${Boolean(on)}" aria-label="${escapeHtml(ariaLabel)}" ${hook}></button>`, title);
+}
+
+function disclosure(id, label, body, badge = "") {
+  return `
+    <details class="disclosure" id="${id}">
+      <summary>
+        <span class="row">${label}${badge ? ` <span class="badge">${badge}</span>` : ""}</span>
+        ${icon("chevron-down", { size: 15, className: "disclosure-chevron" })}
+      </summary>
+      <div class="disclosure-body">${body}</div>
+    </details>
+  `;
+}
+
+const selectOptions = (options, current) => options
+  .map(([id, text]) => `<option value="${escapeHtml(id)}" ${id === current ? "selected" : ""}>${escapeHtml(text)}</option>`)
+  .join("");
+
+/** Lightweight LCS word-level diff (100% escapeHtml-safe). */
+function renderWordDiffHtml(rawText, cleanedText) {
+  const a = String(rawText || "").trim().split(/\s+/).filter(Boolean);
+  const b = String(cleanedText || "").trim().split(/\s+/).filter(Boolean);
+  if (!a.length && !b.length) return "";
+  if (a.join(" ") === b.join(" ")) {
+    return `<span>${escapeHtml(cleanedText || rawText)}</span> <span class="badge">Identical</span>`;
+  }
+  // Guard O(n*m) for very long transcripts by capping diff matrix
+  if (a.length * b.length > 40000) {
+    return `<del class="diff-del">${escapeHtml(rawText)}</del>\n\n<ins class="diff-ins">${escapeHtml(cleanedText)}</ins>`;
+  }
+  const m = a.length;
+  const n = b.length;
+  const dp = Array.from({ length: m + 1 }, () => new Uint16Array(n + 1));
+  for (let i = m - 1; i >= 0; i--) {
+    for (let j = n - 1; j >= 0; j--) {
+      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  const parts = [];
+  let i = 0;
+  let j = 0;
+  while (i < m && j < n) {
+    if (a[i] === b[j]) {
+      parts.push(escapeHtml(a[i]));
+      i++;
+      j++;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      parts.push(`<del class="diff-del">${escapeHtml(a[i])}</del>`);
+      i++;
+    } else {
+      parts.push(`<ins class="diff-ins">${escapeHtml(b[j])}</ins>`);
+      j++;
+    }
+  }
+  while (i < m) parts.push(`<del class="diff-del">${escapeHtml(a[i++])}</del>`);
+  while (j < n) parts.push(`<ins class="diff-ins">${escapeHtml(b[j++])}</ins>`);
+  return parts.join(" ");
+}
+
+/* --------------------------------------------------------------------------
+   Render continuity. The Studio re-renders by replacing innerHTML, so anything the browser keeps on
+   the old nodes (open disclosures, focus, scroll offsets, CSS transition start states) is carried across
+   by a stable key.
+   -------------------------------------------------------------------------- */
+const STATE_ATTRS = ["aria-pressed", "aria-checked", "aria-selected", "aria-current"];
+const STATEFUL = "button[aria-pressed], button[role=switch], button[role=tab], button.nav-item";
+const FOCUSABLE = "button, input, select, textarea, summary, a[href], [tabindex='0']";
+
+/** Yield [key, element] pairs; the key is the id or the data-* hooks, numbered when hooks repeat. */
+function* keyedControls(root, selector) {
+  const seen = new Map();
+  for (const el of root.querySelectorAll(selector)) {
+    const hooks = Object.entries(el.dataset).map(([k, v]) => `${k}=${v}`).join("&");
+    const base = el.id ? `#${el.id}` : `${el.tagName}|${hooks}`;
+    const n = seen.get(base) || 0;
+    seen.set(base, n + 1);
+    yield [`${base}@${n}`, el];
+  }
+}
+
+function captureContinuity(root) {
+  const states = new Map();
+  for (const [key, el] of keyedControls(root, STATEFUL)) {
+    const attr = STATE_ATTRS.find((a) => el.hasAttribute(a));
+    if (attr) states.set(key, el.getAttribute(attr));
+  }
+  const disclosures = new Map();
+  root.querySelectorAll("details[id]").forEach((el) => disclosures.set(el.id, el.open));
+  const scrolls = new Map();
+  root.querySelectorAll("[data-keep-scroll]").forEach((el) => {
+    if (el.scrollTop) scrolls.set(el.dataset.keepScroll, el.scrollTop);
+  });
+  let focusKey = null;
+  let selection = null;
+  const active = document.activeElement;
+  if (active && active !== root && root.contains(active)) {
+    for (const [key, el] of keyedControls(root, FOCUSABLE)) {
+      if (el === active) { focusKey = key; break; }
+    }
+    try {
+      if (typeof active.selectionStart === "number") selection = [active.selectionStart, active.selectionEnd];
+    } catch { /* input types without a text selection */ }
+  }
+  return { states, disclosures, scrolls, focusKey, selection };
+}
+
+function restoreContinuity(root, { states, disclosures, scrolls, focusKey, selection }) {
+  // Disclosures first: a collapsed one clamps scroll offsets and cannot hold focus
+  root.querySelectorAll("details[id]").forEach((el) => {
+    if (disclosures.has(el.id)) el.open = disclosures.get(el.id);
+  });
+
+  root.querySelectorAll("[data-keep-scroll]").forEach((el) => {
+    const top = scrolls.get(el.dataset.keepScroll);
+    if (top) el.scrollTop = top;
+  });
+
+  if (focusKey) {
+    for (const [key, el] of keyedControls(root, FOCUSABLE)) {
+      if (key !== focusKey) continue;
+      // A wiring step (language search autofocus) may already have placed focus deliberately
+      if (root.contains(document.activeElement) && document.activeElement !== el) break;
+      el.focus({ preventScroll: true });
+      if (selection && typeof el.setSelectionRange === "function") {
+        try { el.setSelectionRange(selection[0], selection[1]); } catch { /* not a text field */ }
+      }
+      break;
+    }
+  }
+
+  // Only controls whose state changed: start from the old state, flush layout once, then apply the new
+  // one so the 120ms CSS transitions really run. Unchanged controls are untouched on dictation ticks.
+  if (!states.size || store.isReducedMotion()) return;
+  const changed = [];
+  for (const [key, el] of keyedControls(root, STATEFUL)) {
+    const attr = STATE_ATTRS.find((a) => el.hasAttribute(a));
+    if (!attr || !states.has(key)) continue;
+    const next = el.getAttribute(attr);
+    const prev = states.get(key);
+    if (prev !== next) changed.push([el, attr, prev, next]);
+  }
+  if (!changed.length) return;
+  for (const [el, attr, prev] of changed) el.setAttribute(attr, prev);
+  void root.offsetWidth;
+  for (const [el, attr, , next] of changed) el.setAttribute(attr, next);
+}
+
+const isRangeInput = (el) => el instanceof HTMLInputElement && el.type === "range";
+
+/* --------------------------------------------------------------------------
+   Live dictation. Partials arrive 5-15 times a second, so while only the streaming fields change, the
+   Dictate view is patched in place: the meter canvas, open disclosures, scroll and focus are never touched.
+   -------------------------------------------------------------------------- */
+const TIMESTAMPS_ID = "dictate-timestamps";
+
+/**
+ * Everything the Studio markup depends on except the live streaming fields (openText, tailText, interimText,
+ * finalText, words, eouProb, detectedLang*, elapsedMs). An unchanged key means an in-place patch is enough.
+ */
+function computeStructuralKey(state, localUi, section) {
+  const { dictation: d, models } = state;
+  return JSON.stringify([
+    section, state.captureTab, state.connectionMode, state.platform,
+    // Resolved values: an OS theme or motion change notifies without touching state.ui
+    store.resolveEffectiveTheme(), store.isReducedMotion(),
+    state.showOnboarding, localUi.onboardingStep, localUi.onboardSimActive,
+    localUi.settingsTab, state.hudVisible, localUi.langOpen, localUi.langQuery,
+    localUi.historyQuery, localUi.historySource, localUi.selectedHistoryId, localUi.historyViewMode,
+    localUi.modelQuery, localUi.modelRegion, localUi.selectedProfileId, localUi.selectedActionId,
+    localUi.dictTab, localUi.customImportOpen, localUi.permPending, localUi.rewriteTest,
+    d.phase, d.lastError, d.clipboardOnlyNotice, d.lidSuggestion, d.activeLangSetting, d.activeProfileId, d.pinnedProfileId, d.meetingMode,
+    state.supportedMediaExtensions,
+    state.toasts.map((t) => [t.id, t.message]),
+    models.core, models.coreProgress, models.loadedInfo, models.totalDiskBytes,
+    models.packs.map((p) => [p.id, p.status, p.progress, p.speedBps, p.pinnedInRam]),
+    state.ui, state.customHud, state.asr, state.profiles, state.shortcuts, state.rewriteConfig,
+    state.dictionary, state.snippets, state.permissions, state.audio, state.languageOptions.length,
+    state.history.length, state.history.map((h) => h.id),
+    state.fileJobs.length, state.fileJobs.map((j) => [j.id, j.status, j.progress, j.text?.length || 0, j.words?.length || 0, j.error || ""]),
+  ]);
+}
+
+/** Last HTML written per live region: a tick without new text must not drop a selection or re-announce. */
+const liveHtml = new WeakMap();
+
+function setLiveHtml(el, html) {
+  if (!el || liveHtml.get(el) === html) return false;
+  liveHtml.set(el, html);
+  el.innerHTML = html;
+  return true;
+}
+
+/** Within about two transcript lines of the end. */
+const isNearBottom = (el) => el.scrollHeight - el.scrollTop - el.clientHeight < 52;
+
+function patchTranscript(surface, state) {
+  const { full } = liveText(state.dictation);
+  const dir = transcriptDir(state, full);
+  if (surface.getAttribute("dir") !== dir) surface.setAttribute("dir", dir);
+
+  const wasNearBottom = isNearBottom(surface);
+  if (!setLiveHtml(surface, transcriptHtml(state))) return;
+  if (!full || !wasNearBottom || surface.scrollHeight <= surface.clientHeight) return;
+  // A long smooth scroll would still be running at the next partial and read as "the user scrolled away",
+  // so only a one or two line step is animated.
+  const smooth = !store.isReducedMotion() && isNearBottom(surface);
+  surface.scrollTo({ top: surface.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+}
+
+/** Reconcile the word chips: the disclosure, its scroll offset and every unchanged chip stay the same nodes. */
+function patchTimestamps(host, words) {
+  if (!host) return;
+  if (!Array.isArray(words) || !words.length) {
+    if (host.firstElementChild) host.innerHTML = "";
+    return;
+  }
+  const html = renderWordChips(words, { id: TIMESTAMPS_ID });
+  const details = host.querySelector(`#${TIMESTAMPS_ID}`);
+  if (!details) {
+    host.innerHTML = html;
+    wireWordChips(host);
+    return;
+  }
+
+  // Diffing against renderWordChips output keeps the chip markup (times, escaping, 400-chip cap) identical
+  const fresh = document.createElement("template");
+  fresh.innerHTML = html;
+  const chips = details.querySelector(".word-chips");
+  const current = [...chips.children];
+  const next = [...fresh.content.querySelector(".word-chips").children];
+  let same = 0;
+  while (same < current.length && same < next.length && current[same].isEqualNode(next[same])) same++;
+  if (same === current.length && same === next.length) return;
+
+  details.querySelector("summary .mono").textContent = String(words.length);
+  const { scrollTop } = chips;
+  wireWordChips(fresh.content);
+  current.slice(same).forEach((el) => el.remove());
+  chips.append(...next.slice(same));
+  chips.scrollTop = scrollTop;
+}
+
+/** Repaint only the live regions of the Dictate view; the structural key guarantees the rest is current. */
+function patchDictateLive(root, state) {
+  const { dictation } = state;
+  const isListening = isListeningPhase(dictation.phase);
+  patchTranscript(root.querySelector(".transcript-surface"), state);
+  patchTimestamps(root.querySelector("[data-live-timestamps]"), dictation.words);
+  setLiveHtml(root.querySelector("[data-live-words]"), liveWordsHtml(dictation, isListening));
+  setLiveHtml(root.querySelector("[data-live-lid]"), liveLidHtml(dictation, isListening));
+
+  const actions = root.querySelector("[data-live-actions]");
+  if (actions) actions.hidden = !liveText(dictation).full;
+
+  const timer = formatTimer(dictation.elapsedMs);
+  root.querySelectorAll("[data-live-timer]").forEach((el) => {
+    if (el.textContent !== timer) el.textContent = timer;
+  });
+}
+
+/* ==========================================================================
+   Studio mount + shell
+   ========================================================================== */
+export function mountStudio(root) {
+  const localUi = {
+    lastRoute: null,
+    settingsTab: "general",
+    historyQuery: "",
+    historySource: "all",
+    selectedHistoryId: store.getState().history[0]?.id || null,
+    historyViewMode: "cleaned", // "cleaned" | "diff" | "raw"
+    modelQuery: "",
+    modelRegion: "all",
+    selectedProfileId: "code",
+    selectedActionId: "dictate.primary",
+    dictTab: "terms",
+    onboardingStep: 1,
+    langOpen: null,
+    langQuery: "",
+    customImportOpen: false,
+    customImportText: "",
+    permPending: {},
+    rewriteTest: null,
+    onboardSimActive: false,
+    meterLevels: null,
+  };
+
+  let activeCleanups = [];
+  let prevStructuralKey = null;
+  let onboardSimSpecTimer = null;
+  let onboardSimWordTimer = null;
+
+  function stopOnboardSim(resetDictation = true) {
+    if (onboardSimSpecTimer) { clearInterval(onboardSimSpecTimer); onboardSimSpecTimer = null; }
+    if (onboardSimWordTimer) { clearInterval(onboardSimWordTimer); onboardSimWordTimer = null; }
+    const wasActive = localUi.onboardSimActive;
+    localUi.onboardSimActive = false;
+    if (wasActive && resetDictation) {
+      store.update((s) => {
+        s.dictation.phase = "idle";
+        s.dictation.openText = "";
+        s.dictation.tailText = "";
+        s.dictation.interimText = "";
+        s.dictation.elapsedMs = 0;
+        s.dictation.eouProb = null;
+      });
+    }
+  }
+
+  function startOnboardSim() {
+    stopOnboardSim(false);
+    localUi.onboardSimActive = true;
+    const words = ["Voice", "dictation", "is", "ready", "locally", "on", "this", "Mac."];
+    const startTs = Date.now();
+    let idx = 0;
+    store.update((s) => {
+      s.dictation.phase = "listening_speech";
+      s.dictation.openText = "";
+      s.dictation.tailText = "Listening…";
+      s.dictation.interimText = "Listening…";
+      s.dictation.elapsedMs = 0;
+      s.dictation.eouProb = 0.25;
+      s.dictation.detectedLang = "en";
+      s.dictation.detectedLangRtl = false;
+    });
+    onboardSimSpecTimer = setInterval(() => {
+      const t = (Date.now() - startTs) / 1000;
+      const bands = Array.from({ length: 16 }, (_, i) => {
+        const env = Math.sin(t * 7.0 + i * 0.6) * 0.45 + 0.55;
+        return Math.round(Math.min(255, Math.max(14, env * (185 - Math.abs(i - 6) * 14))));
+      });
+      const rms = Math.round(bands.reduce((a, b) => a + b, 0) / bands.length);
+      store.emitSpectrum({ bands, rms, vad: rms > 45 ? 236 : 40, clip: false });
+    }, 45);
+    onboardSimWordTimer = setInterval(() => {
+      idx += 1;
+      if (idx > words.length) {
+        stopOnboardSim(false);
+        store.update((s) => {
+          s.dictation.phase = "committed";
+          s.dictation.openText = words.join(" ");
+          s.dictation.tailText = "";
+          s.dictation.interimText = "";
+          s.dictation.finalText = words.join(" ");
+          s.dictation.eouProb = 0.96;
+        });
+        return;
+      }
+      const elapsedMs = Date.now() - startTs;
+      const openText = words.slice(0, Math.max(0, idx - 2)).join(" ");
+      const tailText = words.slice(Math.max(0, idx - 2), idx).join(" ");
+      store.update((s) => {
+        s.dictation.phase = "listening_speech";
+        s.dictation.elapsedMs = elapsedMs;
+        s.dictation.openText = openText;
+        s.dictation.tailText = tailText;
+        s.dictation.interimText = tailText;
+        s.dictation.eouProb = idx >= words.length ? 0.95 : +(0.3 + (idx / words.length) * 0.5).toFixed(2);
+      });
+    }, 340);
+  }
+
+  const onboardSim = {
+    start: startOnboardSim,
+    stop: stopOnboardSim,
+    isActive: () => localUi.onboardSimActive,
+  };
+
+  // Slider drag lock. Re-rendering mid-drag would replace the thumb the pointer is holding, so while a
+  // fader moves only that fader repaints in place. The live HUD stage has its own store subscription and
+  // keeps updating; the Studio catches up in one render on release.
+  const drag = { active: false, pointerDown: false, pending: false, timer: 0 };
+
+  function releaseDrag() {
+    clearTimeout(drag.timer);
+    if (!drag.active) return;
+    drag.active = false;
+    if (!drag.pending) return;
+    drag.pending = false;
+    render(store.getState());
+  }
+  function onRangePointerDown(ev) {
+    if (!isRangeInput(ev.target)) return;
+    clearTimeout(drag.timer);
+    drag.active = true;
+    drag.pointerDown = true;
+  }
+  function onRangeInput(ev) {
+    if (!isRangeInput(ev.target)) return;
+    drag.active = true;
+    syncRange(ev.target);
+    clearTimeout(drag.timer);
+    // Keyboard and assistive tech normally follow with "change"; the timer covers engines that do not
+    if (!drag.pointerDown) drag.timer = setTimeout(releaseDrag, 250);
+  }
+  function onRangeChange(ev) {
+    if (!isRangeInput(ev.target)) return;
+    drag.pointerDown = false;
+    releaseDrag();
+  }
+  function onPointerEnd() {
+    if (!drag.pointerDown) return;
+    drag.pointerDown = false;
+    // "change" fires after pointerup and must still reach the live input (asr.setConfig listens for it)
+    clearTimeout(drag.timer);
+    drag.timer = setTimeout(releaseDrag, 40);
+  }
+  root.addEventListener("pointerdown", onRangePointerDown);
+  root.addEventListener("input", onRangeInput, true);
+  root.addEventListener("change", onRangeChange);
+  window.addEventListener("pointerup", onPointerEnd);
+  window.addEventListener("pointercancel", onPointerEnd);
+  window.addEventListener("blur", onPointerEnd);
+
+  function onOutsideLangPointerDown(ev) {
+    if (!localUi.langOpen) return;
+    const t = ev.target;
+    if (t instanceof Element && t.closest(".lang-picker")) return;
+    localUi.langOpen = null;
+    localUi.langQuery = "";
+    store.update(() => {});
+  }
+  function onGlobalEscape(ev) {
+    if (ev.key !== "Escape" || !localUi.langOpen) return;
+    localUi.langOpen = null;
+    localUi.langQuery = "";
+    store.update(() => {});
+  }
+  function onNativeFileDrop(ev) {
+    const paths = Array.isArray(ev.detail?.paths) ? ev.detail.paths.filter(Boolean) : [];
+    if (!paths.length) return;
+    store.update((s) => {
+      s.activeRoute = "dictate";
+      s.captureTab = "files";
+      s.dictation.meetingMode = false;
+    });
+    enqueueFiles(paths, store.getState().dictation.activeLangSetting || "auto");
+  }
+  document.addEventListener("pointerdown", onOutsideLangPointerDown, true);
+  document.addEventListener("keydown", onGlobalEscape);
+  window.addEventListener("bloodhush-native-file-drop", onNativeFileDrop);
+
+  function runCleanups() {
+    for (const fn of activeCleanups) {
+      try { fn(); } catch { /* ignore */ }
+    }
+    activeCleanups = [];
+  }
+
+  function render(state) {
+    if (drag.active) {
+      drag.pending = true;
+      return;
+    }
+
+    // A route applies its Settings tab once, on change; tab clicks then own the tab until the next route
+    const { section, tab } = resolveRoute(state.activeRoute);
+    if (state.activeRoute !== localUi.lastRoute) {
+      if (tab) localUi.settingsTab = tab;
+      localUi.lastRoute = state.activeRoute;
+    }
+
+    // Auto-clear permission waiting rows the instant permissions.changed marks a permission granted
+    for (const kind of Object.keys(localUi.permPending)) {
+      if (state.permissions?.[kind] === "granted") {
+        delete localUi.permPending[kind];
+      }
+    }
+    if ((!state.showOnboarding || localUi.onboardingStep !== 3) && localUi.onboardSimActive) {
+      stopOnboardSim(false);
+    }
+
+    // Streaming fast path: nothing structural changed, so the shell, toolbar, meter canvas and HUD preview stay mounted
+    const structuralKey = computeStructuralKey(state, localUi, section);
+    const liveSurface = section === "dictate" && state.captureTab !== "files"
+      ? root.querySelector(".transcript-surface[data-live-transcript]")
+      : null;
+    if (structuralKey === prevStructuralKey) {
+      if (liveSurface) {
+        patchDictateLive(root, state);
+        return;
+      }
+      if (root.firstElementChild) {
+        const timer = formatTimer(state.dictation.elapsedMs);
+        root.querySelectorAll("[data-live-timer]").forEach((el) => {
+          if (el.textContent !== timer) el.textContent = timer;
+        });
+        return;
+      }
+    }
+    prevStructuralKey = structuralKey;
+
+    const followLive = Boolean(liveSurface) && isNearBottom(liveSurface);
+    const continuity = captureContinuity(root);
+    runCleanups();
+    const scrollKey = section === "settings" ? `settings-${localUi.settingsTab}` : section;
+
+    root.innerHTML = `
+      <div class="studio-shell">
+        <aside class="studio-sidebar" aria-label="Sidebar">
+          <div class="sidebar-traffic-bay" data-window-drag aria-hidden="true"></div>
+          <div class="brand-lockup">
+            <div class="brand-mark">${icon("bloodhush-mark", { size: 18 })}</div>
+            <div class="brand-wordmark ltr-isolate" role="img" aria-label="${escapeHtml(BRAND.wordmark)}">${BRAND.wordmarkSvg}</div>
+          </div>
+          <nav aria-label="Sections">
+            <ul class="nav-list">
+              ${NAV_ITEMS.map((item) => `
+                <li>
+                  <button type="button" class="nav-item" data-nav="${item.id}" aria-current="${section === item.id ? "page" : "false"}" title="${item.label}">
+                    ${icon(item.iconName, { size: 16 })}
+                    <span class="nav-label ui-prose">${item.label}</span>
+                  </button>
+                </li>
+              `).join("")}
+            </ul>
+          </nav>
+        </aside>
+
+        ${renderTopbar(state, localUi, section)}
+
+        <main class="studio-main" id="studio-main" data-keep-scroll="main-${scrollKey}">
+          <div class="studio-container" id="studio-view-host">
+            ${renderSection(section, state, localUi)}
+          </div>
+        </main>
+      </div>
+
+      ${state.showOnboarding ? renderOnboardingModal(state, localUi) : ""}
+
+      <div class="toast-host" aria-live="polite" aria-atomic="true">
+        ${state.toasts.map((t) => `
+          <div class="toast">
+            ${icon(t.kind === "error" ? "alert" : "check", { size: 15 })}
+            <span class="ui-prose">${escapeHtml(t.message)}</span>
+          </div>
+        `).join("")}
+      </div>
+    `;
+
+    wireShellEvents(root, state, localUi);
+    const viewHost = root.querySelector("#studio-view-host");
+    if (viewHost) {
+      wireViewEvents(viewHost, state, localUi, activeCleanups);
+    }
+    const onboardRoot = root.querySelector("#onboarding-root");
+    if (state.showOnboarding && onboardRoot) {
+      wireOnboardingEvents(onboardRoot, state, localUi, activeCleanups, onboardSim);
+    }
+
+    restoreContinuity(root, continuity);
+
+    // A commit or phase change can bring new text with it: keep following if the reader was at the end
+    const surface = followLive ? root.querySelector("[data-live-transcript]") : null;
+    if (surface) surface.scrollTop = surface.scrollHeight;
+  }
+
+  const unsub = store.subscribe((st) => render(st));
+  render(store.getState());
+
+  return () => {
+    unsub();
+    stopOnboardSim(false);
+    clearTimeout(drag.timer);
+    root.removeEventListener("pointerdown", onRangePointerDown);
+    root.removeEventListener("input", onRangeInput, true);
+    root.removeEventListener("change", onRangeChange);
+    window.removeEventListener("pointerup", onPointerEnd);
+    window.removeEventListener("pointercancel", onPointerEnd);
+    window.removeEventListener("blur", onPointerEnd);
+    document.removeEventListener("pointerdown", onOutsideLangPointerDown, true);
+    document.removeEventListener("keydown", onGlobalEscape);
+    window.removeEventListener("bloodhush-native-file-drop", onNativeFileDrop);
+    clearTimeout(customHudSyncTimer);
+    runCleanups();
+  };
+}
+
+function renderTopbar(state, localUi, section) {
+  const isListening = isListeningPhase(state.dictation.phase);
+  const downloads = getActiveDownloads(state);
+  const { windowChrome, nativePlatform } = document.documentElement.dataset;
+  const showWinControls = windowChrome === "custom" && (nativePlatform || state.platform) !== "macos";
+  const nextTheme = store.resolveEffectiveTheme() === "light" ? "dark" : "light";
+
+  return `
+    <header class="studio-topbar" data-window-drag>
+      <div class="topbar-start">
+        <h1 class="topbar-title">${NAV_ITEMS.find((n) => n.id === section).label}</h1>
+        ${downloads.count > 0 ? `
+          <button type="button" class="badge topbar-dl-pill" data-nav="languages" title="${escapeHtml(downloads.names.join(", "))}">
+            ${spinnerSvg(11)}
+            <span class="ltr-isolate">Downloading ${downloads.avgPct}%</span>
+          </button>
+        ` : ""}
+      </div>
+
+      <div class="topbar-actions">
+        <button type="button" class="btn btn-sm btn-ghost topbar-icon-btn" data-action="topbar-toggle-hud" aria-pressed="${Boolean(state.hudVisible)}" aria-label="Floating HUD" title="Floating HUD">
+          ${icon("notch", { size: 15 })}
+        </button>
+        <button type="button" class="btn btn-sm btn-ghost topbar-icon-btn" data-action="toggle-theme" aria-label="Use ${nextTheme} theme" title="Use ${nextTheme} theme">
+          ${icon(nextTheme === "dark" ? "moon" : "sun", { size: 14 })}
+        </button>
+        <button type="button" class="btn btn-sm ${isListening ? "btn-primary" : ""}" data-action="quick-dictate">
+          ${isListening
+            ? `<span class="rec-dot" aria-hidden="true"></span> Stop <span class="ltr-isolate" data-live-timer>${formatTimer(state.dictation.elapsedMs)}</span>`
+            : `${icon("mic", { size: 13 })} Dictate`}
+        </button>
+        ${showWinControls ? `
+          <div class="window-controls" role="group" aria-label="Window">
+            <button type="button" class="win-ctrl-btn" data-window-action="minimize" aria-label="Minimize" title="Minimize">${icon("minus", { size: 13 })}</button>
+            <button type="button" class="win-ctrl-btn" data-window-action="zoom" aria-label="Maximize" title="Maximize">${icon("square", { size: 12 })}</button>
+            <button type="button" class="win-ctrl-btn is-close" data-window-action="close" aria-label="Close" title="Close">${icon("x", { size: 13 })}</button>
+          </div>
+        ` : ""}
+      </div>
+    </header>
+  `;
+}
+
+function renderSection(section, state, localUi) {
+  switch (section) {
+    case "history":   return renderHistoryView(state, localUi);
+    case "languages": return renderLanguagesView(state, localUi);
+    case "style":     return renderStyleView(state, localUi);
+    case "settings":  return renderSettingsView(state, localUi);
+    default:          return renderDictateView(state, localUi);
+  }
+}
+
+/* ==========================================================================
+   Shared rows: live permissions and the dictation error banner
+   ========================================================================== */
+const PERMISSIONS = {
+  microphone: {
+    title: "Microphone",
+    hint: "Records speech while you dictate",
+    pane: "Privacy & Security › Microphone",
+  },
+  accessibility: {
+    title: "Auto-Paste",
+    hint: "Pastes transcripts at your cursor. Without it they are copied to the clipboard.",
+    pane: "Privacy & Security › Accessibility",
+  },
+  inputMonitoring: {
+    title: "Global Hotkeys",
+    hint: "Detects your shortcuts in any app",
+    pane: "Privacy & Security › Input Monitoring",
+  },
+};
+
+const PERMISSION_BADGES = {
+  granted: `<span class="badge badge-success">${icon("check", { size: 12 })} Granted</span>`,
+  denied: `<span class="badge badge-danger">Denied</span>`,
+  restricted: `<span class="badge badge-warning">Restricted</span>`,
+};
+
+function renderPermissionRows(state, localUi) {
+  const kinds = state.platform === "macos" ? ["microphone", "accessibility", "inputMonitoring"] : ["microphone"];
+  return kinds.map((kind) => {
+    const meta = PERMISSIONS[kind];
+    const status = state.permissions?.[kind] || "not_determined";
+    const pending = status === "granted" ? null : (localUi.permPending[kind] || null);
+    return `
+      <div class="perm-row" data-perm-row="${kind}" title="${escapeHtml(meta.hint)}">
+        <div class="row-between">
+          <span class="ui-prose">${meta.title}</span>
+          <div class="row">
+            ${PERMISSION_BADGES[status] || ""}
+            ${status === "granted" ? "" : `
+              <button type="button" class="btn btn-sm" data-req-perm="${kind}" ${pending === "opening" ? `aria-busy="true"` : ""}>${pending === "opening" ? "Opening…" : "Grant"}</button>
+            `}
+            <button type="button" class="btn btn-sm btn-ghost" data-open-perm-settings="${kind}">Open Settings</button>
+          </div>
+        </div>
+        ${pending ? `
+          <div class="perm-helper" role="status" aria-live="polite">
+            <span class="ui-prose">Enable ${escapeHtml(BRAND.name)} in ${escapeHtml(meta.pane)}</span>
+            <span class="perm-listening"><span class="perm-pulse-dot" aria-hidden="true"></span> Waiting…</span>
+          </div>
+        ` : ""}
+      </div>
+    `;
+  }).join("");
+}
+
+/** Normalise `lastError` (string or object) into its message, code and the fix-it action to offer. */
+function resolveError(err) {
+  const obj = typeof err === "string" ? { message: err } : err;
+  const code = String(obj.code || "");
+  const action = obj.action
+    || (/MODEL|SILERO|LANG_PACK|ASR_/i.test(code) ? "open_models" : null)
+    || (/PERM|MIC/i.test(code) ? "open_settings" : null);
+  return { code, message: obj.message || "Dictation failed", action };
+}
+
+function renderErrorBanner(err, state) {
+  const { code, message, action } = resolveError(err);
+  return `
+    <div class="error-banner" role="alert">
+      <div class="row banner-message">
+        ${icon("alert", { size: 16 })}
+        <span class="truncate ui-prose" title="${escapeHtml(code ? `${message} (${code})` : message)}">${escapeHtml(message)}</span>
+      </div>
+      <div class="row">
+        ${action === "open_models" ? `
+          <button type="button" class="btn btn-sm" data-error-action="install-english">Install English</button>
+          <button type="button" class="btn btn-sm btn-ghost" data-error-action="open-models">Languages</button>
+        ` : action === "open_settings" ? `
+          <button type="button" class="btn btn-sm" data-error-action="open-settings">Permissions</button>
+          ${state.platform === "macos" || state.connectionMode === "native" ? `
+            <button type="button" class="btn btn-sm btn-ghost" data-error-action="open-os-settings">System Settings</button>
+          ` : ""}
+        ` : ""}
+        <button type="button" class="btn btn-sm btn-ghost btn-icon" data-action="dismiss-error" aria-label="Dismiss" title="Dismiss">${icon("x", { size: 14 })}</button>
+      </div>
+    </div>
+  `;
+}
+
+/* ==========================================================================
+   Dictate
+   ========================================================================== */
+function renderDictateView(state, localUi) {
+  const { dictation, captureTab } = state;
+  const isListening = isListeningPhase(dictation.phase);
+  const error = dictation.lastError;
+  // The error banner already offers the install when a missing model is what failed
+  const showInstallNotice = countInstalledPacks(state) === 0 && !(error && resolveError(error).action === "open_models");
+  const canFlipLang = Boolean(state.ui.secondaryLanguage) || countInstalledPacks(state) >= 2;
+
+  return `
+    <div class="dictate-toolbar">
+      <div class="row-wrap">
+        ${segmented("Source", "capture-tab", [["scratchpad", "Live"], ["meeting", "Meeting"], ["files", "Files"]], captureTab, { tabs: true })}
+        ${renderLanguagePicker(state, { scope: "capture", query: localUi.langQuery, open: localUi.langOpen === "capture", value: dictation.activeLangSetting || "auto" })}
+        ${canFlipLang ? `<button type="button" class="btn btn-sm btn-ghost" data-action="flip-language" title="Flip active language">${icon("rotate-ccw", { size: 13 })} Flip</button>` : ""}
+        <select class="select" id="capture-profile-select" aria-label="Profile" title="Profile">
+          ${selectOptions(state.profiles.map((p) => [p.id, profileLabel(state, p.id)]), getActiveProfile(state).id)}
+        </select>
+      </div>
+      <div class="row">
+        ${isListening ? `<canvas id="capture-spectrum" width="96" height="22" aria-hidden="true"></canvas>` : ""}
+        <button type="button" class="btn btn-primary" data-action="quick-dictate">
+          ${isListening ? `<span class="rec-dot" aria-hidden="true"></span> Stop` : `${icon("mic", { size: 14 })} Dictate`}
+        </button>
+      </div>
+    </div>
+
+    ${error ? renderErrorBanner(error, state) : ""}
+    ${showInstallNotice ? renderInstallNotice(state) : ""}
+    ${dictation.lidSuggestion ? renderLidSuggestionBanner(state) : ""}
+    ${dictation.clipboardOnlyNotice ? renderClipboardNotice(dictation.clipboardOnlyNotice) : ""}
+    ${captureTab === "files" ? renderFilesPanel(state) : renderTranscriptPanel(state, isListening)}
+  `;
+}
+
+function renderLidSuggestionBanner(state) {
+  const sug = state.dictation.lidSuggestion;
+  if (!sug) return "";
+  const code = String(sug.suggestedLang || sug.lang || "").trim();
+  if (!code) return "";
+  const opt = state.languageOptions.find((l) => l.code === code);
+  const label = opt?.labelEn || sug.nameNative || code.toUpperCase();
+  const conf = typeof sug.confidence === "number" ? ` (${Math.round(sug.confidence * 100)}%)` : "";
+  const appName = state.dictation.activeForegroundApp?.name ? ` in ${state.dictation.activeForegroundApp.name}` : "";
+  const msg = sug.message || `Detected ${label}${conf}${appName}`;
+  return `
+    <div class="notice-bar lid-banner" role="status">
+      <span class="truncate ui-prose" title="${escapeHtml(msg)}">${icon("globe", { size: 13 })} <span class="truncate">${escapeHtml(msg)}</span></span>
+      <div class="row">
+        <button type="button" class="btn btn-sm" data-lid-accept="${escapeHtml(code)}">Switch</button>
+        <button type="button" class="btn btn-sm btn-ghost btn-icon" data-action="dismiss-lid" aria-label="Dismiss language suggestion" title="Dismiss">${icon("x", { size: 13 })}</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderClipboardNotice(notice) {
+  return `
+    <div class="notice-bar" role="status">
+      <span class="truncate ui-prose" title="${escapeHtml(notice)}">${escapeHtml(notice)}</span>
+      <button type="button" class="btn btn-sm btn-ghost btn-icon" data-action="dismiss-clipboard-notice" aria-label="Dismiss notice" title="Dismiss">${icon("x", { size: 13 })}</button>
+    </div>
+  `;
+}
+
+function renderInstallNotice(state) {
+  const english = state.models.packs.find((p) => p.id === STARTER_PACK_ID);
+  return `
+    <div class="notice-bar" role="status">
+      <span class="ui-prose">No language installed</span>
+      <div class="row">
+        ${english && isBusyStatus(english.status)
+          ? renderDownloadProgressControl(english.id, english.status, english.progress, english.speedBps)
+          : `<button type="button" class="btn btn-sm" data-action="quick-install-starter">Install English</button>`}
+        <button type="button" class="btn btn-sm btn-ghost" data-nav="languages">Languages</button>
+      </div>
+    </div>
+  `;
+}
+
+/* Live-region markup, shared by the full render below and patchDictateLive so the two cannot drift. */
+const transcriptDir = ({ dictation, ui }, full) => (full ? (dictation.detectedLangRtl ? "rtl" : "auto") : ui.uiDirection);
+
+function transcriptHtml(state) {
+  const { body, tail, full } = liveText(state.dictation);
+  if (full) {
+    return `<span class="transcript-body">${escapeHtml(body)}</span>${tail ? ` <span class="transcript-tail">${escapeHtml(tail)}</span>` : ""}`;
+  }
+  const shortcut = state.shortcuts[0] || { keys: ["AltRight"], mode: "hybrid" };
+  return `<div class="quiet-empty">${icon("mic", { size: 22 })}${renderKeycaps(shortcut.keys, shortcut.mode, state.platform)}</div>`;
+}
+
+/** `timer` stays empty while patching: timers are synced on their own, so a clock tick never rewrites the count. */
+function liveWordsHtml(dictation, isListening, timer = "") {
+  const { full } = liveText(dictation);
+  if (!full && !isListening) return "";
+  const words = full ? full.split(/\s+/).length : 0;
+  return `${words} ${words === 1 ? "word" : "words"}${isListening || dictation.elapsedMs > 0 ? ` · <span data-live-timer>${timer}</span>` : ""}`;
+}
+
+const liveLidHtml = (dictation, isListening) => (liveText(dictation).full || isListening ? lidPill(dictation) : "");
+
+function renderTranscriptPanel(state, isListening) {
+  const { dictation } = state;
+  const { full } = liveText(dictation);
+
+  return `
+    <div class="transcript-surface bidi-text" dir="${transcriptDir(state, full)}" tabindex="0" aria-live="polite" data-live-transcript data-keep-scroll="dictate-transcript">${transcriptHtml(state)}</div>
+
+    <div data-live-timestamps>${renderWordChips(dictation.words, { id: TIMESTAMPS_ID })}</div>
+
+    <div class="transcript-footer">
+      <div class="row" data-live-meta><span class="ltr-isolate" data-live-words>${liveWordsHtml(dictation, isListening, formatTimer(dictation.elapsedMs))}</span><span data-live-lid>${liveLidHtml(dictation, isListening)}</span></div>
+      <div class="row" data-live-actions${full ? "" : " hidden"}>
+        <button type="button" class="btn btn-sm" data-action="copy-scratchpad">${icon("copy", { size: 13 })} Copy</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-action="clear-scratchpad">Clear</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderFilesPanel(state) {
+  const { fileJobs, connectionMode } = state;
+  const exts = Array.isArray(state.supportedMediaExtensions) && state.supportedMediaExtensions.length
+    ? state.supportedMediaExtensions
+    : ["wav"];
+  const acceptAttr = exts.map((ext) => {
+    const clean = String(ext || "").trim().toLowerCase();
+    return clean.startsWith(".") ? clean : `.${clean}`;
+  }).filter((ext) => ext.length > 1).join(",");
+  return `
+    <div class="dropzone" id="file-dropzone">
+      ${icon("upload", { size: 22 })}
+      <span class="ui-prose">Drop audio files</span>
+      <div class="row">
+        ${connectionMode === "native" ? `
+          <button type="button" class="btn" data-action="browse-audio-files">Choose Files</button>
+        ` : `
+          <label class="btn">
+            Choose Files
+            <input type="file" id="file-picker" accept="${escapeHtml(acceptAttr)}" multiple class="sr-only" />
+          </label>
+        `}
+        ${connectionMode === "demo" ? `<button type="button" class="btn btn-ghost" data-action="demo-file-job">Sample</button>` : ""}
+      </div>
+    </div>
+    ${fileJobs.length ? `<div class="inset-group">${fileJobs.map(renderFileJob).join("")}</div>` : ""}
+  `;
+}
+
+const FILE_JOB_ENDED = { done: "Done", error: "Failed", cancelled: "Cancelled" };
+
+function renderFileJob(job) {
+  const pct = Math.round((job.progress || 0) * 100);
+  const ended = FILE_JOB_ENDED[job.status];
+  return `
+    <div class="inset-row-col" title="${escapeHtml(job.error || job.rtfSpeed || job.filename)}">
+      <div class="row-between">
+        <span class="truncate ltr-isolate">${escapeHtml(job.filename)}</span>
+        <span class="row text-xs muted">
+          ${job.detectedLang ? `<span class="mono ltr-isolate">${escapeHtml(job.detectedLang.toUpperCase())}</span>` : ""}
+          <span class="mono ltr-isolate">${ended || `${pct}%`}</span>
+        </span>
+      </div>
+      ${ended ? "" : `<div class="progress-track"><div class="progress-fill" style="inline-size:${pct}%"></div></div>`}
+      ${job.text ? `<div class="bidi-text" dir="auto">${escapeHtml(job.text)}</div>` : ""}
+      ${renderWordChips(job.words, { id: `file-timestamps-${job.id}` })}
+    </div>
+  `;
+}
+
+/* ==========================================================================
+   History
+   ========================================================================== */
+function renderHistoryView(state, localUi) {
+  if (!state.history.length) {
+    return `
+      <div class="quiet-empty">
+        ${icon("history", { size: 22 })}
+        <span class="ui-prose">No recordings</span>
+        <button type="button" class="btn" data-nav="dictate">Dictate</button>
+      </div>
+    `;
+  }
+
+  const q = localUi.historyQuery.trim().toLowerCase();
+  const filtered = state.history.filter((item) => {
+    if (localUi.historySource !== "all") {
+      if (localUi.historySource === "dictation" || localUi.historySource === "mic") {
+        if (item.source !== "mic" && item.source !== "dictation") return false;
+      } else if (item.source !== localUi.historySource) {
+        return false;
+      }
+    }
+    if (!q) return true;
+    return (
+      item.cleanedText.toLowerCase().includes(q) ||
+      item.rawText.toLowerCase().includes(q) ||
+      item.lang.toLowerCase().includes(q) ||
+      item.profileId.toLowerCase().includes(q)
+    );
+  });
+  const selected = filtered.find((h) => h.id === localUi.selectedHistoryId) || filtered[0] || null;
+  if (selected) localUi.selectedHistoryId = selected.id;
+  const metaLine = (item) => `${profileLabel(state, item.profileId)} · ${item.lang.toUpperCase()} · ${durSec(item).toFixed(1)}s`;
+
+  return `
+    <div class="history-split">
+      <div class="col">
+        <input type="search" class="input" id="history-search" placeholder="Search" value="${escapeHtml(localUi.historyQuery)}" aria-label="Search history" />
+        ${segmented("Source", "history-source", [["all", "All"], ["dictation", "Dictation"], ["meeting", "Meeting"], ["file", "Files"]], localUi.historySource, { tabs: true })}
+        <div class="history-list" data-keep-scroll="history-list" role="listbox" aria-label="Recordings">
+          ${filtered.map((item) => `
+            <button type="button" class="history-row" role="option" aria-selected="${selected?.id === item.id}" data-history-id="${escapeHtml(item.id)}">
+              <span class="bidi-text truncate" dir="${item.rtl ? "rtl" : "auto"}">${escapeHtml(item.cleanedText)}</span>
+              <span class="text-xs muted ltr-isolate">${escapeHtml(metaLine(item))}</span>
+            </button>
+          `).join("")}
+        </div>
+      </div>
+
+      ${selected ? `
+        <section class="history-detail" aria-label="Transcript">
+          <div class="row-between">
+            ${segmented("View", "history-mode", [["cleaned", "Cleaned"], ["diff", "Diff"], ["raw", "Raw"]], localUi.historyViewMode, { tabs: true })}
+            <span class="text-xs muted ltr-isolate">${escapeHtml(metaLine(selected))}</span>
+          </div>
+
+          <div class="transcript-surface bidi-text" dir="${selected.rtl ? "rtl" : "auto"}" tabindex="0" data-keep-scroll="history-${escapeHtml(selected.id)}-${localUi.historyViewMode}"><span class="transcript-body">${
+            localUi.historyViewMode === "raw"
+              ? escapeHtml(selected.rawText)
+              : localUi.historyViewMode === "diff"
+                ? renderWordDiffHtml(selected.rawText, selected.cleanedText)
+                : escapeHtml(selected.cleanedText)
+          }</span></div>
+
+          ${renderWordChips(selected.words, { id: "history-timestamps" })}
+
+          <div class="transcript-footer">
+            <div class="row-wrap">
+              <button type="button" class="btn btn-sm" data-export-copy="${escapeHtml(selected.id)}">${icon("copy", { size: 13 })} Copy</button>
+              ${["txt", "md", "srt", "vtt", "json"].map((fmt) => `
+                <button type="button" class="btn btn-sm btn-ghost ltr-isolate" data-export-fmt="${fmt}" data-export-id="${escapeHtml(selected.id)}" title="Export ${fmt.toUpperCase()}">.${fmt}</button>
+              `).join("")}
+            </div>
+            <button type="button" class="btn btn-sm btn-ghost btn-danger" data-delete-history="${escapeHtml(selected.id)}">${icon("trash", { size: 13 })} Delete</button>
+          </div>
+        </section>
+      ` : `<div class="quiet-empty"><span class="ui-prose">No matches</span></div>`}
+    </div>
+  `;
+}
+
+/* ==========================================================================
+   Languages: packs, downloads, core engines
+   ========================================================================== */
+const CORE_STATE_KEYS = { silero_vad: "sileroVad", tinylid: "tinyLid", tinypar: "tinyPar" };
+const STARTER_PACK_ID = "en-ru-uk";
+
+const isBusyStatus = (status) => status === "downloading" || status === "verifying";
+const coreStatus = (state, id) => state.models.core?.[CORE_STATE_KEYS[id]] || "available";
+const countInstalledPacks = (state) => state.models.packs.filter((p) => p.status === "installed").length;
+const toPct = (progress) => Math.max(0, Math.min(100, Math.round((progress || 0) * 100)));
+
+function spinnerSvg(size = 12) {
+  return `<svg class="dl-spinner" width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.24" stroke-width="2"/><path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`;
+}
+
+function getActiveDownloads(state) {
+  const items = [
+    ...CORE_MODELS
+      .filter((cm) => isBusyStatus(coreStatus(state, cm.id)))
+      .map((cm) => ({ name: plainName(cm.name), pct: toPct(state.models.coreProgress?.[cm.id]) })),
+    ...state.models.packs
+      .filter((p) => isBusyStatus(p.status))
+      .map((p) => ({ name: plainName(p.nameEn), pct: toPct(p.progress) })),
+  ];
+  return {
+    count: items.length,
+    avgPct: items.length ? Math.round(items.reduce((acc, it) => acc + it.pct, 0) / items.length) : 0,
+    names: items.map((it) => it.name),
+  };
+}
+
+function renderDownloadProgressControl(id, status, progress, speedBps = 0) {
+  const pct = toPct(progress);
+  const label = status === "verifying" ? "Verifying…" : pct === 0 ? "Starting…" : `${pct}%`;
+  return `
+    <div class="btn-dl-wrap">
+      <button type="button" class="btn btn-sm btn-dl-progress" style="--dl-pct:${pct}%" data-dl-id="${escapeHtml(id)}" data-dl-status="${escapeHtml(status)}" aria-busy="true" aria-label="Downloading ${pct}%" title="${escapeHtml(formatSpeed(speedBps))}">
+        <span class="btn-dl-content">
+          ${spinnerSvg(12)}
+          <span class="mono ltr-isolate">${label}</span>
+        </span>
+      </button>
+      <button type="button" class="btn btn-sm btn-ghost btn-dl-cancel" data-model-cancel="${escapeHtml(id)}" aria-label="Cancel download" title="Cancel download">
+        ${icon("x", { size: 12 })}
+      </button>
+    </div>
+  `;
+}
+
+function renderDownloadButton(id, status) {
+  return `<button type="button" class="btn btn-sm" data-model-download="${escapeHtml(id)}">${icon("download", { size: 13 })} ${status === "error" ? "Retry" : "Download"}</button>`;
+}
+
+function startOptimisticModelDownload(packId) {
+  if (!packId) return;
+  mutate("model.download", { packId }, {
+    optimistic: (s) => {
+      const coreKey = CORE_STATE_KEYS[packId];
+      if (coreKey) {
+        if (s.models.core[coreKey] !== "installed" && !isBusyStatus(s.models.core[coreKey])) {
+          s.models.core[coreKey] = "downloading";
+          s.models.coreProgress = s.models.coreProgress || {};
+          s.models.coreProgress[packId] = 0;
+        }
+        return;
+      }
+      const p = s.models.packs.find((x) => x.id === packId);
+      if (p && p.status !== "installed" && !isBusyStatus(p.status)) {
+        p.status = "downloading";
+        p.progress = 0;
+        p.speedBps = 0;
+      }
+      // The backend downloads Silero VAD alongside the first language pack
+      if (s.models.core?.sileroVad !== "installed" && !isBusyStatus(s.models.core?.sileroVad)) {
+        s.models.core.sileroVad = "downloading";
+        s.models.coreProgress = s.models.coreProgress || {};
+        s.models.coreProgress.silero_vad = 0;
+      }
+    },
+  });
+}
+
+function cancelOptimisticModelDownload(packId) {
+  if (!packId) return;
+  mutate("model.cancelDownload", { packId }, {
+    optimistic: (s) => {
+      const coreKey = CORE_STATE_KEYS[packId];
+      if (coreKey) {
+        s.models.core[coreKey] = "available";
+        if (s.models.coreProgress) s.models.coreProgress[packId] = 0;
+        return;
+      }
+      const p = s.models.packs.find((x) => x.id === packId);
+      if (p) {
+        p.status = "available";
+        p.progress = 0;
+        p.speedBps = 0;
+      }
+    },
+  });
+}
+
+function getIdleMissingCore(state) {
+  return CORE_MODELS.filter((cm) => {
+    const status = coreStatus(state, cm.id);
+    return status !== "installed" && !isBusyStatus(status);
+  });
+}
+
+function downloadMissingCore() {
+  for (const cm of getIdleMissingCore(store.getState())) startOptimisticModelDownload(cm.id);
+}
+
+function installStarterPack(localUi) {
+  downloadMissingCore();
+  startOptimisticModelDownload(STARTER_PACK_ID);
+  goTo(localUi, "languages");
+}
+
+function wireDownloadControls(container) {
+  container.querySelectorAll("[data-model-download]").forEach((btn) => {
+    btn.addEventListener("click", () => startOptimisticModelDownload(btn.dataset.modelDownload));
+  });
+  container.querySelectorAll("[data-model-cancel]").forEach((btn) => {
+    btn.addEventListener("click", () => cancelOptimisticModelDownload(btn.dataset.modelCancel));
+  });
+}
+
+function renderPackName(p) {
+  return `
+    <div>
+      <div class="row-wrap">
+        <span class="ui-prose">${escapeHtml(plainName(p.nameEn))}</span>
+        ${p.rtl ? `<span class="badge">RTL</span>` : ""}
+        ${p.legacy ? `<span class="badge">Legacy</span>` : ""}
+      </div>
+      <div class="text-xs muted bidi-text" dir="auto">${escapeHtml(p.nameNative)}</div>
+    </div>
+    <span class="text-xs mono muted ltr-isolate">${formatBytes(p.sizeBytes)}</span>
+  `;
+}
+
+const packTooltip = (p) => escapeHtml(`${p.filename} · ${p.languages.join(", ")}`);
+
+function renderPackRow(p) {
+  const actions = isBusyStatus(p.status)
+    ? renderDownloadProgressControl(p.id, p.status, p.progress, p.speedBps)
+    : p.status === "installed" ? `
+      <button type="button" class="btn btn-sm" aria-pressed="${Boolean(p.pinnedInRam)}" data-model-pin="${escapeHtml(p.id)}" title="Keep in memory">${icon("pin", { size: 13 })} ${p.pinnedInRam ? "Pinned" : "Pin"}</button>
+      <button type="button" class="btn btn-sm btn-ghost btn-icon" data-model-delete="${escapeHtml(p.id)}" aria-label="Delete ${escapeHtml(plainName(p.nameEn))}" title="Delete">${icon("trash", { size: 13 })}</button>
+    ` : `
+      ${p.status === "error" ? `<span class="badge badge-danger">Failed</span>` : ""}
+      ${renderDownloadButton(p.id, p.status)}
+    `;
+  return `<div class="pack-row" title="${packTooltip(p)}">${renderPackName(p)}<div class="row">${actions}</div></div>`;
+}
+
+function renderCoreModelCard(state, cm) {
+  const status = coreStatus(state, cm.id);
+  const note = status === "installed"
+    ? `<span class="badge badge-success">Ready</span>`
+    : status === "error"
+      ? `<span class="badge badge-danger">Failed</span>`
+      : `<span class="text-xs mono muted ltr-isolate">${formatBytes(cm.sizeBytes)}</span>`;
+  const action = status === "installed"
+    ? ""
+    : isBusyStatus(status)
+      ? renderDownloadProgressControl(cm.id, status, state.models.coreProgress?.[cm.id])
+      : renderDownloadButton(cm.id, status);
+  return `
+    <div class="card-subtle col" title="${escapeHtml(`${cm.purpose} · ${cm.filename}`)}">
+      <div class="row-between"><span class="ui-prose">${escapeHtml(plainName(cm.name))}</span>${note}</div>
+      ${action ? `<div class="row">${action}</div>` : ""}
+    </div>
+  `;
+}
+
+function renderLanguagesView(state, localUi) {
+  const q = localUi.modelQuery.trim().toLowerCase();
+  const packs = state.models.packs.filter((p) => {
+    if (localUi.modelRegion === "installed" && p.status !== "installed") return false;
+    if (localUi.modelRegion !== "all" && localUi.modelRegion !== "installed" && getPackRegion(p) !== localUi.modelRegion) return false;
+    if (!q) return true;
+    return (
+      p.id.toLowerCase().includes(q) ||
+      p.nameEn.toLowerCase().includes(q) ||
+      p.nameNative.toLowerCase().includes(q) ||
+      (p.languages || []).some((l) => l.toLowerCase().includes(q))
+    );
+  });
+
+  return `
+    <div class="languages-toolbar">
+      <input type="search" class="input" id="model-search" placeholder="Search languages" value="${escapeHtml(localUi.modelQuery)}" aria-label="Search languages" />
+      ${renderLanguagePicker(state, { scope: "models", query: localUi.langQuery, open: localUi.langOpen === "models", value: state.dictation.activeLangSetting || "auto" })}
+      <span class="text-xs mono muted ltr-isolate" title="Disk usage">${formatBytes(state.models.totalDiskBytes)}</span>
+    </div>
+
+    <div class="region-pills" role="group" aria-label="Region">
+      ${PACK_REGIONS.map((r) => `
+        <button type="button" aria-pressed="${localUi.modelRegion === r.id}" data-model-region="${escapeHtml(r.id)}">${escapeHtml(REGION_LABELS[r.id] || r.label)}</button>
+      `).join("")}
+    </div>
+
+    ${packs.length
+      ? `<div class="inset-group">${packs.map(renderPackRow).join("")}</div>`
+      : `<div class="quiet-empty"><span class="ui-prose">No matches</span></div>`}
+
+    ${disclosure("languages-advanced", "Advanced", `
+      <section>
+        <div class="row-between">
+          <h2 class="group-label ui-prose">Core Engines</h2>
+          ${getIdleMissingCore(state).length ? `<button type="button" class="btn btn-sm" data-action="download-all-core">Download All</button>` : ""}
+        </div>
+        <div class="core-grid">
+          ${CORE_MODELS.map((cm) => renderCoreModelCard(state, cm)).join("")}
+        </div>
+      </section>
+      <section>
+        <h2 class="group-label ui-prose">Engine</h2>
+        ${renderAsrControls(state)}
+      </section>
+    `)}
+  `;
+}
+
+/* ==========================================================================
+   Style: live stage, presets, appearance, custom HUD
+   ========================================================================== */
+const PT_DOT = `<span class="pt-dot"></span>`;
+const PT_FILL = `<span class="pt-fill"></span>`;
+const PT_CHIP = `<span class="pt-chip"></span>`;
+const PT_CAP = `<span class="pt-cap"></span>`;
+const PT_EOU = `<span class="pt-eou"></span>`;
+const ptWave = (bars) => `<span class="pt-wave">${"<span></span>".repeat(bars)}</span>`;
+const ptText = (pct, cls = "") => `<span class="pt-text ${cls}" style="inline-size:${pct}%"></span>`;
+
+/** Miniature HUD silhouettes: static decorative markup, one per built-in preset. */
+const PRESET_THUMBS = {
+  "glass-pill": `<span class="pt-hud pt-pill">${PT_DOT}${ptWave(5)}${PT_FILL}${PT_CHIP}${PT_CHIP}${PT_CAP}</span>`,
+  "notch-island": `
+    <span class="pt-bezel"></span>
+    <span class="pt-hud pt-notch">
+      <span class="pt-row">${PT_DOT}${ptWave(7)}${PT_FILL}${PT_CHIP}${PT_CAP}</span>
+      <span class="pt-rule"></span>
+      ${ptText(78)}
+    </span>`,
+  "kinetic-orb": `
+    <span class="pt-orb-set">
+      <span class="pt-hud pt-orb"><span class="pt-core"></span></span>
+      <span class="pt-hud pt-drawer">
+        <span class="pt-row">${PT_CHIP}${PT_FILL}${PT_EOU}</span>
+        ${ptText(92)}
+        ${ptText(58, "is-tail")}
+      </span>
+    </span>`,
+  "caption-bar": `
+    <span class="pt-hud pt-caption">
+      <span class="pt-row">${PT_DOT}${ptText(16)}${PT_CHIP}${PT_FILL}${PT_EOU}${PT_CAP}</span>
+      ${ptText(94)}
+      ${ptText(52, "is-tail")}
+    </span>`,
+  "studio-dock": `
+    <span class="pt-hud pt-dock">
+      <span class="pt-row">${PT_DOT}${ptText(22)}${PT_FILL}${PT_CHIP}${PT_CAP}</span>
+      <span class="pt-well">${ptWave(18)}</span>
+      <span class="pt-well">${ptText(88)}${ptText(46, "is-tail")}</span>
+      <span class="pt-row">${ptText(26, "is-tail")}${PT_FILL}${PT_EOU}</span>
+    </span>`,
+  stealth: `
+    <span class="pt-desktop">
+      <span class="pt-menubar">
+        ${ptText(9)}${ptText(6, "is-tail")}${ptText(7, "is-tail")}${PT_FILL}
+        <span class="pt-tray">${PT_DOT}${icon("wave", { size: 10 })}</span>
+        ${ptText(8, "is-tail")}
+      </span>
+    </span>`,
+};
+
+function presetThumb(id) {
+  return `<span class="preset-thumb" aria-hidden="true">${PRESET_THUMBS[id] || ""}</span>`;
+}
+
+/** The stage a live HUD is mounted into; the notch preset hangs from a drawn display edge. */
+function renderPreviewStage(state, hudId, actions = "") {
+  const preset = activePreset(state);
+  const isNotch = preset === "notch-island";
+  return `
+    <div class="preview-stage ${isNotch ? "is-notch-stage" : ""}" data-stage-preset="${escapeHtml(preset)}" role="group" aria-label="HUD preview">
+      ${isNotch ? `<div class="preview-stage-bezel" aria-hidden="true"></div>` : ""}
+      <div id="${hudId}" class="hud-stage"></div>
+      ${actions ? `<div class="preview-stage-actions">${actions}</div>` : ""}
+    </div>
+  `;
+}
+
+function renderTestButton(isTesting) {
+  return `
+    <button type="button" class="btn btn-sm ${isTesting ? "btn-primary" : ""}" data-action="simulate-speech">
+      ${isTesting ? `<span class="rec-dot" aria-hidden="true"></span> Stop` : `${icon("mic", { size: 13 })} Test`}
+    </button>
+  `;
+}
+
+function renderStyleView(state, localUi) {
+  const { ui, customHud } = state;
+  const isWeb = state.connectionMode === "http" || state.connectionMode === "demo";
+
+  return `
+    ${renderPreviewStage(state, "appearance-live-hud", `
+      ${renderTestButton(isListeningPhase(state.dictation.phase))}
+      <button type="button" class="btn btn-sm" data-action="preview-live-hud">Show HUD</button>
+      ${isWeb ? `<a class="btn btn-sm btn-ghost btn-icon" href="./hud.html" target="_blank" rel="noopener" aria-label="Open HUD window" title="Open HUD window">${icon("external-link", { size: 13 })}</a>` : ""}
+    `)}
+
+    <div class="preset-grid" role="group" aria-label="HUD">
+      ${HUD_PRESETS.map((p) => `
+        <button type="button" class="preset-tile" aria-pressed="${!customHud.enabled && ui.preset === p.id}" data-set-preset="${escapeHtml(p.id)}">
+          <span class="preset-check" aria-hidden="true">${icon("check", { size: 12 })}</span>
+          ${presetThumb(p.id)}
+          <span class="ui-prose">${escapeHtml(presetLabel(p.id))}</span>
+        </button>
+      `).join("")}
+    </div>
+
+    ${group("Appearance", `
+      ${settingRow("Theme", segmented("Theme", "set-theme", [["system", "System"], ["light", "Light"], ["dark", "Dark"], ["oled", "OLED"], ["blood", "Blood"], ["cyberpunk", "Cyberpunk"]], ui.theme))}
+      ${settingRow("Accent", `
+        <div class="row" role="group" aria-label="Accent">
+          ${ACCENT_PRESETS.map((a) => `
+            <button type="button" class="swatch-btn" style="background:${escapeHtml(a.hex)}" aria-label="${escapeHtml(a.name)}" title="${escapeHtml(a.name)}" aria-pressed="${ui.accent === a.id}" data-set-accent="${escapeHtml(a.id)}"></button>
+          `).join("")}
+        </div>
+      `)}
+      <div class="inset-row-col">
+        ${rangeField({
+          id: "custom-hue-slider", label: "Accent Hue", value: ui.customAccentHsl?.h ?? 351, min: 0, max: 360,
+          format: "deg", hue: "studio", hueSl: ui.customAccentHsl,
+        })}
+      </div>
+      ${settingRow("Density", segmented("Density", "set-density", [["compact", "Compact"], ["comfortable", "Default"], ["spacious", "Spacious"]], ui.density))}
+      ${settingRow("Motion", segmented("Motion", "set-motion", [["system", "System"], ["full", "Full"], ["reduced", "Reduced"]], ui.motion))}
+      ${switchRow("HUD Blur", ui.transparency, `data-toggle-pref="transparency"`, "Blur what is behind the HUD")}
+      ${switchRow("HUD Preview", ui.hudShowLivePreview, `data-toggle-pref="hudShowLivePreview"`, "Show live text in the HUD")}
+    `)}
+
+    ${disclosure("style-customize", "Customize", renderCustomHudControls(customHud, localUi), customHud.enabled ? "Active" : "")}
+  `;
+}
+
+const CUSTOM_BASES = [["pill", "Pill"], ["island", "Notch"], ["orb", "Orb"], ["bar", "Bar"], ["dock", "Dock"]];
+const CUSTOM_BORDERS = [["hairline", "Hairline"], ["acoustic-glow", "Glow"], ["double", "Double"], ["none", "None"]];
+const CUSTOM_WAVES = [["bars", "Bars"], ["mirror", "Mirror"], ["orb", "Orb"], ["stepped-vu", "VU"], ["minimal-dot", "Dot"]];
+const CUSTOM_MODULES = [["preview", "Preview"], ["eou", "EOU"], ["profile", "Profile"], ["lang", "Language"], ["timer", "Timer"], ["actions", "Actions"]];
+
+function renderCustomHudControls({ enabled, config: cfg }, localUi) {
+  return `
+    <div class="inset-group">
+      ${switchRow("Custom HUD", enabled, `data-action="toggle-custom-hud"`)}
+      ${settingRow("Base", segmented("Base", "custom-base", CUSTOM_BASES, cfg.base))}
+      ${settingRow("Border", segmented("Border", "custom-border", CUSTOM_BORDERS, cfg.border))}
+      ${settingRow("Waveform", segmented("Waveform", "custom-wave", CUSTOM_WAVES, cfg.waveform))}
+    </div>
+
+    <div class="grid-2">
+      ${rangeField({ id: "custom-radius-slider", label: "Radius", value: cfg.radius, min: 0, max: 32, format: "px", data: { "custom-range": "radius" } })}
+      ${rangeField({ id: "custom-opacity-slider", label: "Opacity", value: Math.round(cfg.opacity * 100), min: 55, max: 100, format: "pct", data: { "custom-range": "opacity" } })}
+      ${rangeField({ id: "custom-blur-slider", label: "Blur", value: cfg.blur, min: 0, max: 32, format: "px", data: { "custom-range": "blur" } })}
+      ${rangeField({ id: "custom-hud-hue-slider", label: "Hue", value: cfg.accentHue, min: 0, max: 360, format: "deg", hue: "hud", data: { "custom-range": "accentHue" } })}
+    </div>
+
+    <div class="custom-hud-modules" role="group" aria-label="Modules">
+      ${CUSTOM_MODULES.map(([key, label]) => `
+        <button type="button" class="custom-mod-toggle" role="switch" aria-checked="${Boolean(cfg.modules[key])}" data-custom-module="${key}" ${key === "eou" ? `title="End-of-utterance indicator"` : ""}>
+          <span class="ui-prose">${label}</span>
+          <span class="switch switch-face" aria-hidden="true"></span>
+        </button>
+      `).join("")}
+    </div>
+
+    <div class="row-wrap">
+      <button type="button" class="btn btn-sm" data-action="copy-custom-json">${icon("copy", { size: 13 })} Copy JSON</button>
+      <button type="button" class="btn btn-sm" data-action="toggle-custom-import" aria-expanded="${localUi.customImportOpen}">${icon("upload", { size: 13 })} Import</button>
+      <button type="button" class="btn btn-sm btn-ghost" data-action="reset-custom-hud">${icon("rotate-ccw", { size: 13 })} Reset</button>
+    </div>
+
+    ${localUi.customImportOpen ? `
+      <div class="col">
+        <textarea class="textarea mono ltr-isolate" id="custom-hud-import-text" rows="4" aria-label="Custom HUD JSON" placeholder="Paste JSON">${escapeHtml(localUi.customImportText)}</textarea>
+        <div class="row">
+          <button type="button" class="btn btn-sm" data-action="apply-custom-import">Apply</button>
+          <button type="button" class="btn btn-sm btn-ghost" data-action="toggle-custom-import">Cancel</button>
+        </div>
+      </div>
+    ` : ""}
+  `;
+}
+
+/* ==========================================================================
+   Settings: General, Shortcuts, Profiles, Vocabulary
+   ========================================================================== */
+const SETTINGS_TABS = [["general", "General"], ["shortcuts", "Shortcuts"], ["profiles", "Profiles"], ["vocabulary", "Vocabulary"]];
+
+function renderSettingsView(state, localUi) {
+  const panels = {
+    general: renderGeneralSettings,
+    shortcuts: renderShortcutSettings,
+    profiles: renderProfileSettings,
+    vocabulary: renderVocabularySettings,
+  };
+  return `
+    ${segmented("Settings", "settings-tab", SETTINGS_TABS, localUi.settingsTab, { tabs: true, className: "settings-tabs" })}
+    ${panels[localUi.settingsTab](state, localUi)}
+  `;
+}
+
+function renderGeneralSettings(state, localUi) {
+  const { audio, ui } = state;
+  const avoidBt = (ui.micPolicy || audio.micPolicy || "prefer_non_bluetooth") === "prefer_non_bluetooth";
+  const selectedDev = audio.micDevices.find((d) => d.id === audio.selectedMicId);
+  const effectiveDev = audio.micDevices.find((d) => d.id === audio.effectiveMicId);
+  const btFallbackText = audio.effectiveMicId && audio.effectiveMicId !== audio.selectedMicId
+    ? `Using ${effectiveDev?.name || audio.effectiveMicId} instead of ${selectedDev?.name || audio.selectedMicId}`
+    : "";
+  const sliderHtml = rangeField({
+    id: "clipboard-delay-slider", label: "Clipboard Restore", value: ui.clipboardRestoreMs, min: 80, max: 450, step: 10, format: "ms",
+    hint: ui.keepOnClipboard ? "Disabled while Keep on clipboard is on" : "Wait before your previous clipboard is restored",
+  });
+  const finalSliderHtml = ui.keepOnClipboard
+    ? sliderHtml.replace("<input ", "<input disabled aria-disabled=\"true\" ")
+    : sliderHtml;
+  return `
+    ${group("Audio", `
+      ${settingRow("Microphone", `
+        <div class="col" style="align-items:flex-end;gap:4px">
+          <div class="row">
+            <canvas id="settings-mic-meter" width="80" height="18" aria-hidden="true"></canvas>
+            <select class="select" id="mic-device-select" aria-label="Microphone">
+              ${selectOptions(audio.micDevices.map((d) => [d.id, d.name]), audio.selectedMicId)}
+            </select>
+          </div>
+          ${btFallbackText ? `<span class="text-xs muted mic-fallback-note" title="${escapeHtml(btFallbackText)}">${escapeHtml(btFallbackText)}</span>` : ""}
+        </div>
+      `, btFallbackText)}
+      ${switchRow("Avoid Bluetooth Mic", avoidBt, `data-action="toggle-avoid-bt"`, "Prefer built-in or wired microphones over Bluetooth headsets")}
+      ${switchRow("Sound Effects", ui.earconsEnabled, `data-toggle-pref="earconsEnabled"`, "Play a sound on start and stop")}
+    `)}
+
+    ${group("Permissions", renderPermissionRows(state, localUi))}
+
+    ${group("Paste & Layout", `
+      ${switchRow("Keep on clipboard", Boolean(ui.keepOnClipboard), `data-toggle-pref="keepOnClipboard"`, "Leave dictated text on the clipboard instead of restoring it")}
+      <div class="inset-row-col${ui.keepOnClipboard ? " is-disabled" : ""}">
+        ${finalSliderHtml}
+      </div>
+      ${switchRow("Launch at Login", Boolean(ui.launchAtLogin), `data-action="toggle-launch-at-login"`, "Start automatically when you sign in")}
+      ${settingRow("Layout", segmented("Layout", "set-dir", [["ltr", "LTR"], ["rtl", "RTL"]], ui.uiDirection))}
+      ${settingRow("Setup", `<button type="button" class="btn btn-sm" data-action="open-onboarding">Run Again</button>`)}
+    `)}
+  `;
+}
+
+const PLATFORM_OPTIONS = [["macos", "macOS"], ["windows", "Windows"], ["linux_x11", "Linux X11"], ["linux_wayland", "Linux Wayland"]];
+
+function selectedShortcut(state, localUi) {
+  return state.shortcuts.find((s) => s.actionId === localUi.selectedActionId) || state.shortcuts[0];
+}
+
+function renderShortcutSettings(state, localUi) {
+  const selected = selectedShortcut(state, localUi);
+  return `
+    ${state.connectionMode === "demo" ? `
+      <div class="inset-group">
+        ${settingRow("OS", `<select class="select" id="platform-preview-select" aria-label="OS">${selectOptions(PLATFORM_OPTIONS, state.platform)}</select>`)}
+      </div>
+    ` : ""}
+    ${state.platform === "linux_wayland" ? `
+      <div class="notice-bar" title="org.freedesktop.portal.GlobalShortcuts"><span class="ui-prose">Uses Wayland portal</span></div>
+    ` : ""}
+
+    <div id="active-shortcut-recorder"></div>
+
+    <div class="inset-group">
+      ${state.shortcuts.map((sc) => `
+        <button type="button" class="shortcut-row" data-select-action="${escapeHtml(sc.actionId)}" aria-pressed="${sc.actionId === selected?.actionId}" title="${escapeHtml(sc.label || sc.actionId)}">
+          <span class="row">
+            <span class="ui-prose">${escapeHtml(SHORTCUT_LABELS[sc.actionId] || plainName(sc.label) || sc.actionId)}</span>
+            <span class="text-xs muted ui-prose">${escapeHtml(SHORTCUT_MODES[sc.mode] || sc.mode)}</span>
+          </span>
+          ${renderKeycaps(sc.keys, sc.mode, state.platform)}
+        </button>
+      `).join("")}
+    </div>
+  `;
+}
+
+const CLEANUP_RULES = [
+  ["removeFillers", "Remove fillers", "Drops um, uh, like"],
+  ["selfCorrection", "Self-correction", "Applies spoken corrections such as “scratch that”"],
+  ["smartPunctuation", "Smart punctuation", "Punctuation and capitalization"],
+  ["autoParagraph", "Auto-paragraph", "Splits long transcripts into paragraphs"],
+  ["spokenCommands", "Spoken commands", "Formats on “new paragraph” or “bullet”"],
+  ["asciiQuotesOnly", "ASCII quotes", "Straight quotes only, safe for code"],
+  ["noTrailingPeriod", "No trailing period", "Drops the final period on short phrases"],
+];
+
+const PASTE_MODES = [["auto", "Automatic"], ["clipboard_paste", "Clipboard"], ["terminal_paste", "Terminal"], ["none", "Off"]];
+
+function renderRewriteTestStatus(rt) {
+  if (!rt || rt.status === "testing") return "";
+  if (rt.status === "ok") {
+    const label = typeof rt.latencyMs === "number" ? `Ready · ${rt.latencyMs} ms` : "Ready";
+    const tip = rt.reply ? `Reply: ${rt.reply}` : label;
+    return `<span class="badge badge-success rewrite-status-pill ltr-isolate" role="status" title="${escapeHtml(tip)}">${icon("check", { size: 12 })} ${escapeHtml(label)}</span>`;
+  }
+  const msg = String(rt.error || "Failed").trim() || "Failed";
+  return `<span class="badge badge-danger rewrite-status-pill ui-prose" role="status" title="${escapeHtml(msg)}">${icon("alert", { size: 12 })} <span class="truncate">${escapeHtml(msg)}</span></span>`;
+}
+
+function renderProfileSettings(state, localUi) {
+  const profile = state.profiles.find((p) => p.id === localUi.selectedProfileId) || state.profiles[0];
+  const { rewriteConfig } = state;
+  const pid = escapeHtml(profile.id);
+  const testingRewrite = localUi.rewriteTest?.status === "testing";
+  return `
+    <div class="profile-pills" role="group" aria-label="Profile">
+      ${state.profiles.map((p) => `
+        <button type="button" data-select-profile="${escapeHtml(p.id)}" aria-pressed="${p.id === profile.id}">${icon(p.icon, { size: 13 })} ${escapeHtml(profileLabel(state, p.id))}</button>
+      `).join("")}
+    </div>
+
+    <div class="inset-group">
+      ${settingRow("Apps", `<div class="app-chips">${friendlyAppList(profile.matchApps).map((app) => `<span class="badge ltr-isolate">${escapeHtml(app)}</span>`).join("")}</div>`, "Used automatically in these apps")}
+      ${settingRow("Paste Mode", `<select class="select" data-profile-injection="${pid}" aria-label="Paste Mode">${selectOptions(PASTE_MODES, profile.injectionMode)}</select>`)}
+    </div>
+
+    ${group("Cleanup", [
+      ...CLEANUP_RULES.map(([key, label, title]) => switchRow(label, profile.cleanup?.[key], `data-profile-toggle="${pid}:${key}"`, title)),
+      switchRow("Spoken punctuation", Boolean(profile.cleanup?.spokenPunctuationEnabled), `data-profile-spoken-punct="${pid}"`, "Convert spoken punctuation words like comma and period"),
+    ].join(""))}
+
+    ${group("Local Rewrite", `
+      ${switchRow("Enabled", rewriteConfig.enabled, `data-action="toggle-rewrite"`, "Rewrites text with a local OpenAI-compatible server, such as Ollama", "Local Rewrite")}
+      ${rewriteConfig.enabled ? `
+        ${settingRow("Endpoint", `<input class="input mono ltr-isolate" value="${escapeHtml(rewriteConfig.endpoint)}" data-rewrite-field="endpoint" aria-label="Endpoint" />`)}
+        ${settingRow("Model", `<input class="input mono ltr-isolate" value="${escapeHtml(rewriteConfig.model)}" data-rewrite-field="model" aria-label="Model" />`)}
+        ${settingRow("Connection", `
+          <div class="row rewrite-test-controls">
+            ${renderRewriteTestStatus(localUi.rewriteTest)}
+            <button type="button" class="btn btn-sm" data-action="test-rewrite" ${testingRewrite ? `disabled aria-busy="true"` : ""}>
+              ${testingRewrite ? `${spinnerSvg(11)} Testing…` : "Test"}
+            </button>
+          </div>
+        `)}
+      ` : ""}
+    `)}
+  `;
+}
+
+function renderVocabularySettings(state, localUi) {
+  return `
+    ${segmented("Vocabulary", "dict-tab", [["terms", "Terms"], ["snippets", "Snippets"]], localUi.dictTab, { tabs: true, className: "settings-tabs" })}
+    ${localUi.dictTab === "terms" ? renderTerms(state) : renderSnippets(state)}
+  `;
+}
+
+function renderTerms(state) {
+  return `
+    <form id="dict-term-form" class="vocab-form">
+      <input class="input" name="spoken" placeholder="Spoken" aria-label="Spoken" required />
+      <input class="input" name="replacement" placeholder="Replacement" aria-label="Replacement" required />
+      <select class="select" name="scope" aria-label="Profile">
+        ${selectOptions([["all", "All Profiles"], ...state.profiles.map((p) => [p.id, profileLabel(state, p.id)])], "all")}
+      </select>
+      <button type="submit" class="btn">Add</button>
+    </form>
+
+    ${state.dictionary.length ? `
+      <div class="inset-group">
+        ${state.dictionary.map((d) => `
+          <div class="inset-row">
+            <div class="row-wrap">
+              <span class="muted bidi-text" dir="auto">${escapeHtml(d.spoken)}</span>
+              ${icon("chevron-right", { size: 13 })}
+              <span class="bidi-text" dir="auto">${escapeHtml(d.replacement)}</span>
+              ${d.scopeProfileId && d.scopeProfileId !== "all" ? `<span class="badge">${escapeHtml(profileLabel(state, d.scopeProfileId))}</span>` : ""}
+            </div>
+            <button type="button" class="btn btn-sm btn-ghost btn-icon" data-del-term="${escapeHtml(d.id)}" aria-label="Delete ${escapeHtml(d.replacement)}" title="Delete">${icon("trash", { size: 13 })}</button>
+          </div>
+        `).join("")}
+      </div>
+    ` : `
+      <div class="quiet-empty">
+        ${icon("book", { size: 22 })}
+        <span class="ui-prose">No terms</span>
+        <button type="button" class="btn btn-sm" data-action="seed-dict-example">Add example</button>
+      </div>
+    `}
+  `;
+}
+
+function renderSnippets(state) {
+  return `
+    <form id="snippet-form" class="vocab-form">
+      <input class="input" name="trigger" placeholder="Spoken trigger" aria-label="Spoken trigger" required />
+      <textarea class="textarea" name="template" placeholder="Text" aria-label="Text" title="Supports {{date}}, {{time}} and {{clipboard}}" required></textarea>
+      <button type="submit" class="btn">Add</button>
+    </form>
+
+    ${state.snippets.length ? `
+      <div class="inset-group">
+        ${state.snippets.map((sn) => `
+          <div class="inset-row">
+            <div class="snippet-text">
+              <div class="bidi-text" dir="auto">${escapeHtml(sn.trigger)}</div>
+              <div class="text-xs muted bidi-text" dir="auto">${escapeHtml(sn.template)}</div>
+            </div>
+            <button type="button" class="btn btn-sm btn-ghost btn-icon" data-del-snippet="${escapeHtml(sn.id)}" aria-label="Delete ${escapeHtml(sn.trigger)}" title="Delete">${icon("trash", { size: 13 })}</button>
+          </div>
+        `).join("")}
+      </div>
+    ` : `
+      <div class="quiet-empty">
+        ${icon("file-text", { size: 22 })}
+        <span class="ui-prose">No snippets</span>
+      </div>
+    `}
+  `;
+}
+
+/* ==========================================================================
+   Onboarding sheet: Permissions, Language, Ready
+   ========================================================================== */
+const ONBOARDING_STARTER_PACK_IDS = [STARTER_PACK_ID, "fa", "en-es-it-pt", "fr-de", "ar", "zh"];
+
+function getOnboardingStarterPacks(state) {
+  const byId = new Map(state.models.packs.map((p) => [p.id, p]));
+  const picked = ONBOARDING_STARTER_PACK_IDS.map((id) => byId.get(id)).filter(Boolean);
+  return picked.length ? picked : state.models.packs.slice(0, 6);
+}
+
+function renderOnboardingModal(state, localUi) {
+  const step = localUi.onboardingStep;
+  const body = step === 1
+    ? renderOnboardPermissions(state, localUi)
+    : step === 2
+      ? renderOnboardLanguage(state)
+      : renderOnboardReady(state, localUi);
+
+  return `
+    <div id="onboarding-root" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="onboard-title">
+      <div class="modal-dialog" data-keep-scroll="onboarding-${step}">
+        <div class="row-between">
+          <div class="row">
+            <div class="brand-mark">${icon("bloodhush-mark", { size: 18 })}</div>
+            <h2 id="onboard-title" class="topbar-title">${escapeHtml(BRAND.name)}</h2>
+            <span class="text-xs muted ui-prose">Step ${step} of 3</span>
+          </div>
+          <button type="button" class="btn btn-sm btn-ghost btn-icon" data-onboard-close aria-label="Close" title="Close">${icon("x", { size: 15 })}</button>
+        </div>
+
+        <div class="stepper" aria-hidden="true">
+          ${[1, 2, 3].map((n) => `<div class="step-pill ${step >= n ? "active" : ""}"></div>`).join("")}
+        </div>
+
+        ${body}
+
+        <div class="row-between">
+          <button type="button" class="btn btn-ghost" data-onboard-prev ${step === 1 ? "disabled" : ""}>Back</button>
+          ${step < 3
+            ? `<button type="button" class="btn btn-primary" data-onboard-next>Continue</button>`
+            : `<button type="button" class="btn btn-primary" data-onboard-finish>Done</button>`}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderOnboardPermissions(state, localUi) {
+  return `
+    <h3 class="view-title ui-prose">Permissions</h3>
+    <div class="inset-group">${renderPermissionRows(state, localUi)}</div>
+  `;
+}
+
+function renderOnboardLanguage(state) {
+  const vad = coreStatus(state, "silero_vad");
+  return `
+    <div class="row-between">
+      <h3 class="view-title ui-prose">Language</h3>
+      ${isBusyStatus(vad) ? `<span class="badge ltr-isolate">Silero VAD ${vad === "verifying" ? "Verifying…" : `${toPct(state.models.coreProgress?.silero_vad)}%`}</span>` : ""}
+    </div>
+    <div class="inset-group">
+      ${getOnboardingStarterPacks(state).map((p) => `
+        <div class="pack-row" data-onboard-pack="${escapeHtml(p.id)}" title="${packTooltip(p)}">
+          ${renderPackName(p)}
+          ${p.status === "installed"
+            ? `<span class="badge badge-success">${icon("check", { size: 12 })} Ready</span>`
+            : isBusyStatus(p.status)
+              ? renderDownloadProgressControl(p.id, p.status, p.progress, p.speedBps)
+              : renderDownloadButton(p.id, p.status)}
+        </div>
+      `).join("")}
+    </div>
+  `;
+}
+
+function renderOnboardReady(state, localUi) {
+  const installedPacks = countInstalledPacks(state);
+  const isTesting = localUi.onboardSimActive || (installedPacks > 0 && isListeningPhase(state.dictation.phase));
+  const shortcut = state.shortcuts[0] || { keys: ["AltRight"], mode: "hybrid" };
+  return `
+    <h3 class="view-title ui-prose">Ready</h3>
+    <div class="onboard-presets" role="group" aria-label="HUD">
+      ${HUD_PRESETS.map((p) => `
+        <button type="button" aria-pressed="${!state.customHud.enabled && state.ui.preset === p.id}" data-set-preset="${escapeHtml(p.id)}">${escapeHtml(presetLabel(p.id))}</button>
+      `).join("")}
+    </div>
+    ${renderPreviewStage(state, "onboard-live-hud")}
+    ${state.dictation.lastError ? renderErrorBanner(state.dictation.lastError, state) : ""}
+    <div class="row-between">
+      ${renderKeycaps(shortcut.keys, shortcut.mode, state.platform)}
+      <div class="row">
+        <button type="button" class="btn btn-sm" data-action="preview-live-hud" title="Show the HUD on screen">Preview</button>
+        ${renderTestButton(isTesting)}
+      </div>
+    </div>
+    ${installedPacks === 0 ? `<div><button type="button" class="btn-link text-xs" data-onboard-goto="2">Download a language</button></div>` : ""}
+  `;
+}
+
+/* ==========================================================================
+   Event wiring
+   ========================================================================== */
+function wireShellEvents(root, state, localUi) {
+  root.querySelectorAll("[data-nav]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      store.update((s) => { s.activeRoute = btn.dataset.nav; });
+    });
+  });
+
+  root.querySelector('[data-action="open-onboarding"]')?.addEventListener("click", () => {
+    localUi.onboardingStep = 1;
+    store.update((s) => { s.showOnboarding = true; });
+  });
+
+  root.querySelector('[data-action="toggle-theme"]')?.addEventListener("click", () => {
+    const nextTheme = store.resolveEffectiveTheme() === "light" ? "dark" : "light";
+    setUiPref({ theme: nextTheme });
+  });
+
+  root.querySelector('[data-action="topbar-toggle-hud"]')?.addEventListener("click", () => {
+    setHudVisible(!store.getState().hudVisible);
+  });
+
+  // Custom frameless native window dragging & zoom/minimize/close actions
+  const interactiveSelector = "button, a, input, select, textarea, [role='button'], [data-window-action]";
+  root.querySelectorAll("[data-window-drag]").forEach((el) => {
+    el.addEventListener("mousedown", (ev) => {
+      if (ev.button !== 0 || ev.detail !== 1) return;
+      if (ev.target instanceof Element && ev.target.closest(interactiveSelector)) return;
+      rpc("window.action", { action: "drag" }).catch(() => {});
+    });
+    el.addEventListener("dblclick", (ev) => {
+      if (ev.target instanceof Element && ev.target.closest(interactiveSelector)) return;
+      rpc("window.action", { action: "zoom" }).catch(() => {});
+    });
+  });
+
+  root.querySelectorAll("[data-window-action]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const action = btn.dataset.windowAction;
+      if (action) rpc("window.action", { action }).catch(() => {});
+    });
+  });
+
+  root.querySelectorAll('[data-action="quick-dictate"]').forEach((btn) => {
+    btn.addEventListener("click", () => toggleDictation(state.captureTab === "meeting" ? "meeting" : "mic"));
+  });
+}
+
+function wirePermissionControls(container, localUi) {
+  container.querySelectorAll("[data-req-perm]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const kind = btn.dataset.reqPerm;
+      if (!kind) return;
+      localUi.permPending[kind] = "opening";
+      store.update(() => {});
+      try {
+        const res = await rpc("permissions.request", { kind });
+        const cur = store.getState().permissions?.[kind];
+        if (res?.status === "granted" || cur === "granted") {
+          delete localUi.permPending[kind];
+          if (cur !== "granted") {
+            store.update((s) => { s.permissions[kind] = "granted"; });
+          } else {
+            store.update(() => {});
+          }
+        } else {
+          localUi.permPending[kind] = "listening";
+          store.update(() => {});
+        }
+      } catch (err) {
+        localUi.permPending[kind] = "listening";
+        store.pushToast(`Request failed: ${err.message}`, "error");
+      }
+    });
+  });
+
+  container.querySelectorAll("[data-open-perm-settings]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const kind = btn.dataset.openPermSettings;
+      if (!kind) return;
+      if (store.getState().permissions?.[kind] !== "granted") {
+        localUi.permPending[kind] = "listening";
+        store.update(() => {});
+      }
+      try {
+        await rpc("permissions.openSettings", { kind });
+      } catch (err) {
+        store.pushToast(`System Settings failed: ${err.message}`, "error");
+      }
+    });
+  });
+}
+
+function wireErrorBannerEvents(container, localUi, { closeOnboarding = false } = {}) {
+  const clearError = (s) => {
+    s.dictation.lastError = null;
+    if (s.dictation.phase === "error") s.dictation.phase = "idle";
+  };
+  container.querySelector('[data-action="dismiss-error"]')?.addEventListener("click", () => {
+    store.update(clearError);
+  });
+  container.querySelectorAll("[data-error-action]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const action = btn.dataset.errorAction;
+      store.update((s) => {
+        clearError(s);
+        if (closeOnboarding) s.showOnboarding = false;
+      });
+      if (action === "install-english") {
+        installStarterPack(localUi);
+      } else if (action === "open-models") {
+        goTo(localUi, "languages");
+      } else if (action === "open-settings") {
+        goTo(localUi, "settings");
+      } else if (action === "open-os-settings") {
+        rpc("permissions.openSettings", { kind: "microphone" }).catch((err) => {
+          store.pushToast(`System Settings failed: ${err.message}`, "error");
+        });
+      }
+    });
+  });
+}
+
+function wireViewEvents(root, state, localUi, cleanups) {
+  /** Click on [data-<hook>] stores its value in localUi and re-renders. */
+  const wireLocalPick = (hook, key) => {
+    root.querySelectorAll(`[data-${hook}]`).forEach((btn) => {
+      btn.addEventListener("click", () => {
+        localUi[key] = btn.getAttribute(`data-${hook}`);
+        store.update(() => {});
+      });
+    });
+  };
+
+  wireWordChips(root);
+  wireErrorBannerEvents(root, localUi);
+  wireDownloadControls(root);
+
+  // Dictate
+  root.querySelectorAll("[data-capture-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      store.update((s) => {
+        s.captureTab = btn.dataset.captureTab;
+        s.dictation.meetingMode = btn.dataset.captureTab === "meeting";
+      });
+    });
+  });
+  root.querySelector('[data-action="quick-install-starter"]')?.addEventListener("click", () => installStarterPack(localUi));
+  root.querySelector('[data-action="flip-language"]')?.addEventListener("click", () => {
+    mutate("dictation.flipLanguage", {});
+  });
+  root.querySelectorAll("[data-lid-accept]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const code = btn.dataset.lidAccept;
+      store.update((s) => { s.dictation.lidSuggestion = null; });
+      if (code) setDictationLanguage(code);
+    });
+  });
+  root.querySelector('[data-action="dismiss-lid"]')?.addEventListener("click", () => {
+    store.update((s) => { s.dictation.lidSuggestion = null; });
+  });
+  root.querySelector('[data-action="dismiss-clipboard-notice"]')?.addEventListener("click", () => {
+    store.update((s) => { s.dictation.clipboardOnlyNotice = null; });
+  });
+
+  wireLanguagePickers(root, localUi, {
+    onPick: (_scope, code) => { setDictationLanguage(code); },
+    rerender: () => store.update(() => {}),
+  });
+  wireAsrControls(root);
+
+  root.querySelector("#capture-profile-select")?.addEventListener("change", (ev) => {
+    const pid = ev.target.value;
+    mutate("profile.pin", { profileId: pid, scope: "manual" }, { optimistic: (s) => { s.dictation.pinnedProfileId = pid; } });
+  });
+  root.querySelector('[data-action="copy-scratchpad"]')?.addEventListener("click", () => {
+    navigator.clipboard?.writeText(liveText(store.getState().dictation).full).catch(() => {});
+    store.pushToast("Copied", "success");
+  });
+  root.querySelector('[data-action="clear-scratchpad"]')?.addEventListener("click", () => {
+    store.update((s) => { clearLiveText(s); });
+  });
+
+  const captureCanvas = root.querySelector("#capture-spectrum");
+  if (captureCanvas) mountMeter(captureCanvas, 16, state.dictation.phase, localUi, cleanups);
+
+  // Files
+  const dz = root.querySelector("#file-dropzone");
+  if (dz) {
+    dz.addEventListener("dragover", (ev) => { ev.preventDefault(); dz.classList.add("is-dragover"); });
+    dz.addEventListener("dragleave", () => dz.classList.remove("is-dragover"));
+    dz.addEventListener("drop", (ev) => {
+      ev.preventDefault();
+      dz.classList.remove("is-dragover");
+      // Native macOS WKWebView intercepts dropped audio files with real disk paths via bloodhush-native-file-drop.
+      if (store.getState().connectionMode === "native") return;
+      handleBrowserFiles(ev.dataTransfer?.files, state.dictation.activeLangSetting);
+    });
+  }
+  root.querySelector("#file-picker")?.addEventListener("change", (ev) => {
+    handleBrowserFiles(ev.target.files, state.dictation.activeLangSetting);
+  });
+  root.querySelector('[data-action="browse-audio-files"]')?.addEventListener("click", async () => {
+    const st = store.getState();
+    const lang = st.dictation.activeLangSetting || "auto";
+    const profileId = getActiveProfile(st)?.id || "raw";
+    try {
+      const res = await rpc("file.pickAndEnqueue", { lang, profileId });
+      if (!res || res.cancelled) return;
+      const ids = Array.isArray(res.jobIds) ? res.jobIds : [];
+      const paths = Array.isArray(res.paths) ? res.paths : [];
+      addQueuedJobs(ids, paths.map((p) => String(p).split(/[\\/]/).pop() || String(p)));
+    } catch (err) {
+      store.pushToast(`File picker failed: ${err.message}`, "error");
+    }
+  });
+  root.querySelector('[data-action="demo-file-job"]')?.addEventListener("click", () => {
+    enqueueFiles(["sample.wav"], "auto");
+  });
+
+  // History
+  root.querySelector("#history-search")?.addEventListener("input", (ev) => {
+    localUi.historyQuery = ev.target.value;
+    store.update(() => {});
+  });
+  wireLocalPick("history-source", "historySource");
+  wireLocalPick("history-id", "selectedHistoryId");
+  wireLocalPick("history-mode", "historyViewMode");
+  root.querySelectorAll("[data-export-copy]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const item = state.history.find((h) => h.id === btn.dataset.exportCopy);
+      if (!item) return;
+      navigator.clipboard?.writeText(localUi.historyViewMode === "raw" ? item.rawText : item.cleanedText).catch(() => {});
+      store.pushToast("Copied", "success");
+    });
+  });
+  root.querySelectorAll("[data-export-fmt]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const item = state.history.find((h) => h.id === btn.dataset.exportId);
+      if (item) exportTranscript(item, btn.dataset.exportFmt);
+    });
+  });
+  root.querySelectorAll("[data-delete-history]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const hid = btn.dataset.deleteHistory;
+      mutate("history.delete", { id: hid }, { optimistic: (s) => { s.history = s.history.filter((h) => h.id !== hid); } })
+        .then((r) => { if (r !== undefined) store.pushToast("Deleted", "info"); });
+    });
+  });
+
+  // Languages
+  root.querySelector('[data-action="download-all-core"]')?.addEventListener("click", downloadMissingCore);
+  root.querySelector("#model-search")?.addEventListener("input", (ev) => {
+    localUi.modelQuery = ev.target.value;
+    store.update(() => {});
+  });
+  wireLocalPick("model-region", "modelRegion");
+  root.querySelectorAll("[data-model-delete]").forEach((btn) => {
+    btn.addEventListener("click", () => mutate("model.delete", { packId: btn.dataset.modelDelete }));
+  });
+  root.querySelectorAll("[data-model-pin]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const p = state.models.packs.find((x) => x.id === btn.dataset.modelPin);
+      if (p) mutate("model.setPinned", { packId: p.id, pinned: !p.pinnedInRam });
+    });
+  });
+
+  wireStyleEvents(root, state, localUi, cleanups);
+
+  // Settings
+  root.querySelectorAll("[data-settings-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      localUi.settingsTab = btn.dataset.settingsTab;
+      localUi.lastRoute = "settings";
+      store.update((s) => { s.activeRoute = "settings"; });
+    });
+  });
+  wirePermissionControls(root, localUi);
+  root.querySelector("#clipboard-delay-slider")?.addEventListener("input", (ev) => {
+    const clipboardRestoreMs = Number(ev.target.value);
+    store.holdUi({ clipboardRestoreMs });
+    rpc("ui.setPreferences", { clipboardRestoreMs });
+  });
+  root.querySelector('[data-action="toggle-avoid-bt"]')?.addEventListener("click", () => {
+    const st = store.getState();
+    const cur = (st.ui.micPolicy || st.audio.micPolicy || "prefer_non_bluetooth") === "prefer_non_bluetooth";
+    const micPolicy = cur ? "system_default" : "prefer_non_bluetooth";
+    setUiPref({ micPolicy });
+    store.update((s) => { s.audio.micPolicy = micPolicy; });
+  });
+  root.querySelector('[data-action="toggle-launch-at-login"]')?.addEventListener("click", () => {
+    const next = !store.getState().ui.launchAtLogin;
+    mutate("system.setLaunchAtLogin", { enabled: next }, {
+      optimistic: (s) => { s.ui.launchAtLogin = next; },
+    });
+  });
+  root.querySelector("#mic-device-select")?.addEventListener("change", (ev) => {
+    const micId = ev.target.value;
+    mutate("audio.selectMic", { micId }, { optimistic: (s) => { s.audio.selectedMicId = micId; } });
+  });
+  const micMeter = root.querySelector("#settings-mic-meter");
+  if (micMeter) mountMeter(micMeter, 12, state.dictation.phase, localUi, cleanups);
+  root.querySelectorAll("[data-set-dir]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const dir = btn.dataset.setDir;
+      setUiPref({ uiDirection: dir, uiLocale: dir === "rtl" ? "fa" : "en" });
+    });
+  });
+
+  // Settings > Shortcuts
+  root.querySelector("#platform-preview-select")?.addEventListener("change", (ev) => {
+    store.update((s) => { s.platform = ev.target.value; });
+  });
+  const recorderHost = root.querySelector("#active-shortcut-recorder");
+  if (recorderHost) {
+    // The recorder saves `{ ...binding }` back, so it gets the stored binding, not the short display label
+    cleanups.push(mountShortcutRecorder(recorderHost, selectedShortcut(state, localUi), {
+      platform: state.platform,
+      onSave: (updated) => {
+        mutate("shortcut.save", updated).then((r) => {
+          if (r !== undefined) store.pushToast(`Saved ${updated.displayLabel}`, "success");
+        });
+      },
+      onBeginCapture: (actionId) => rpc("shortcut.beginCapture", { actionId }),
+      onEndCapture: () => rpc("shortcut.endCapture", {}),
+      onWaylandPortal: (actionId) => rpc("shortcut.openWaylandPortal", { actionId }),
+    }));
+  }
+  wireLocalPick("select-action", "selectedActionId");
+
+  // Settings > Profiles
+  wireLocalPick("select-profile", "selectedProfileId");
+  root.querySelectorAll("[data-profile-toggle]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const [pid, key] = btn.dataset.profileToggle.split(":");
+      const prof = state.profiles.find((p) => p.id === pid);
+      if (!prof) return;
+      mutate("profile.upsert", { ...prof, cleanup: { ...prof.cleanup, [key]: !prof.cleanup[key] } });
+    });
+  });
+  root.querySelectorAll("[data-profile-spoken-punct]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const pid = btn.dataset.profileSpokenPunct;
+      const prof = state.profiles.find((p) => p.id === pid);
+      if (!prof) return;
+      const current = Boolean(prof.cleanup?.spokenPunctuationEnabled);
+      mutate("profile.upsert", { ...prof, cleanup: { ...prof.cleanup, spokenPunctuationEnabled: !current } });
+    });
+  });
+  root.querySelectorAll("[data-profile-injection]").forEach((sel) => {
+    sel.addEventListener("change", (ev) => {
+      const prof = state.profiles.find((p) => p.id === sel.dataset.profileInjection);
+      if (prof) mutate("profile.upsert", { ...prof, injectionMode: ev.target.value });
+    });
+  });
+  root.querySelector('[data-action="toggle-rewrite"]')?.addEventListener("click", () => {
+    const nextEnabled = !store.getState().rewriteConfig.enabled;
+    localUi.rewriteTest = null;
+    localUi.rewriteTestSeq = (localUi.rewriteTestSeq || 0) + 1;
+    mutate("rewrite.setConfig", { enabled: nextEnabled }, {
+      optimistic: (s) => { s.rewriteConfig.enabled = nextEnabled; },
+    });
+  });
+  root.querySelectorAll("[data-rewrite-field]").forEach((inp) => {
+    inp.addEventListener("change", (ev) => {
+      const field = inp.dataset.rewriteField;
+      const value = ev.target.value;
+      localUi.rewriteTest = null;
+      localUi.rewriteTestSeq = (localUi.rewriteTestSeq || 0) + 1;
+      mutate("rewrite.setConfig", { [field]: value }, {
+        optimistic: (s) => { s.rewriteConfig[field] = value; },
+      });
+    });
+  });
+  root.querySelector('[data-action="test-rewrite"]')?.addEventListener("click", async () => {
+    const seq = (localUi.rewriteTestSeq || 0) + 1;
+    localUi.rewriteTestSeq = seq;
+    localUi.rewriteTest = { status: "testing" };
+    store.update(() => {});
+    const { endpoint, model } = store.getState().rewriteConfig;
+    try {
+      const res = await rpc("rewrite.test", { endpoint, model });
+      if (localUi.rewriteTestSeq !== seq) return;
+      if (res?.ok) {
+        localUi.rewriteTest = {
+          status: "ok",
+          latencyMs: typeof res.latencyMs === "number" ? Math.round(res.latencyMs) : null,
+          reply: typeof res.reply === "string" ? res.reply : "",
+        };
+      } else {
+        localUi.rewriteTest = { status: "error", error: res?.error || "Failed" };
+      }
+    } catch (err) {
+      if (localUi.rewriteTestSeq !== seq) return;
+      localUi.rewriteTest = { status: "error", error: err?.message || "Failed" };
+    }
+    store.update(() => {});
+  });
+
+  // Settings > Vocabulary
+  wireLocalPick("dict-tab", "dictTab");
+  root.querySelector('[data-action="seed-dict-example"]')?.addEventListener("click", () => {
+    mutate("dictionary.upsertTerm", {
+      spoken: "graph q l",
+      replacement: "GraphQL",
+      scopeProfileId: "all",
+      caseSensitive: false,
+      wholeWord: true,
+    });
+  });
+  root.querySelector("#dict-term-form")?.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const fd = new FormData(ev.target);
+    mutate("dictionary.upsertTerm", {
+      spoken: String(fd.get("spoken") || "").trim(),
+      replacement: String(fd.get("replacement") || "").trim(),
+      scopeProfileId: String(fd.get("scope") || "all"),
+      caseSensitive: false,
+      wholeWord: true,
+    });
+  });
+  root.querySelectorAll("[data-del-term]").forEach((btn) => {
+    btn.addEventListener("click", () => mutate("dictionary.deleteTerm", { id: btn.dataset.delTerm }));
+  });
+  root.querySelector("#snippet-form")?.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const fd = new FormData(ev.target);
+    mutate("dictionary.upsertSnippet", {
+      trigger: String(fd.get("trigger") || "").trim(),
+      template: String(fd.get("template") || "").trim(),
+      enabled: true,
+    });
+  });
+  root.querySelectorAll("[data-del-snippet]").forEach((btn) => {
+    btn.addEventListener("click", () => mutate("dictionary.deleteSnippet", { id: btn.dataset.delSnippet }));
+  });
+}
+
+function wireStyleEvents(root, state, localUi, cleanups) {
+  const liveHudHost = root.querySelector("#appearance-live-hud");
+  if (liveHudHost) cleanups.push(mountHud(liveHudHost, { isPreview: true }));
+
+  root.querySelectorAll("[data-set-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => selectPreset(btn.dataset.setPreset));
+  });
+  root.querySelector('[data-action="preview-live-hud"]')?.addEventListener("click", () => setHudVisible(true));
+  root.querySelector('[data-action="simulate-speech"]')?.addEventListener("click", () => toggleDictation());
+
+  // Appearance
+  root.querySelectorAll("[data-set-theme]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      setUiPref({ theme: btn.dataset.setTheme });
+    });
+  });
+  root.querySelectorAll("[data-set-accent]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      store.releaseUiHold();
+      setUiPref({ accent: btn.dataset.setAccent });
+    });
+  });
+  root.querySelector("#custom-hue-slider")?.addEventListener("input", (ev) => {
+    // Paint locally first: a live backend answers asynchronously and must not snap the thumb back on release
+    const customAccentHsl = { h: Number(ev.target.value), ...STUDIO_HUE_SL };
+    store.holdUi({ accent: "custom", customAccentHsl });
+    rpc("ui.setPreferences", { accent: "custom", customAccentHsl });
+  });
+  root.querySelectorAll("[data-set-density]").forEach((btn) => {
+    btn.addEventListener("click", () => setUiPref({ density: btn.dataset.setDensity }));
+  });
+  root.querySelectorAll("[data-set-motion]").forEach((btn) => {
+    btn.addEventListener("click", () => setUiPref({ motion: btn.dataset.setMotion }));
+  });
+  root.querySelectorAll("[data-toggle-pref]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.togglePref;
+      const nextVal = !store.getState().ui[key];
+      setUiPref({ [key]: nextVal });
+      if (key === "earconsEnabled" && nextVal) {
+        playEarcon("start", { enabled: true, volume: store.getState().ui.earconsVolume });
+      }
+    });
+  });
+
+  // Customize
+  const syncCustomPreset = (cfg) => {
+    const mapped = CUSTOM_BASE_TO_PRESET[cfg.base] || "glass-pill";
+    setUiPref({ preset: mapped });
+  };
+  root.querySelector('[data-action="toggle-custom-hud"]')?.addEventListener("click", () => {
+    const nextEnabled = !store.getState().customHud.enabled;
+    const res = store.setCustomHud(null, { enabled: nextEnabled });
+    syncCustomHudToBackend(res, { immediate: true });
+    if (nextEnabled) syncCustomPreset(res.config);
+  });
+  root.querySelectorAll("[data-custom-base]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const res = store.setCustomHud({ base: btn.dataset.customBase }, { enabled: true });
+      syncCustomHudToBackend(res, { immediate: true });
+      syncCustomPreset(res.config);
+    });
+  });
+  root.querySelectorAll("[data-custom-border]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const res = store.setCustomHud({ border: btn.dataset.customBorder }, { enabled: true });
+      syncCustomHudToBackend(res, { immediate: true });
+    });
+  });
+  root.querySelectorAll("[data-custom-wave]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const res = store.setCustomHud({ waveform: btn.dataset.customWave }, { enabled: true });
+      syncCustomHudToBackend(res, { immediate: true });
+    });
+  });
+  root.querySelectorAll("[data-custom-range]").forEach((inp) => {
+    const apply = (ev, immediate) => {
+      const key = inp.dataset.customRange;
+      const rawVal = Number(ev.target.value);
+      const val = key === "opacity" ? rawVal / 100 : rawVal;
+      const res = store.setCustomHud({ [key]: val }, { enabled: true });
+      syncCustomHudToBackend(res, { immediate });
+    };
+    inp.addEventListener("input", (ev) => apply(ev, false));
+    inp.addEventListener("change", (ev) => apply(ev, true));
+  });
+  root.querySelectorAll("[data-custom-module]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.customModule;
+      const cur = Boolean(store.getState().customHud.config.modules[key]);
+      const res = store.setCustomHud({ modules: { [key]: !cur } }, { enabled: true });
+      syncCustomHudToBackend(res, { immediate: true });
+    });
+  });
+  root.querySelector('[data-action="reset-custom-hud"]')?.addEventListener("click", () => {
+    const res = store.resetCustomHud();
+    syncCustomHudToBackend(res, { immediate: true });
+    syncCustomPreset(res.config);
+    store.pushToast("HUD reset", "info");
+  });
+  root.querySelector('[data-action="copy-custom-json"]')?.addEventListener("click", () => {
+    const json = exportCustomHudJson(store.getState().customHud.config);
+    navigator.clipboard?.writeText(json).catch(() => {});
+    store.pushToast("Copied JSON", "success");
+  });
+  root.querySelectorAll('[data-action="toggle-custom-import"]').forEach((btn) => {
+    btn.addEventListener("click", () => {
+      localUi.customImportOpen = !localUi.customImportOpen;
+      if (localUi.customImportOpen && !localUi.customImportText) {
+        localUi.customImportText = exportCustomHudJson(store.getState().customHud.config);
+      }
+      store.update(() => {});
+    });
+  });
+  root.querySelector("#custom-hud-import-text")?.addEventListener("input", (ev) => {
+    localUi.customImportText = ev.target.value;
+  });
+  root.querySelector('[data-action="apply-custom-import"]')?.addEventListener("click", () => {
+    try {
+      const res = store.importCustomHudJson(localUi.customImportText);
+      syncCustomHudToBackend(res, { immediate: true });
+      syncCustomPreset(res.config);
+      localUi.customImportOpen = false;
+      store.pushToast("HUD imported", "success");
+    } catch (err) {
+      store.pushToast(`Invalid JSON: ${err.message}`, "error");
+    }
+  });
+}
+
+function wireOnboardingEvents(onboardRoot, state, localUi, cleanups, onboardSim) {
+  const hudEl = onboardRoot.querySelector("#onboard-live-hud");
+  if (hudEl) cleanups.push(mountHud(hudEl, { isPreview: true }));
+
+  wirePermissionControls(onboardRoot, localUi);
+  wireDownloadControls(onboardRoot);
+  wireErrorBannerEvents(onboardRoot, localUi, { closeOnboarding: true });
+
+  onboardRoot.querySelectorAll("[data-set-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => selectPreset(btn.dataset.setPreset));
+  });
+  onboardRoot.querySelector('[data-action="preview-live-hud"]')?.addEventListener("click", () => setHudVisible(true));
+
+  // With no language installed the test plays a simulation instead of opening the microphone
+  onboardRoot.querySelector('[data-action="simulate-speech"]')?.addEventListener("click", () => {
+    if (countInstalledPacks(store.getState()) > 0) toggleDictation();
+    else if (onboardSim.isActive()) onboardSim.stop(true);
+    else onboardSim.start();
+  });
+
+  const goToStep = (step) => {
+    onboardSim.stop(true);
+    localUi.onboardingStep = Math.max(1, Math.min(3, step));
+    store.update(() => {});
+  };
+  onboardRoot.querySelector("[data-onboard-goto]")?.addEventListener("click", (ev) => {
+    goToStep(Number(ev.currentTarget.dataset.onboardGoto));
+  });
+  onboardRoot.querySelector("[data-onboard-prev]")?.addEventListener("click", () => goToStep(localUi.onboardingStep - 1));
+  onboardRoot.querySelector("[data-onboard-next]")?.addEventListener("click", () => goToStep(localUi.onboardingStep + 1));
+  onboardRoot.querySelector("[data-onboard-close]")?.addEventListener("click", () => {
+    onboardSim.stop(true);
+    store.update((s) => { s.showOnboarding = false; });
+  });
+  onboardRoot.querySelector("[data-onboard-finish]")?.addEventListener("click", () => {
+    onboardSim.stop(true);
+    mutate("onboarding.complete", { completed: true }, {
+      optimistic: (s) => { s.showOnboarding = false; s.onboardingCompleted = true; },
+    }).then((r) => {
+      if (r !== undefined) store.pushToast(`${BRAND.name} is ready`, "success");
+    });
+  });
+}
+
+/* ==========================================================================
+   File queue + transcript export
+   ========================================================================== */
+function addQueuedJobs(ids, names) {
+  if (!ids.length) return;
+  store.update((s) => {
+    ids.forEach((jobId, i) => {
+      const rawName = names[i] ? String(names[i]) : "";
+      const cleanName = rawName ? (rawName.split(/[\\/]/).pop() || rawName) : String(jobId);
+      const existing = s.fileJobs.find((j) => j.id === jobId);
+      if (existing) {
+        if (!existing.filename || existing.filename === existing.id) {
+          existing.filename = cleanName;
+        }
+        return;
+      }
+      s.fileJobs.unshift({ id: jobId, filename: cleanName, status: "queued", progress: 0, words: [] });
+    });
+  });
+}
+
+async function handleBrowserFiles(fileList, lang) {
+  const files = [...(fileList || [])].filter(Boolean);
+  if (!files.length) return;
+  if (store.getState().connectionMode === "http") {
+    const uploadedPaths = [];
+    for (const file of files) {
+      try {
+        const res = await fetch("/api/upload-audio", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/octet-stream",
+            "X-Bloodhush-Upload": "1",
+            "X-Filename": encodeURIComponent(file.name || "audio.wav"),
+          },
+          body: file,
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        const path = data?.path || data?.stagedPath;
+        if (!path) throw new Error("Missing upload path");
+        uploadedPaths.push(path);
+      } catch (err) {
+        store.pushToast(`Upload failed for ${file.name || "audio"}: ${err.message}`, "error");
+      }
+    }
+    if (uploadedPaths.length) {
+      await enqueueFiles(uploadedPaths, lang);
+    }
+    return;
+  }
+  await enqueueFiles(files.map((f) => f.name), lang);
+}
+
+async function enqueueFiles(paths, lang) {
+  const res = await mutate("file.enqueue", { paths, lang });
+  addQueuedJobs(Array.isArray(res?.jobIds) ? res.jobIds : [], paths);
+}
+
+function durSec(item) {
+  return (typeof item.durationMs === "number" ? item.durationMs : (item.durationSec || 0) * 1000) / 1000;
+}
+
+async function exportTranscript(item, format) {
+  if (hasNativeBridge() || getTransportMode() === "native") {
+    try {
+      const res = await rpc("history.export", { id: item.id, format, saveDialog: true });
+      if (res && !res.cancelled) {
+        store.pushToast(`Exported .${format}`, "success");
+      }
+    } catch (err) {
+      store.pushToast(`Export failed: ${err.message}`, "error");
+    }
+    return;
+  }
+
+  let content = "";
+  let mime = "text/plain;charset=utf-8";
+  const segs = (item.segments?.length ? item.segments : [{ startMs: 0, endMs: item.durationMs || 5000, text: item.cleanedText }])
+    .map((g) => ({ start: (g.startMs ?? (g.start || 0) * 1000) / 1000, end: (g.endMs ?? (g.end || 0) * 1000) / 1000, text: g.text }));
+
+  if (format === "txt") {
+    content = item.cleanedText;
+  } else if (format === "md") {
+    content = `# ${BRAND.name} Transcript (${item.lang.toUpperCase()})\n\n- **Date:** ${new Date(item.createdAtMs || Date.now()).toISOString()}\n- **Profile:** ${item.profileId}\n- **Words:** ${item.wordCount}\n\n${item.cleanedText}\n`;
+    mime = "text/markdown;charset=utf-8";
+  } else if (format === "json") {
+    content = JSON.stringify(item, null, 2);
+    mime = "application/json;charset=utf-8";
+  } else if (format === "srt") {
+    content = segs.map((s, idx) => `${idx + 1}\n${fmtSrtTime(s.start)} --> ${fmtSrtTime(s.end)}\n${s.text}\n`).join("\n");
+  } else if (format === "vtt") {
+    content = "WEBVTT\n\n" + segs.map((s) => `${fmtVttTime(s.start)} --> ${fmtVttTime(s.end)}\n${s.text}\n`).join("\n");
+  }
+
+  rpc("history.export", { id: item.id, format }).catch(() => {});
+
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${BRAND.exportPrefix}-${item.id}.${format}`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  store.pushToast(`Exported .${format}`, "success");
+}
+
+function fmtSrtTime(sec) {
+  const ms = Math.round((sec || 0) * 1000);
+  const h = String(Math.floor(ms / 3600000)).padStart(2, "0");
+  const m = String(Math.floor((ms % 3600000) / 60000)).padStart(2, "0");
+  const s = String(Math.floor((ms % 60000) / 1000)).padStart(2, "0");
+  const r = String(ms % 1000).padStart(3, "0");
+  return `${h}:${m}:${s},${r}`;
+}
+
+function fmtVttTime(sec) {
+  return fmtSrtTime(sec).replace(",", ".");
+}

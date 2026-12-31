@@ -1,0 +1,807 @@
+/// Local persistent store for Bloodhush (`app.bloodhush.desktop`).
+/// Narrow capabilities (`caps: [.Fs]`, zero `std.Unsafe`), testable in memory via `std.sys.MemFs`.
+/// Uses atomic temp-write + rename for `settings.json` and `history.ndjson` (zero external deps).
+namespace core_store
+
+pub const SETTINGS_FILENAME: str = "settings.json"
+pub const HISTORY_FILENAME: str = "history.ndjson"
+pub const CORRUPT_BACKUP_SUFFIX: str = ".corrupt"
+
+@derive(Eq, Show)
+pub enum StoreError {
+    Io { path: str, message: str }
+    CorruptData { path: str, detail: str }
+    NotFound { id: str }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct PersistedSettings {
+    @std.Json(rename_all: "camelCase") pub schema_version: str = core_protocol.SCHEMA_VERSION
+    pub onboarding_completed: bool = false
+    pub active_lang_setting: str = "auto"
+    pub selected_mic_id: str = "default"
+    pub pinned_model_ids: Vec<str> = []
+    pub ui: core_protocol.UiPreferences = core_protocol.UiPreferences {}
+    pub custom_hud: core_protocol.CustomHudState = core_protocol.CustomHudState {}
+    pub rewrite_config: core_protocol.RewriteConfig = core_protocol.RewriteConfig {}
+    pub asr: core_protocol.AsrConfig = core_protocol.AsrConfig {}
+    pub shortcuts: Vec<core_protocol.KeyBinding> = []
+    pub profiles: Vec<core_protocol.ContextProfile> = []
+    pub dictionary: Vec<core_protocol.DictionaryTerm> = []
+    pub snippets: Vec<core_protocol.VoiceSnippet> = []
+}
+
+pub fn PersistedSettings.defaults(platform: core_protocol.Platform) -> PersistedSettings {
+    PersistedSettings {
+        schema_version: core_protocol.SCHEMA_VERSION
+        onboarding_completed: false
+        active_lang_setting: "auto"
+        selected_mic_id: "default"
+        pinned_model_ids: []
+        ui: core_protocol.UiPreferences.defaults()
+        custom_hud: core_protocol.CustomHudState {}
+        rewrite_config: core_protocol.RewriteConfig {}
+        asr: core_protocol.AsrConfig {}
+        shortcuts: core_shortcuts.default_bindings(platform, false)
+        profiles: core_context.default_profiles()
+        dictionary: []
+        snippets: []
+    }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct HistoryQuery {
+    @std.Json(rename_all: "camelCase", omit_empty: true) pub q: Option<str> = .None
+    @std.Json(omit_empty: true) pub source: Option<str> = .None
+    @std.Json(omit_empty: true) pub lang: Option<str> = .None
+    @std.Json(omit_empty: true) pub profile_id: Option<str> = .None
+    pub starred_only: bool = false
+    pub limit: u64 = 50u64
+    @std.Json(omit_empty: true) pub cursor: Option<str> = .None
+}
+
+@derive(std.Json, Eq, Show)
+pub struct HistoryPage {
+    @std.Json(rename_all: "camelCase") pub items: Vec<core_protocol.TranscriptRecord> = []
+    pub total_matched: u64 = 0u64
+    @std.Json(omit_empty: true) pub next_cursor: Option<str> = .None
+}
+
+@derive(Eq, Show)
+pub struct HistoryLoadReport {
+    pub records: Vec<core_protocol.TranscriptRecord> = []
+    pub corrupt_lines_skipped: u64 = 0u64
+}
+
+/// Strictly read-only inspection result for `LocalStore.open_readonly` (used by `--doctor`).
+@derive(Eq, Show)
+pub struct ReadonlyStoreStatus {
+    pub dir_exists: bool = false
+    pub settings_exists: bool = false
+    pub settings_valid: bool = false
+    pub settings_corrupt: bool = false
+    pub settings_error: Option<str> = .None
+    pub settings: PersistedSettings
+    pub history_exists: bool = false
+    pub history_count: u64 = 0u64
+    pub corrupt_history_lines: u64 = 0u64
+    pub io_error: Option<str> = .None
+}
+
+/// Capability service abstracting persistent storage so callers can swap real Fs or test doubles.
+pub service StoreService {
+    fn load_settings(data_dir: str, platform: core_protocol.Platform) -> PersistedSettings fails { StoreError }
+    fn save_settings(data_dir: str, settings: PersistedSettings) fails { StoreError }
+    fn load_history(data_dir: str) -> HistoryLoadReport fails { StoreError }
+    fn save_history(data_dir: str, records: [core_protocol.TranscriptRecord]) fails { StoreError }
+}
+
+priv fn map_io_err(path: str, e: std.sys.IoError) -> StoreError {
+    StoreError.Io { path: path.clone(), message: "$e" }
+}
+
+/// Atomically write UTF-8 text via `<dest>.tmp` followed by `std.sys.Fs.rename`.
+pub fn atomic_write_text(dest_path: str, content: str) needs { std.sys.Fs } fails { StoreError } {
+    let parent = std.path.parent(dest_path) ?? "."
+    if parent != "" && parent != "." {
+        std.sys.Fs.make_dir_all(parent) catch {
+            e => fail map_io_err(parent, e)
+        }
+    }
+    let tmp_path = "${dest_path}.tmp"
+    std.sys.Fs.write(tmp_path, std.bytes.of_str(content)) catch {
+        e => fail map_io_err(tmp_path, e)
+    }
+    std.sys.Fs.rename(tmp_path, dest_path) catch {
+        e => fail map_io_err(dest_path, e)
+    }
+}
+
+priv fn read_text_if_exists(path: str) -> Option<str> needs { std.sys.Fs } fails { StoreError } {
+    let present = std.sys.Fs.exists(path) catch {
+        e => fail map_io_err(path, e)
+    }
+    if !present { return .None }
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => fail StoreError.Io { path: path.clone(), message: "$kind" }
+        std.Malformed { at } => fail StoreError.CorruptData { path: path.clone(), detail: "invalid utf-8 at byte $at" }
+    }
+    .Some(text)
+}
+
+/// Load `settings.json` strictly: returns `StoreError.CorruptData` if the file is malformed.
+pub fn load_settings_strict(
+    data_dir: str,
+    platform: core_protocol.Platform,
+) -> PersistedSettings needs { std.sys.Fs } fails { StoreError } {
+    let path = std.path.join(data_dir, SETTINGS_FILENAME)
+    let .Some(raw) = read_text_if_exists(path)? else {
+        return PersistedSettings.defaults(platform)
+    }
+    let parsed = std.json.decode<PersistedSettings>(raw) catch {
+        std.json.Bad { at, expected, .. } => fail StoreError.CorruptData { path, detail: "json error at $at: expected $expected" }
+    }
+    parsed
+}
+
+/// Load `settings.json` with corruption recovery: if malformed, moves the broken file to
+/// `settings.json.corrupt` and returns clean defaults (plus `recovered = true`).
+pub fn load_settings_or_recover(
+    data_dir: str,
+    platform: core_protocol.Platform,
+) -> (PersistedSettings, bool) needs { std.sys.Fs } fails { StoreError } {
+    let path = std.path.join(data_dir, SETTINGS_FILENAME)
+    let .Some(raw) = read_text_if_exists(path)? else {
+        return (PersistedSettings.defaults(platform), false)
+    }
+    try {
+        let parsed = std.json.decode<PersistedSettings>(raw)?
+        (parsed, false)
+    } catch {
+        std.json.Bad { .. } => {
+            let backup = "${path}${CORRUPT_BACKUP_SUFFIX}"
+            std.sys.Fs.rename(path, backup) catch {
+                e => fail map_io_err(backup, e)
+            }
+            (PersistedSettings.defaults(platform), true)
+        }
+    }
+}
+
+pub fn save_settings_fs(data_dir: str, settings: PersistedSettings) needs { std.sys.Fs } fails { StoreError } {
+    let path = std.path.join(data_dir, SETTINGS_FILENAME)
+    let encoded = std.json.encode<PersistedSettings>(settings)
+    atomic_write_text(path, encoded)?
+}
+
+/// Load `history.ndjson`, parsing one `TranscriptRecord` per non-empty line and sorting
+/// newest-first by `created_at_ms` (compatible with both 0.1.0 newest-first rewrites and
+/// 1.0.0 O(1) chronological appends).
+/// Malformed lines are skipped and counted in `corrupt_lines_skipped` so one damaged record
+/// never wipes the user's dictation history.
+pub fn load_history_fs(data_dir: str) -> HistoryLoadReport needs { std.sys.Fs } fails { StoreError } {
+    let path = std.path.join(data_dir, HISTORY_FILENAME)
+    let .Some(raw) = read_text_if_exists(path)? else {
+        return HistoryLoadReport {}
+    }
+    let records: Vec<core_protocol.TranscriptRecord> = []
+    let corrupt: u64 = 0u64
+    for line in raw.lines() {
+        let trimmed = line.trim()
+        if trimmed == "" { continue }
+        try {
+            let rec = std.json.decode<core_protocol.TranscriptRecord>(trimmed)?
+            records.push(move rec)
+        } catch {
+            std.json.Bad { .. } => { corrupt += 1u64 }
+        }
+    }
+    records.sort_by { a, b =>
+        if a.created_at_ms > b.created_at_ms {
+            Ordering.Less
+        } else if a.created_at_ms < b.created_at_ms {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    }
+    HistoryLoadReport { records, corrupt_lines_skipped: corrupt }
+}
+
+/// Append a single `TranscriptRecord` JSON line to `history.ndjson` in O(1) via `OpenHow.Append`.
+pub fn append_history_line_fs(
+    data_dir: str,
+    rec: core_protocol.TranscriptRecord,
+) needs { std.sys.Fs } fails { StoreError } {
+    let path = std.path.join(data_dir, HISTORY_FILENAME)
+    let line = "${std.json.encode<core_protocol.TranscriptRecord>(rec)}\n"
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Append) catch {
+        _ => {
+            let parent = std.path.parent(path) ?? "."
+            if parent != "" && parent != "." {
+                std.sys.Fs.make_dir_all(parent) catch {
+                    e => fail map_io_err(parent, e)
+                }
+            }
+            std.sys.Fs.open(path, std.sys.OpenHow.Append) catch {
+                e => fail map_io_err(path, e)
+            }
+        }
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str(line).view_of()) catch {
+        e => fail map_io_err(path, e)
+    }
+}
+
+pub fn save_history_fs(
+    data_dir: str,
+    records: [core_protocol.TranscriptRecord],
+) needs { std.sys.Fs } fails { StoreError } {
+    let path = std.path.join(data_dir, HISTORY_FILENAME)
+    let out: str = ""
+    for i in 0..records.len {
+        out.push(std.json.encode<core_protocol.TranscriptRecord>(records[i]))
+        out.push("\n")
+    }
+    atomic_write_text(path, out)?
+}
+
+pub layer StoreService.FsLayer: StoreService needs { std.sys.Fs } {
+    fn load_settings(data_dir: str, platform: core_protocol.Platform) -> PersistedSettings fails { StoreError } {
+        load_settings_strict(data_dir, platform)?
+    }
+    fn save_settings(data_dir: str, settings: PersistedSettings) fails { StoreError } {
+        save_settings_fs(data_dir, settings)?
+    }
+    fn load_history(data_dir: str) -> HistoryLoadReport fails { StoreError } {
+        load_history_fs(data_dir)?
+    }
+    fn save_history(data_dir: str, records: [core_protocol.TranscriptRecord]) fails { StoreError } {
+        save_history_fs(data_dir, records)?
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Stateful Store Facade (`LocalStore`)
+// -----------------------------------------------------------------------------
+
+pub struct LocalStore {
+    pub data_dir: str
+    pub settings: PersistedSettings
+    pub history: Vec<core_protocol.TranscriptRecord>
+    pub settings_recovered: bool = false
+    pub corrupt_history_lines: u64 = 0u64
+}
+
+/// Inspect `data_dir` strictly read-only: ZERO `make_dir_all`, ZERO `.corrupt` rename,
+/// and ZERO writes of any kind. Safe for `--doctor` and uninitialized environments.
+pub fn LocalStore.open_readonly(
+    data_dir: str,
+    platform: core_protocol.Platform,
+) -> ReadonlyStoreStatus needs { std.sys.Fs } {
+    let status = ReadonlyStoreStatus {
+        settings: PersistedSettings.defaults(platform)
+    }
+    let dir_present = std.sys.Fs.exists(data_dir) catch {
+        e => {
+            status.io_error = .Some("$e")
+            return status
+        }
+    }
+    if !dir_present {
+        return status
+    }
+    status.dir_exists = true
+
+    let settings_path = std.path.join(data_dir, SETTINGS_FILENAME)
+    let settings_present = std.sys.Fs.exists(settings_path) catch {
+        e => {
+            status.io_error = .Some("$e")
+            false
+        }
+    }
+    if settings_present {
+        status.settings_exists = true
+        try {
+            let raw = std.sys.Fs.read_text(settings_path)?
+            let parsed = std.json.decode<PersistedSettings>(raw)?
+            status.settings = move parsed
+            status.settings_valid = true
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                status.io_error = .Some("$kind")
+            }
+            std.Malformed { at } => {
+                status.settings_corrupt = true
+                status.settings_error = .Some("invalid utf-8 at byte $at")
+            }
+            std.json.Bad { at, expected, .. } => {
+                status.settings_corrupt = true
+                status.settings_error = .Some("json error at $at: expected $expected")
+            }
+        }
+    }
+
+    let hist_path = std.path.join(data_dir, HISTORY_FILENAME)
+    let hist_present = std.sys.Fs.exists(hist_path) catch {
+        e => {
+            if status.io_error is .None {
+                status.io_error = .Some("$e")
+            }
+            false
+        }
+    }
+    if hist_present {
+        status.history_exists = true
+        try {
+            let raw = std.sys.Fs.read_text(hist_path)?
+            let valid_count: u64 = 0u64
+            let corrupt_count: u64 = 0u64
+            for line in raw.lines() {
+                let trimmed = line.trim()
+                if trimmed == "" { continue }
+                try {
+                    let _ = std.json.decode<core_protocol.TranscriptRecord>(trimmed)?
+                    valid_count += 1u64
+                } catch {
+                    std.json.Bad { .. } => { corrupt_count += 1u64 }
+                }
+            }
+            status.history_count = valid_count
+            status.corrupt_history_lines = corrupt_count
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                if status.io_error is .None {
+                    status.io_error = .Some("$kind")
+                }
+            }
+            std.Malformed { .. } => {
+                status.corrupt_history_lines = 1u64
+            }
+        }
+    }
+
+    status
+}
+
+/// Open the local store under `data_dir`. Creates `data_dir` if absent, recovers corrupt
+/// `settings.json` into `settings.json.corrupt`, and skips corrupt NDJSON history lines.
+pub fn LocalStore.open(
+    data_dir: str,
+    platform: core_protocol.Platform,
+) -> LocalStore needs { std.sys.Fs } fails { StoreError } {
+    std.sys.Fs.make_dir_all(data_dir) catch {
+        e => fail map_io_err(data_dir, e)
+    }
+    let (settings, recovered) = load_settings_or_recover(data_dir, platform)?
+    let hist = load_history_fs(data_dir)?
+    LocalStore {
+        data_dir: data_dir.clone()
+        settings: move settings
+        history: move hist.records
+        settings_recovered: recovered
+        corrupt_history_lines: hist.corrupt_lines_skipped
+    }
+}
+
+pub fn LocalStore.save_settings(store: LocalStore) needs { std.sys.Fs } fails { StoreError } {
+    save_settings_fs(store.data_dir, store.settings)?
+}
+
+pub fn LocalStore.save_history(store: LocalStore) needs { std.sys.Fs } fails { StoreError } {
+    save_history_fs(store.data_dir, store.history.view_of())?
+}
+
+pub fn LocalStore.set_ui_preferences(
+    mut store: LocalStore,
+    move ui: core_protocol.UiPreferences,
+) needs { std.sys.Fs } fails { StoreError } {
+    store.settings.ui = move ui
+    store.save_settings()?
+}
+
+pub fn LocalStore.set_custom_hud(
+    mut store: LocalStore,
+    move custom_hud: core_protocol.CustomHudState,
+) needs { std.sys.Fs } fails { StoreError } {
+    store.settings.custom_hud = move custom_hud
+    store.save_settings()?
+}
+
+pub fn LocalStore.set_rewrite_config(
+    mut store: LocalStore,
+    move rewrite_config: core_protocol.RewriteConfig,
+) needs { std.sys.Fs } fails { StoreError } {
+    store.settings.rewrite_config = move rewrite_config
+    store.save_settings()?
+}
+
+pub fn LocalStore.set_asr_config(
+    mut store: LocalStore,
+    move asr: core_protocol.AsrConfig,
+) needs { std.sys.Fs } fails { StoreError } {
+    store.settings.asr = move asr
+    store.save_settings()?
+}
+
+pub fn LocalStore.set_shortcuts(
+    mut store: LocalStore,
+    move shortcuts: Vec<core_protocol.KeyBinding>,
+) needs { std.sys.Fs } fails { StoreError } {
+    store.settings.shortcuts = move shortcuts
+    store.save_settings()?
+}
+
+pub fn LocalStore.upsert_profile(
+    mut store: LocalStore,
+    move profile: core_protocol.ContextProfile,
+) needs { std.sys.Fs } fails { StoreError } {
+    let idx: Option<u64> = .None
+    for i in 0..store.settings.profiles.len() {
+        if store.settings.profiles[i].id == profile.id {
+            idx = .Some(i)
+            break
+        }
+    }
+    match idx {
+        .Some(i) => store.settings.profiles[i] = move profile
+        .None => store.settings.profiles.push(move profile)
+    }
+    store.save_settings()?
+}
+
+pub fn LocalStore.set_active_lang(
+    mut store: LocalStore,
+    lang: str,
+) needs { std.sys.Fs } fails { StoreError } {
+    store.settings.active_lang_setting = lang.clone()
+    store.save_settings()?
+}
+
+pub fn LocalStore.set_selected_mic(
+    mut store: LocalStore,
+    mic_id: str,
+) needs { std.sys.Fs } fails { StoreError } {
+    store.settings.selected_mic_id = mic_id.clone()
+    store.save_settings()?
+}
+
+pub fn LocalStore.set_onboarding_completed(
+    mut store: LocalStore,
+    done: bool,
+) needs { std.sys.Fs } fails { StoreError } {
+    store.settings.onboarding_completed = done
+    store.save_settings()?
+}
+
+pub fn LocalStore.set_model_pinned(
+    mut store: LocalStore,
+    pack_id: str,
+    pinned: bool,
+) needs { std.sys.Fs } fails { StoreError } {
+    let i: u64 = 0u64
+    let found = false
+    while i < store.settings.pinned_model_ids.len() {
+        if store.settings.pinned_model_ids[i] == pack_id {
+            found = true
+            if !pinned {
+                let _ = store.settings.pinned_model_ids.remove(i) ?? ""
+            }
+            break
+        }
+        i += 1u64
+    }
+    if pinned && !found {
+        store.settings.pinned_model_ids.push(pack_id.clone())
+    }
+    store.save_settings()?
+}
+
+// -----------------------------------------------------------------------------
+// Dictionary & Snippet CRUD
+// -----------------------------------------------------------------------------
+
+pub fn LocalStore.upsert_term(
+    mut store: LocalStore,
+    move term: core_protocol.DictionaryTerm,
+) needs { std.sys.Fs } fails { StoreError } {
+    let idx: Option<u64> = .None
+    for i in 0..store.settings.dictionary.len() {
+        if store.settings.dictionary[i].id == term.id {
+            idx = .Some(i)
+            break
+        }
+    }
+    match idx {
+        .Some(i) => store.settings.dictionary[i] = move term
+        .None => store.settings.dictionary.push(move term)
+    }
+    store.save_settings()?
+}
+
+pub fn LocalStore.delete_term(
+    mut store: LocalStore,
+    id: str,
+) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let before = store.settings.dictionary.len()
+    store.settings.dictionary.retain { t => t.id != id }
+    if store.settings.dictionary.len() < before {
+        store.save_settings()?
+        return true
+    }
+    false
+}
+
+pub fn LocalStore.upsert_snippet(
+    mut store: LocalStore,
+    move snippet: core_protocol.VoiceSnippet,
+) needs { std.sys.Fs } fails { StoreError } {
+    let idx: Option<u64> = .None
+    for i in 0..store.settings.snippets.len() {
+        if store.settings.snippets[i].id == snippet.id {
+            idx = .Some(i)
+            break
+        }
+    }
+    match idx {
+        .Some(i) => store.settings.snippets[i] = move snippet
+        .None => store.settings.snippets.push(move snippet)
+    }
+    store.save_settings()?
+}
+
+pub fn LocalStore.delete_snippet(
+    mut store: LocalStore,
+    id: str,
+) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let before = store.settings.snippets.len()
+    store.settings.snippets.retain { s => s.id != id }
+    if store.settings.snippets.len() < before {
+        store.save_settings()?
+        return true
+    }
+    false
+}
+
+// -----------------------------------------------------------------------------
+// History CRUD, Multi-Token Scored Search, Pagination & Export
+// -----------------------------------------------------------------------------
+
+pub fn LocalStore.append_transcript(
+    mut store: LocalStore,
+    move rec: core_protocol.TranscriptRecord,
+) needs { std.sys.Fs } fails { StoreError } {
+    // O(1) single-line append to `history.ndjson` before updating in-memory newest-first order.
+    append_history_line_fs(store.data_dir, rec)?
+    let next: Vec<core_protocol.TranscriptRecord> = Vec.with_capacity(store.history.len() + 1u64)
+    next.push(move rec)
+    let old = std.mem.replace(mut store.history, [])
+    next.append_move(move old)
+    store.history = move next
+}
+
+pub fn LocalStore.get_transcript(
+    store: LocalStore,
+    id: str,
+) -> core_protocol.TranscriptRecord fails { StoreError } {
+    for r in store.history {
+        if r.id == id {
+            return r.clone()
+        }
+    }
+    fail StoreError.NotFound { id: id.clone() }
+}
+
+pub fn LocalStore.toggle_star(
+    mut store: LocalStore,
+    id: str,
+) -> bool needs { std.sys.Fs } fails { StoreError } {
+    for i in 0..store.history.len() {
+        if store.history[i].id == id {
+            let next_val = !store.history[i].starred
+            store.history[i].starred = next_val
+            store.save_history()?
+            return next_val
+        }
+    }
+    fail StoreError.NotFound { id: id.clone() }
+}
+
+pub fn LocalStore.delete_transcript(
+    mut store: LocalStore,
+    id: str,
+) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let before = store.history.len()
+    store.history.retain { r => r.id != id }
+    if store.history.len() < before {
+        store.save_history()?
+        return true
+    }
+    false
+}
+
+pub fn LocalStore.export_transcript_text(
+    store: LocalStore,
+    id: str,
+    format: core_context.ExportFormat,
+) -> str fails { StoreError } {
+    let rec = store.get_transcript(id)?
+    core_context.export_transcript(rec, format)
+}
+
+pub fn LocalStore.export_transcript_file(
+    store: LocalStore,
+    id: str,
+    format: core_context.ExportFormat,
+    dest_path: str,
+) -> str needs { std.sys.Fs } fails { StoreError } {
+    let body = store.export_transcript_text(id, format)?
+    atomic_write_text(dest_path, body)?
+    dest_path.clone()
+}
+
+priv fn split_query_tokens(q: str) -> Vec<str> {
+    let tokens: Vec<str> = []
+    let lowered = std.text.ascii_lower_str(q.trim())
+    if lowered == "" { return tokens }
+    for part in lowered.split(" ") {
+        let t = part.trim()
+        if t != "" {
+            tokens.push(t)
+        }
+    }
+    tokens
+}
+
+priv fn has_word_match(hay: str, tok: str) -> bool {
+    if tok == "" || tok.len() > hay.len() { return false }
+    let pos: u64 = 0u64
+    let n = hay.len()
+    while pos < n {
+        let idx = try { hay.find_from(tok, pos)? } catch { std.NotFound {} => n }
+        if idx >= n { return false }
+        let end_idx = idx + tok.len()
+        if core_context.word_boundary_before(hay, idx) && core_context.word_boundary_after(hay, end_idx) {
+            return true
+        }
+        // Resume at the next scalar, never inside a multi-byte char.
+        pos = idx + 1u64
+        while pos < n && (hay.byte(pos) & 0xC0u8) == 0x80u8 {
+            pos += 1u64
+        }
+    }
+    false
+}
+
+/// Score a transcript record against `tokens` + `phrase` (AND semantics across all tokens).
+/// Returns `.None` if any token fails to match; `.Some(score)` when every token matches.
+priv fn score_record(
+    rec: core_protocol.TranscriptRecord,
+    phrase_lower: str,
+    tokens: [str],
+) -> Option<u64> {
+    if tokens.len == 0u64 {
+        return .Some(if rec.starred { 1u64 } else { 0u64 })
+    }
+    let clean_l = std.text.ascii_lower_str(rec.cleaned_text)
+    let raw_l = std.text.ascii_lower_str(rec.raw_text)
+    let lang_l = std.text.ascii_lower_str(rec.lang)
+    let prof_l = std.text.ascii_lower_str(rec.profile_id)
+
+    let score: u64 = 0u64
+    if phrase_lower != "" && clean_l.contains(phrase_lower) {
+        score += 100u64
+    } else if phrase_lower != "" && raw_l.contains(phrase_lower) {
+        score += 60u64
+    }
+
+    for tok in tokens {
+        let in_clean = clean_l.contains(tok)
+        let in_raw = raw_l.contains(tok)
+        let in_meta = lang_l == tok || prof_l == tok
+        if !in_clean && !in_raw && !in_meta {
+            return .None
+        }
+        if in_clean {
+            score += if has_word_match(clean_l, tok) { 30u64 } else { 15u64 }
+        } else if in_raw {
+            score += if has_word_match(raw_l, tok) { 20u64 } else { 10u64 }
+        } else {
+            score += 8u64
+        }
+    }
+
+    if rec.starred {
+        score += 5u64
+    }
+    .Some(score)
+}
+
+@derive(Copy, Eq)
+priv struct ScoredIdx {
+    idx: u64
+    score: u64
+    created_at_ms: u64
+}
+
+priv fn filter_matches_opt(want: Option<str>, actual: str) -> bool {
+    match want {
+        .None => true
+        .Some(w) => {
+            let wt = w.trim()
+            wt == "" || std.text.ascii_lower_str(wt) == std.text.ascii_lower_str(actual)
+        }
+    }
+}
+
+/// Pure full-text multi-token scored search + filter + cursor pagination over `records`.
+pub fn search_records(
+    records: [core_protocol.TranscriptRecord],
+    query: HistoryQuery,
+) -> HistoryPage {
+    let q_text = match query.q {
+        .Some(s) => s.trim()
+        .None => ""
+    }
+    let phrase_lower = std.text.ascii_lower_str(q_text)
+    let tokens = split_query_tokens(q_text)
+    let has_query = tokens.len() > 0u64
+
+    let matched: Vec<ScoredIdx> = []
+    for i in 0..records.len {
+        let rec = records[i]
+        if query.starred_only && !rec.starred { continue }
+        if !filter_matches_opt(query.source, rec.source) { continue }
+        if !filter_matches_opt(query.lang, rec.lang) { continue }
+        if !filter_matches_opt(query.profile_id, rec.profile_id) { continue }
+
+        if score_record(rec, phrase_lower, tokens.view_of()) is .Some(sc) {
+            matched.push(ScoredIdx { idx: i, score: sc, created_at_ms: rec.created_at_ms })
+        }
+    }
+
+    // Sort: when query has tokens, highest score first then newest timestamp; otherwise newest first.
+    matched.sort_by { a, b =>
+        if has_query && a.score != b.score {
+            if a.score > b.score { Ordering.Less } else { Ordering.Greater }
+        } else if a.created_at_ms != b.created_at_ms {
+            if a.created_at_ms > b.created_at_ms { Ordering.Less } else { Ordering.Greater }
+        } else if a.idx < b.idx {
+            Ordering.Less
+        } else if a.idx > b.idx {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    }
+
+    let total_matched = matched.len()
+    let offset: u64 = match query.cursor {
+        .Some(c) => std.num.parse_u64(c.trim()) ?? 0u64
+        .None => 0u64
+    }
+    let limit = if query.limit == 0u64 { 50u64 } else { query.limit }
+    let start = if offset > total_matched { total_matched } else { offset }
+    let end = if start + limit > total_matched { total_matched } else { start + limit }
+
+    let items: Vec<core_protocol.TranscriptRecord> = Vec.with_capacity(end - start)
+    for j in start..end {
+        items.push(records[matched[j].idx].clone())
+    }
+    let next_cursor: Option<str> = if end < total_matched {
+        .Some("$end")
+    } else {
+        .None
+    }
+
+    HistoryPage {
+        items
+        total_matched
+        next_cursor
+    }
+}
+
+pub fn LocalStore.query_history(store: LocalStore, query: HistoryQuery) -> HistoryPage {
+    search_records(store.history.view_of(), query)
+}

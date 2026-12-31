@@ -1,0 +1,41 @@
+# Shared loopback HTTP URL contract vectors (strict http:// ASCII loopback grammar).
+# Consumed by both Rust (`native/host/src/rewrite.rs`) and Blood (`packages/core_protocol` / `packages/host_ffi`).
+# Format: `ALLOW <url>` or `DENY <url>`. Blank lines and `#` comments are ignored.
+
+# ---- Valid loopback HTTP endpoints (ALLOW) ----
+ALLOW http://127.0.0.1:11434/v1
+ALLOW http://127.0.0.1:11434/v1/
+ALLOW http://127.0.0.1:11434/v1/chat/completions
+ALLOW http://127.0.0.1/v1
+ALLOW http://127.0.0.1
+ALLOW http://localhost:11434/v1
+ALLOW http://localhost/v1
+ALLOW http://[::1]:11434/v1
+ALLOW http://[::1]/v1
+ALLOW http://127.0.0.1:65535/api/v1
+
+# ---- Rejected schemes, remote hosts, spoofing, userinfo, bad ports & syntax (DENY) ----
+DENY https://127.0.0.1:11434/v1
+DENY https://localhost:11434/v1
+DENY https://api.openai.com/v1
+DENY http://example.com/v1
+DENY http://127.0.0.1.evil.com/v1
+DENY http://localhost.evil.com:11434/v1
+DENY http://127.0.0.1:80@evil.com/v1
+DENY http://user@127.0.0.1:11434/v1
+DENY http://[::1]@evil.com/v1
+DENY http://127.0.0.1:80\@evil.com/v1
+DENY http://127.0.0.1:0/v1
+DENY http://127.0.0.1:65536/v1
+DENY http://127.0.0.1:abc/v1
+DENY http://127.0.0.1:/v1
+DENY http://0.0.0.0:11434/v1
+DENY http://169.254.169.254/latest/meta-data
+DENY http://127.0.0.2:11434/v1
+DENY http://127.0.0.1:11434/v1?x=1
+DENY http://127.0.0.1:11434/v1#frag
+DENY http://[::1]evil/v1
+DENY http://127.0.0.1:11434/v1\evil
+DENY http://127.0.0.1:11434/v1 bad
+DENY file:///etc/passwd
+DENY javascript:alert(1)

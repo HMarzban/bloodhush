@@ -1,0 +1,1133 @@
+/// Live `DesktopHost.Live` capability layer backed by `liblede_host.a` (see `asr_live.blood` for
+/// `AsrEngine.Live`). Zero `std.Unsafe`, poll-only C99 boundary.
+namespace host_ffi
+
+// -----------------------------------------------------------------------------
+// Live DesktopHost Layer (`DesktopHost.Live` + `LiveShimCtrl`)
+// -----------------------------------------------------------------------------
+
+/// Reusable 16 KiB scratch buffer size for poll-only OS shim strings.
+pub const SHIM_SCRATCH_BYTES: u64 = 16_384u64
+
+priv struct LiveDownloadMeta {
+    job_key: str
+    native_job_id: u64
+    pack_id: str
+    dest_path: str
+}
+
+priv struct LiveShimState {
+    ctx: Option<ShimCtxHandle>
+    prev_mods: u32
+    hud_visible: bool
+    downloads: Vec<LiveDownloadMeta>
+    next_job_seq: u64
+    scratch: Vec<u8>
+}
+
+priv fn empty_live_shim_state() -> LiveShimState {
+    LiveShimState {
+        ctx: .None
+        prev_mods: 0u32
+        hud_visible: false
+        downloads: []
+        next_job_seq: 0u64
+        scratch: Vec.filled<u8>(SHIM_SCRATCH_BYTES, 0u8)
+    }
+}
+
+priv fn take_shim_scratch(state: std.sync.Shared<std.sync.Mutex<LiveShimState>>) -> Vec<u8> {
+    let buf = state.with_mutex { mut st => std.mem.replace(mut st.scratch, []) }
+    if buf.len() >= SHIM_SCRATCH_BYTES { return buf }
+    Vec.filled<u8>(SHIM_SCRATCH_BYTES, 0u8)
+}
+
+priv fn return_shim_scratch(state: std.sync.Shared<std.sync.Mutex<LiveShimState>>, move buf: Vec<u8>) {
+    if buf.len() == 0u64 { return }
+    let kept = if buf.len() > 131_072u64 {
+        Vec.filled<u8>(SHIM_SCRATCH_BYTES, 0u8)
+    } else {
+        move buf
+    }
+    state.with_mutex { mut st =>
+        if st.scratch.len() == 0u64 {
+            st.scratch = move kept
+        }
+    }
+}
+
+@inline
+priv fn with_ctx<T>(
+    state: std.sync.Shared<std.sync.Mutex<LiveShimState>>,
+    move fallback: T,
+    f: (ShimCtxHandle) -> T,
+) -> T {
+    let .Some(ctx) = state.with_mutex { mut st => st.ctx } else { return fallback }
+    f(ctx)
+}
+
+@inline
+priv fn poll_cstr_retry(
+    state: std.sync.Shared<std.sync.Mutex<LiveShimState>>,
+    call: (mut [u8], mut std.ffi.CSize) -> i32,
+) -> (i32, Option<str>) {
+    let buf = take_shim_scratch(state)
+    let needed = std.ffi.CSize.from_u64(0u64)
+    let rc: i32 = 0i32
+    for attempt in 0..2 {
+        needed = std.ffi.CSize.from_u64(0u64)
+        rc = call(mut buf, mut needed)
+        if rc != LEDE_ERR_BUF_TOO_SMALL || attempt == 1 { break }
+        buf = Vec.filled<u8>(needed.to_u64() + 64u64, 0u8)
+    }
+    let out: Option<str> = if rc > 0i32 || (rc == 0i32 && needed.to_u64() > 0u64) {
+        .Some(cbuf_to_str(buf.view_of(), rc.to_u64()))
+    } else {
+        .None
+    }
+    return_shim_scratch(state, move buf)
+    (rc, out)
+}
+
+/// Route outbound JSON-RPC 2.0 payloads to the minimal WebView target mask by inspecting
+/// top-level `method` and `id` fields (never substring-matching transcript/history bodies).
+pub fn webview_target_for_payload(json_payload: str) -> i32 {
+    let val = std.json.Value.parse(json_payload) catch {
+        std.json.Bad { .. } => return LEDE_TARGET_ALL
+    }
+    if !val.is_object() {
+        return LEDE_TARGET_ALL
+    }
+    if val.get_view("method") is .Some(mv) {
+        if mv.as_str() is .Some(m) {
+            if m == "audio.spectrum" {
+                return LEDE_TARGET_VISIBLE_ONLY
+            }
+        }
+    }
+    if val.get_view("id") is .Some(iv) {
+        if iv.as_str() is .Some(id_s) {
+            if id_s.starts_with("studio-") {
+                return LEDE_TARGET_STUDIO
+            }
+            if id_s.starts_with("hud-") {
+                return LEDE_TARGET_HUD
+            }
+        }
+    }
+    LEDE_TARGET_ALL
+}
+
+/// What a person can do about a download that stopped, from its native error code.
+pub fn download_error_text(code: i32) -> str {
+    match code {
+        LEDE_ERR_NETWORK => "No connection to the download server. Check your internet connection and try again."
+        LEDE_ERR_NO_SPACE => "The disk is full. Free some space and try again."
+        LEDE_ERR_CORRUPT => "The downloaded file was damaged and was deleted. Try again."
+        LEDE_ERR_IO => "The download could not be finished. Try again in a few minutes."
+        _ => "The download could not be finished (code $code)."
+    }
+}
+
+/// Decode a JSON array of file paths returned by `lede_shim_dialog_open_files`.
+pub fn parse_dialog_paths_json(json_str: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if json_str == "" || json_str == "[]" { return out }
+    let val = std.json.Value.parse(json_str) catch { std.json.Bad { .. } => return out }
+    if !val.is_array() { return out }
+    for i in 0..val.len() {
+        if val.at_view(i) is .Some(item) {
+            if item.as_str() is .Some(p) {
+                if p != "" { out.push(p) }
+            }
+        }
+    }
+    out
+}
+
+priv fn parse_audio_devices_json(json_str: str) -> Vec<core_protocol.MicDevice> {
+    let out: Vec<core_protocol.MicDevice> = []
+    if json_str == "" || json_str == "[]" { return out }
+    let val = std.json.Value.parse(json_str) catch { std.json.Bad { .. } => return out }
+    if !val.is_array() { return out }
+    for i in 0..val.len() {
+        let .Some(item) = val.at_view(i) else { continue }
+        let id = match item.get_view("id") {
+            .Some(v) => v.as_str() ?? ""
+            .None => ""
+        }
+        let name = match item.get_view("name") {
+            .Some(v) => v.as_str() ?? id.clone()
+            .None => id.clone()
+        }
+        let is_def = match item.get_view("is_default") {
+            .Some(v) => v.as_bool() ?? false
+            .None => false
+        }
+        let is_bt = match item.get_view("is_bluetooth") {
+            .Some(v) => v.as_bool() ?? false
+            .None => false
+        }
+        if id != "" {
+            out.push(core_protocol.MicDevice { id, name, is_default: is_def, is_bluetooth: is_bt })
+        }
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct UiNavigateParams {
+    route: str
+}
+
+@derive(std.Json)
+priv struct UiNavigateNotif {
+    jsonrpc: str = "2.0"
+    method: str = "ui.navigate"
+    params: UiNavigateParams
+}
+
+/// Read-only, ctx-free host snapshot used by `--doctor` (never calls `init_shim`).
+@derive(Eq, Show)
+pub struct DoctorHostSnapshot {
+    pub platform: core_protocol.Platform
+    pub permissions: core_protocol.PermissionsSnapshot
+    pub codesign_status: i32
+    pub login_item_status: i32
+    pub data_dir: str
+    pub mic_count: u64
+    pub has_non_bt_mic: bool
+}
+
+priv fn permissions_snapshot_for_ctx(ctx: Option<ShimCtxHandle>, plat: core_protocol.Platform) -> core_protocol.PermissionsSnapshot needs { HostRaw } {
+    core_protocol.PermissionsSnapshot {
+        microphone: map_perm_state(HostRaw.shim_perm_status(ctx, LEDE_PERM_MIC))
+        accessibility: map_perm_state(HostRaw.shim_perm_status(ctx, LEDE_PERM_ACCESSIBILITY))
+        input_monitoring: map_perm_state(HostRaw.shim_perm_status(ctx, LEDE_PERM_INPUT_MONITOR))
+        system_audio: map_perm_state(HostRaw.shim_perm_status(ctx, LEDE_PERM_SYSTEM_AUDIO))
+        wayland_global_shortcuts: if plat is core_protocol.Platform.LinuxWayland {
+            core_protocol.PermissionState.Available
+        } else {
+            core_protocol.PermissionState.NotApplicable
+        }
+    }
+}
+
+/// Collect a read-only diagnostic snapshot using ONLY NULL-ctx native shims (zero `init_shim`).
+pub fn doctor_host_snapshot() -> DoctorHostSnapshot needs { HostRaw } {
+    let plat = platform_from_id(HostRaw.shim_platform_id())
+    let permissions = permissions_snapshot_for_ctx(.None, plat)
+    let codesign_status = HostRaw.shim_codesign_status()
+    let login_item_status = HostRaw.shim_login_item_status(.None)
+    let dir_buf = Vec.filled<u8>(1024u64, 0u8)
+    let dir_rc = HostRaw.shim_app_data_dir(.None, mut dir_buf)
+    let data_dir = if dir_rc > 0i32 { cbuf_to_str(dir_buf.view_of(), dir_rc.to_u64()) } else { "" }
+    let dev_buf = Vec.filled<u8>(SHIM_SCRATCH_BYTES, 0u8)
+    let dev_rc = HostRaw.shim_audio_list_devices_json(.None, mut dev_buf)
+    let devices = if dev_rc > 0i32 {
+        parse_audio_devices_json(cbuf_to_str(dev_buf.view_of(), dev_rc.to_u64()))
+    } else {
+        []
+    }
+    let has_non_bt_mic = for d in devices {
+        if !d.is_bluetooth { break true }
+    } else {
+        false
+    }
+    DoctorHostSnapshot {
+        platform: plat
+        permissions
+        codesign_status
+        login_item_status
+        data_dir
+        mic_count: devices.len()
+        has_non_bt_mic
+    }
+}
+
+pub service LiveShimCtrl {
+    fn init_shim(app_id: str, ui_dir: str) -> bool
+    fn prewarm()
+    fn shutdown_shim()
+    fn ping() -> i32
+    fn platform_id() -> i32
+    fn monotonic_ms() -> u64
+    fn pump_events(timeout_ms: u32) -> i32
+    fn poll_ipc_json() -> Option<str>
+    fn poll_tray_cmd() -> Option<u32>
+    fn create_studio_window(width: i32, height: i32, title: str) -> i32
+    fn show_studio(visible: bool) -> i32
+    fn create_hud_window(x: i32, y: i32, width: i32, height: i32) -> i32
+    fn set_hud(visible: bool, click_through: bool, x: i32, y: i32, width: i32, height: i32) -> i32
+    fn tray_init(tooltip: str) -> i32
+    fn http_start(port_hint: u16) -> Option<u16>
+    fn http_stop()
+    fn http_respond(json_payload: str) -> bool
+    fn open_url(url: str) -> bool
+    fn download_start_to_path(url: str, dest_path: str, expected_sha256: Option<str>) -> Option<u64>
+    fn download_poll_raw(job_id: u64) -> LedeDownloadStatusC
+}
+
+priv fn map_perm_state(code: i32) -> core_protocol.PermissionState {
+    match code {
+        LEDE_PERM_GRANTED => core_protocol.PermissionState.Granted
+        LEDE_PERM_DENIED => core_protocol.PermissionState.Denied
+        LEDE_PERM_NOT_REQUIRED => core_protocol.PermissionState.NotRequired
+        _ => core_protocol.PermissionState.NotDetermined
+    }
+}
+
+priv fn clamp_u8_unit(v: f32) -> u8 {
+    if v <= 0.0f32 { return 0u8 }
+    if v >= 1.0f32 { return 255u8 }
+    (v * 255.0f32).to_u8()
+}
+
+pub layer DesktopHost.Live: lede_core.DesktopHost, LiveShimCtrl needs { HostRaw, std.sys.Fs } {
+    let state: std.sync.Shared<std.sync.Mutex<LiveShimState>> = std.sync.Shared.new_mutex(empty_live_shim_state())
+
+    fn init_shim(app_id: str, ui_dir: str) -> bool {
+        provide { std.mem.Arena } {
+            let c_app = std.ffi.CStr.from_str(app_id) catch { std.Malformed { .. } => return false }
+            let c_ui = std.ffi.CStr.from_str(ui_dir) catch { std.Malformed { .. } => return false }
+            let .Some(h) = HostRaw.shim_init(c_app, c_ui) else { return false }
+            let old = state.with_mutex { mut st =>
+                let prev = st.ctx
+                st.ctx = .Some(h)
+                prev
+            }
+            if old is .Some(oh) {
+                HostRaw.shim_shutdown(oh)
+            }
+            true
+        }
+    }
+
+    fn prewarm() {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else { return }
+        let _ = HostRaw.shim_prewarm(ctx)
+    }
+
+    fn shutdown_shim() {
+        let old = state.with_mutex { mut st =>
+            let prev = st.ctx
+            st.ctx = .None
+            st.prev_mods = 0u32
+            prev
+        }
+        if old is .Some(oh) {
+            HostRaw.shim_shutdown(oh)
+        }
+    }
+
+    fn ping() -> i32 {
+        HostRaw.shim_ping()
+    }
+
+    fn platform_id() -> i32 {
+        HostRaw.shim_platform_id()
+    }
+
+    fn monotonic_ms() -> u64 {
+        let s = HostRaw.shim_monotonic_sec()
+        if s <= 0.0 { return 0u64 }
+        (s * 1000.0).to_u64()
+    }
+
+    fn pump_events(timeout_ms: u32) -> i32 {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else { return -1i32 }
+        HostRaw.shim_pump_events(ctx, timeout_ms)
+    }
+
+    fn poll_ipc_json() -> Option<str> {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else { return .None }
+        let (rc, res) = poll_cstr_retry(state) { mut buf, mut needed =>
+            HostRaw.shim_ipc_poll(ctx, mut buf, mut needed)
+        }
+        if rc <= 0i32 { return .None }
+        res
+    }
+
+    fn poll_tray_cmd() -> Option<u32> {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else { return .None }
+        let cmd: u32 = 0u32
+        let rc = HostRaw.shim_tray_poll_command(ctx, mut cmd)
+        if rc == 1i32 { .Some(cmd) } else { .None }
+    }
+
+    fn create_studio_window(width: i32, height: i32, title: str) -> i32 {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else { return LEDE_ERR_INVALID_ARG }
+        provide { std.mem.Arena } {
+            let c_title = std.ffi.CStr.from_str(title) catch { std.Malformed { .. } => return LEDE_ERR_INVALID_ARG }
+            HostRaw.shim_webview_open_studio(ctx, width, height, c_title)
+        }
+    }
+
+    fn show_studio(visible: bool) -> i32 {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else { return LEDE_ERR_INVALID_ARG }
+        HostRaw.shim_webview_show_studio(ctx, if visible { 1i32 } else { 0i32 })
+    }
+
+    fn create_hud_window(x: i32, y: i32, width: i32, height: i32) -> i32 {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else { return LEDE_ERR_INVALID_ARG }
+        HostRaw.shim_webview_open_hud(ctx, x, y, width, height)
+    }
+
+    fn set_hud(visible: bool, click_through: bool, x: i32, y: i32, width: i32, height: i32) -> i32 {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else { return LEDE_ERR_INVALID_ARG }
+        HostRaw.shim_webview_set_hud(
+            ctx,
+            if visible { 1i32 } else { 0i32 },
+            if click_through { 1i32 } else { 0i32 },
+            x,
+            y,
+            width,
+            height,
+        )
+    }
+
+    fn tray_init(tooltip: str) -> i32 {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else { return LEDE_ERR_INVALID_ARG }
+        provide { std.mem.Arena } {
+            let c_tip = std.ffi.CStr.from_str(tooltip) catch { std.Malformed { .. } => return LEDE_ERR_INVALID_ARG }
+            HostRaw.shim_tray_init(ctx, c_tip)
+        }
+    }
+
+    fn http_start(port_hint: u16) -> Option<u16> {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else { return .None }
+        let actual: u16 = 0u16
+        let rc = HostRaw.shim_http_start(ctx, port_hint, mut actual)
+        if rc == LEDE_OK { .Some(actual) } else { .None }
+    }
+
+    fn http_stop() {
+        if (state.with_mutex { mut st => st.ctx }) is .Some(ctx) {
+            let _ = HostRaw.shim_http_stop(ctx)
+        }
+    }
+
+    /// Fulfill a synchronous HTTP 200 `POST /rpc` waiter (id read from the JSON-RPC response).
+    fn http_respond(json_payload: str) -> bool {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else { return false }
+        provide { std.mem.Arena } {
+            let .Some(c_js) = (try std.ffi.CStr.from_str(json_payload)).ok() else { return false }
+            HostRaw.shim_http_respond(ctx, .None, c_js) == LEDE_OK
+        }
+    }
+
+    fn open_url(url: str) -> bool {
+        provide { std.mem.Arena } {
+            let c_url = std.ffi.CStr.from_str(url) catch { std.Malformed { .. } => return false }
+            HostRaw.shim_open_url(c_url) == LEDE_OK
+        }
+    }
+
+    fn download_start_to_path(url: str, dest_path: str, expected_sha256: Option<str>) -> Option<u64> {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else { return .None }
+        provide { std.mem.Arena } {
+            let c_url = std.ffi.CStr.from_str(url) catch { std.Malformed { .. } => return .None }
+            let c_dest = std.ffi.CStr.from_str(dest_path) catch { std.Malformed { .. } => return .None }
+            let c_sha: Option<std.ffi.CStr> = match expected_sha256 {
+                .Some(s) => try { .Some(std.ffi.CStr.from_str(s)?) } catch { std.Malformed { .. } => .None }
+                .None => .None
+            }
+            let job_id: u64 = 0u64
+            let rc = HostRaw.shim_download_start(ctx, c_url, c_dest, c_sha, mut job_id)
+            if rc == LEDE_OK { .Some(job_id) } else { .None }
+        }
+    }
+
+    fn download_poll_raw(job_id: u64) -> LedeDownloadStatusC {
+        let st_out = LedeDownloadStatusC {}
+        if (state.with_mutex { mut st => st.ctx }) is .Some(ctx) {
+            let _ = HostRaw.shim_download_poll(ctx, job_id, mut st_out)
+        }
+        st_out
+    }
+
+    // ---- DesktopHost service methods ----
+
+    fn platform() -> core_protocol.Platform {
+        platform_from_id(HostRaw.shim_platform_id())
+    }
+
+    fn has_altgr_layout() -> bool {
+        false
+    }
+
+    fn app_data_dir() -> str {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else { return ".bloodhush-data" }
+        let buf = Vec.filled<u8>(1024u64, 0u8)
+        let rc = HostRaw.shim_app_data_dir(.Some(ctx), mut buf)
+        if rc <= 0i32 { return ".bloodhush-data" }
+        cbuf_to_str(buf.view_of(), rc.to_u64())
+    }
+
+    fn permissions_status() -> core_protocol.PermissionsSnapshot {
+        with_ctx(state, move core_protocol.PermissionsSnapshot {}) { ctx =>
+            let plat = platform_from_id(HostRaw.shim_platform_id())
+            permissions_snapshot_for_ctx(.Some(ctx), plat)
+        }
+    }
+
+    fn request_permission(kind: str) -> core_protocol.PermissionState {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else {
+            return core_protocol.PermissionState.Unsupported
+        }
+        let pk = match kind {
+            "microphone" => LEDE_PERM_MIC
+            "accessibility" => LEDE_PERM_ACCESSIBILITY
+            "inputMonitoring" => LEDE_PERM_INPUT_MONITOR
+            "systemAudio" => LEDE_PERM_SYSTEM_AUDIO
+            _ => return core_protocol.PermissionState.Unsupported
+        }
+        let rc = HostRaw.shim_perm_request(ctx, pk)
+        map_perm_state(rc)
+    }
+
+    fn open_permission_settings(kind: str) -> bool {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else { return false }
+        let pk = match kind {
+            "microphone" => LEDE_PERM_MIC
+            "accessibility" => LEDE_PERM_ACCESSIBILITY
+            "inputMonitoring" => LEDE_PERM_INPUT_MONITOR
+            "systemAudio" => LEDE_PERM_SYSTEM_AUDIO
+            _ => return false
+        }
+        HostRaw.shim_perm_open_settings(ctx, pk) == LEDE_OK
+    }
+
+    fn list_audio_devices() -> Vec<core_protocol.MicDevice> {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else { return [] }
+        let buf = take_shim_scratch(state)
+        let rc = HostRaw.shim_audio_list_devices_json(.Some(ctx), mut buf)
+        let out = if rc > 0i32 {
+            parse_audio_devices_json(cbuf_to_str(buf.view_of(), rc.to_u64()))
+        } else {
+            []
+        }
+        return_shim_scratch(state, move buf)
+        out
+    }
+
+    fn audio_start(mic_id: str, policy: core_protocol.MicPolicy, _system_loopback: bool) -> str fails { lede_core.HostError } {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else {
+            fail lede_core.HostError.IoError { reason: "host not initialized" }
+        }
+        let policy_code = match policy {
+            core_protocol.MicPolicy.SystemDefault => LEDE_MIC_POLICY_SYSTEM_DEFAULT
+            core_protocol.MicPolicy.PreferNonBluetooth => LEDE_MIC_POLICY_PREFER_NON_BT
+            core_protocol.MicPolicy.SpecificDevice => LEDE_MIC_POLICY_EXPLICIT
+        }
+        provide { std.mem.Arena } {
+            let dev_opt: Option<std.ffi.CStr> = if mic_id == "" || mic_id == "default" {
+                .None
+            } else {
+                try { .Some(std.ffi.CStr.from_str(mic_id)?) } catch { std.Malformed { .. } => .None }
+            }
+            let resolved_buf = Vec.filled<u8>(256u64, 0u8)
+            let rc = HostRaw.shim_audio_start_mic(ctx, dev_opt, policy_code, mut resolved_buf)
+            if rc == LEDE_ERR_PERMISSION_DENIED {
+                fail lede_core.HostError.PermissionDenied
+            }
+            if rc != LEDE_OK {
+                fail lede_core.HostError.IoError { reason: "shim_audio_start_mic rc=$rc" }
+            }
+            let resolved = cbuf_to_str(resolved_buf.view_of(), resolved_buf.len())
+            if resolved != "" { resolved } else if mic_id != "" { mic_id.clone() } else { "default" }
+        }
+    }
+
+    fn audio_stop() {
+        if (state.with_mutex { mut st => st.ctx }) is .Some(ctx) {
+            let _ = HostRaw.shim_audio_stop_mic(ctx)
+        }
+    }
+
+    fn audio_capture_state() -> i32 {
+        with_ctx(state, move LEDE_AUDIO_STATE_STOPPED) { ctx => HostRaw.shim_audio_capture_state(ctx) }
+    }
+
+    fn audio_read_pcm(max_samples: u64) -> Vec<f32> {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else { return [] }
+        if max_samples == 0u64 { return [] }
+        let buf = Vec.filled<f32>(max_samples, 0.0f32)
+        let n = HostRaw.shim_audio_read_mic(ctx, mut buf).to_u64()
+        if n == 0u64 { return [] }
+        if n >= buf.len() { return buf }
+        buf.slice(0u64, n)
+    }
+
+    fn audio_levels() -> lede_core.AudioLevels {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else {
+            return lede_core.AudioLevels.silent()
+        }
+        let raw = LedeAudioLevelsC {}
+        let rc = HostRaw.shim_audio_get_levels(ctx, mut raw)
+        if rc != LEDE_OK {
+            return lede_core.AudioLevels.silent()
+        }
+        let bands: Vec<u8> = Vec.with_capacity(16u64)
+        for i in 0..16u64 {
+            bands.push(clamp_u8_unit(raw.bands[i]))
+        }
+        let rms = clamp_u8_unit(raw.rms)
+        let vad: u8 = if raw.rms > 0.02f32 { 235u8 } else { 20u8 }
+        lede_core.AudioLevels {
+            bands
+            rms
+            vad
+            clip: raw.peak >= 0.98f32
+        }
+    }
+
+    fn play_earcon(kind: i32, volume: f32) -> bool {
+        with_ctx(state, move false) { ctx => HostRaw.shim_play_earcon(ctx, kind, volume) == LEDE_OK }
+    }
+
+    fn register_hotkeys(_bindings: [core_protocol.KeyBinding]) -> bool {
+        let .Some(ctx) = state.with_mutex { mut st =>
+            st.prev_mods = 0u32
+            st.ctx
+        } else { return false }
+        HostRaw.shim_hotkey_start(ctx) == LEDE_OK
+    }
+
+    fn clear_hotkeys() {
+        let ctx_opt = state.with_mutex { mut st =>
+            st.prev_mods = 0u32
+            st.ctx
+        }
+        if ctx_opt is .Some(ctx) {
+            let _ = HostRaw.shim_hotkey_stop(ctx)
+        }
+    }
+
+    fn poll_key_events() -> Vec<core_shortcuts.RawKeyEvent> {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else { return [] }
+        let plat = platform_from_id(HostRaw.shim_platform_id())
+        let out: Vec<core_shortcuts.RawKeyEvent> = []
+        let count: u64 = 0u64
+        while count < 64u64 {
+            let ev = LedeKeyEventC {}
+            let rc = HostRaw.shim_key_poll(ctx, mut ev)
+            if rc != 1i32 { break }
+            // Only FLAGS events are diffed against `prev_mods`, so only they advance it: a Down/Up
+            // event never swallows a modifier transition the next FLAGS event must report.
+            let batch = state.with_mutex { mut st =>
+                let evs = translate_key_event(plat, ev, st.prev_mods)
+                if ev.kind == LEDE_KEY_FLAGS {
+                    st.prev_mods = ev.modifiers
+                }
+                evs
+            }
+            out.append_move(move batch)
+            count += 1u64
+        }
+        out
+    }
+
+    fn open_wayland_portal(_action_id: str) -> bool {
+        false
+    }
+
+    fn inject_text(text: str, mode: core_protocol.InjectionMode, restore_delay_ms: u32, keep_on_clipboard: bool) -> lede_core.InjectOutcome {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else {
+            return lede_core.InjectOutcome {
+                injected: false
+                clipboard_only: true
+                kind: core_protocol.InjectionOutcomeKind.ClipboardOnly
+                notice: .Some("Host not initialized")
+            }
+        }
+        if mode is core_protocol.InjectionMode.None {
+            return lede_core.InjectOutcome {
+                injected: false
+                clipboard_only: false
+                kind: core_protocol.InjectionOutcomeKind.Skipped
+                notice: .None
+            }
+        }
+        provide { std.mem.Arena } {
+            let c_text = std.ffi.CStr.from_str(text) catch {
+                std.Malformed { .. } => return lede_core.InjectOutcome {
+                    injected: false
+                    clipboard_only: false
+                    kind: core_protocol.InjectionOutcomeKind.Skipped
+                    notice: .Some("Invalid UTF-8")
+                }
+            }
+            let shift_flag = if mode is core_protocol.InjectionMode.TerminalPaste { LEDE_INJECT_FLAG_TERMINAL_SHIFT } else { 0u32 }
+            let keep_flag = if keep_on_clipboard { LEDE_INJECT_FLAG_KEEP_CLIPBOARD } else { 0u32 }
+            let flags = shift_flag | keep_flag
+            let rc = HostRaw.shim_inject_text(ctx, c_text, restore_delay_ms, flags)
+            match rc {
+                LEDE_OK => lede_core.InjectOutcome {
+                    injected: true
+                    clipboard_only: false
+                    kind: core_protocol.InjectionOutcomeKind.Inserted
+                    notice: .None
+                }
+                LEDE_INJECT_SECURE_INPUT => lede_core.InjectOutcome {
+                    injected: false
+                    clipboard_only: true
+                    kind: core_protocol.InjectionOutcomeKind.SecureInput
+                    notice: .Some("Secure Input · Copied")
+                }
+                LEDE_INJECT_CLIPBOARD_ONLY => lede_core.InjectOutcome {
+                    injected: false
+                    clipboard_only: true
+                    kind: core_protocol.InjectionOutcomeKind.ClipboardOnly
+                    notice: .Some("Copied to clipboard — grant Accessibility permission for auto-paste")
+                }
+                LEDE_INJECT_COPIED_ELEVATED => lede_core.InjectOutcome {
+                    injected: false
+                    clipboard_only: true
+                    kind: core_protocol.InjectionOutcomeKind.CopiedElevated
+                    notice: .Some("Copied to clipboard — target window is elevated (UIPI)")
+                }
+                LEDE_INJECT_COPIED_WAYLAND => lede_core.InjectOutcome {
+                    injected: false
+                    clipboard_only: true
+                    kind: core_protocol.InjectionOutcomeKind.CopiedWayland
+                    notice: .Some("Copied to clipboard — Wayland compositor requires manual paste")
+                }
+                _ => {
+                    let _ = HostRaw.shim_clipboard_set(ctx, c_text)
+                    lede_core.InjectOutcome {
+                        injected: false
+                        clipboard_only: true
+                        kind: core_protocol.InjectionOutcomeKind.ClipboardOnly
+                        notice: .Some("Copied to clipboard — press Paste to insert")
+                    }
+                }
+            }
+        }
+    }
+
+    fn clipboard_set(text: str) -> bool {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else {
+            return false
+        }
+        provide { std.mem.Arena } {
+            let c_text = std.ffi.CStr.from_str(text) catch {
+                std.Malformed { .. } => return false
+            }
+            HostRaw.shim_clipboard_set(ctx, c_text) == LEDE_OK
+        }
+    }
+
+    fn active_app(force_refresh: bool) -> lede_core.ActiveAppInfo {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else {
+            return lede_core.ActiveAppInfo {}
+        }
+        let buf = take_shim_scratch(state)
+        let rc = HostRaw.shim_active_app_json(ctx, if force_refresh { 1i32 } else { 0i32 }, mut buf)
+        let json_str = if rc > 0i32 { cbuf_to_str(buf.view_of(), rc.to_u64()) } else { "" }
+        return_shim_scratch(state, move buf)
+        if json_str == "" { return lede_core.ActiveAppInfo {} }
+        let val = std.json.Value.parse(json_str) catch { std.json.Bad { .. } => return lede_core.ActiveAppInfo {} }
+        let bid = match val.get_view("bundle_id") {
+            .Some(v) => v.as_str() ?? ""
+            .None => ""
+        }
+        let aname = match val.get_view("app_name") {
+            .Some(v) => v.as_str() ?? ""
+            .None => ""
+        }
+        let title = match val.get_view("window_title") {
+            .Some(v) => v.as_str() ?? ""
+            .None => ""
+        }
+        let secure = match val.get_view("secure_input") {
+            .Some(v) => v.as_bool() ?? false
+            .None => false
+        }
+        lede_core.ActiveAppInfo {
+            app_id: bid
+            app_name: aname.clone()
+            process_name: aname
+            window_title: title
+            secure_input: secure
+        }
+    }
+
+    fn set_tray_status(status: lede_core.TrayStatus) {
+        let tip = match status {
+            lede_core.TrayStatus.Idle => "Bloodhush — Ready"
+            lede_core.TrayStatus.Listening => "Bloodhush — Listening"
+            lede_core.TrayStatus.Processing => "Bloodhush — Processing"
+            lede_core.TrayStatus.Meeting => "Bloodhush — Meeting"
+            lede_core.TrayStatus.Error => "Bloodhush — Error"
+        }
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else { return }
+        let code = match status {
+            lede_core.TrayStatus.Idle => LEDE_TRAY_IDLE
+            lede_core.TrayStatus.Listening => LEDE_TRAY_LISTENING
+            lede_core.TrayStatus.Processing => LEDE_TRAY_PROCESSING
+            lede_core.TrayStatus.Meeting => LEDE_TRAY_MEETING
+            lede_core.TrayStatus.Error => LEDE_TRAY_ERROR
+        }
+        provide { std.mem.Arena } {
+            let c_tip_opt: Option<std.ffi.CStr> = try { Option<std.ffi.CStr>.Some(std.ffi.CStr.from_str(tip)?) } catch { std.Malformed { .. } => .None }
+            if c_tip_opt is .Some(c_tip) {
+                let _ = HostRaw.shim_tray_set_state(ctx, code, c_tip)
+            }
+        }
+    }
+
+    fn set_tray_state(status: lede_core.TrayStatus, tooltip: str) {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else { return }
+        let code = match status {
+            lede_core.TrayStatus.Idle => LEDE_TRAY_IDLE
+            lede_core.TrayStatus.Listening => LEDE_TRAY_LISTENING
+            lede_core.TrayStatus.Processing => LEDE_TRAY_PROCESSING
+            lede_core.TrayStatus.Meeting => LEDE_TRAY_MEETING
+            lede_core.TrayStatus.Error => LEDE_TRAY_ERROR
+        }
+        provide { std.mem.Arena } {
+            let c_tip_opt: Option<std.ffi.CStr> = try { Option<std.ffi.CStr>.Some(std.ffi.CStr.from_str(tooltip)?) } catch { std.Malformed { .. } => .None }
+            if c_tip_opt is .Some(c_tip) {
+                let _ = HostRaw.shim_tray_set_state(ctx, code, c_tip)
+            }
+        }
+    }
+
+    fn set_hud_geometry(geom: lede_core.HudGeometry) {
+        let (ctx_opt, vis) = state.with_mutex { mut st => (st.ctx, st.hud_visible) }
+        if ctx_opt is .Some(ctx) {
+            let _ = HostRaw.shim_webview_set_hud(
+                ctx,
+                if vis { 1i32 } else { 0i32 },
+                0i32,
+                -1i32,
+                -1i32,
+                geom.width.to_i32(),
+                geom.height.to_i32(),
+            )
+        }
+    }
+
+    fn set_hud_visible(visible: bool) {
+        let ctx_opt = state.with_mutex { mut st =>
+            st.hud_visible = visible
+            st.ctx
+        }
+        if ctx_opt is .Some(ctx) {
+            let _ = HostRaw.shim_webview_set_hud(
+                ctx,
+                if visible { 1i32 } else { 0i32 },
+                0i32,
+                -1i32,
+                -1i32,
+                0i32,
+                0i32,
+            )
+        }
+    }
+
+    fn set_hud_anchor(anchor: i32) {
+        if (state.with_mutex { mut st => st.ctx }) is .Some(ctx) {
+            let _ = HostRaw.shim_hud_set_anchor(ctx, anchor)
+        }
+    }
+
+    fn open_audio_dialog(allow_multiple: bool) -> Vec<str> {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else { return [] }
+        let plat = platform_from_id(HostRaw.shim_platform_id())
+        let exts = core_protocol.supported_media_extensions_for_platform(plat)
+        let filter_csv = std.text.join(exts, ",")
+        let buf = take_shim_scratch(state)
+        let json_str = provide { std.mem.Arena } {
+            let c_filter: Option<std.ffi.CStr> = if filter_csv == "" {
+                .None
+            } else {
+                (try std.ffi.CStr.from_str(filter_csv)).ok()
+            }
+            let needed = std.ffi.CSize.from_u64(0u64)
+            let rc = HostRaw.shim_dialog_open_files(
+                ctx,
+                c_filter,
+                if allow_multiple { 1i32 } else { 0i32 },
+                mut buf,
+                mut needed,
+            )
+            if rc > 0i32 { cbuf_to_str(buf.view_of(), rc.to_u64()) } else { "" }
+        }
+        return_shim_scratch(state, move buf)
+        parse_dialog_paths_json(json_str)
+    }
+
+    fn save_file_dialog(default_name: str) -> Option<str> {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else { return .None }
+        let buf = take_shim_scratch(state)
+        let path = provide { std.mem.Arena } {
+            let c_name: Option<std.ffi.CStr> = if default_name == "" {
+                .None
+            } else {
+                (try std.ffi.CStr.from_str(default_name)).ok()
+            }
+            let rc = HostRaw.shim_dialog_save_file(ctx, c_name, mut buf)
+            if rc > 0i32 { cbuf_to_str(buf.view_of(), rc.to_u64()) } else { "" }
+        }
+        return_shim_scratch(state, move buf)
+        if path != "" { .Some(path) } else { .None }
+    }
+
+    fn cleanup_upload(path: str) {
+        if path == "" { return }
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else { return }
+        provide { std.mem.Arena } {
+            if (try std.ffi.CStr.from_str(path)).ok() is .Some(c_path) {
+                let _ = HostRaw.shim_cleanup_upload(ctx, c_path)
+            }
+        }
+    }
+
+    fn open_studio(route: str) {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else { return }
+        let _ = HostRaw.shim_webview_show_studio(ctx, 1i32)
+        if route == "" { return }
+        let payload = std.json.encode(UiNavigateNotif {
+            params: UiNavigateParams { route: route.clone() }
+        })
+        provide { std.mem.Arena } {
+            if (try std.ffi.CStr.from_str(payload)).ok() is .Some(c_js) {
+                let _ = HostRaw.shim_webview_send(ctx, LEDE_TARGET_STUDIO, c_js)
+            }
+        }
+    }
+
+    fn window_action(action: str) -> bool {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else { return false }
+        let code = match action {
+            "drag" => LEDE_WIN_ACTION_DRAG
+            "zoom" => LEDE_WIN_ACTION_ZOOM
+            "minimize" => LEDE_WIN_ACTION_MINIMIZE
+            "close" => LEDE_WIN_ACTION_CLOSE
+            _ => return false
+        }
+        HostRaw.shim_window_action(ctx, code) == LEDE_OK
+    }
+
+    fn webview_send(json_payload: str) {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else { return }
+        let target = webview_target_for_payload(json_payload)
+        provide { std.mem.Arena } {
+            let c_js_opt: Option<std.ffi.CStr> = try { Option<std.ffi.CStr>.Some(std.ffi.CStr.from_str(json_payload)?) } catch { std.Malformed { .. } => .None }
+            if c_js_opt is .Some(c_js) {
+                let _ = HostRaw.shim_webview_send(ctx, target, c_js)
+            }
+        }
+    }
+
+    fn https_download_start(url: str, pack_id: str) -> str fails { lede_core.HostError } {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else {
+            fail lede_core.HostError.DownloadFailed { reason: "host not initialized" }
+        }
+        let cache_buf = Vec.filled<u8>(1024u64, 0u8)
+        let rc_c = HostRaw.shim_app_cache_dir(ctx, mut cache_buf)
+        let cache_dir = if rc_c > 0i32 { cbuf_to_str(cache_buf.view_of(), rc_c.to_u64()) } else { ".bloodhush-cache" }
+        let dl_dir = std.path.join(cache_dir, "downloads")
+        std.sys.Fs.make_dir_all(dl_dir) catch {
+            e => fail lede_core.HostError.IoError { reason: "$e" }
+        }
+        let job_seq = state.with_mutex { mut st =>
+            let seq = st.next_job_seq
+            st.next_job_seq += 1u64
+            seq
+        }
+        let dest = std.path.join(dl_dir, download_part_name(pack_id, job_seq))
+
+        provide { std.mem.Arena } {
+            let c_url = std.ffi.CStr.from_str(url) catch {
+                std.Malformed { .. } => fail lede_core.HostError.DownloadFailed { reason: "invalid url" }
+            }
+            let c_dest = std.ffi.CStr.from_str(dest) catch {
+                std.Malformed { .. } => fail lede_core.HostError.DownloadFailed { reason: "invalid dest path" }
+            }
+            let native_id: u64 = 0u64
+            // Pass NULL sha256 so Blood's `core_models.verify_and_unpack` validates SHA-256 & reports typed ModelCorrupt.
+            let rc = HostRaw.shim_download_start(ctx, c_url, c_dest, .None, mut native_id)
+            if rc != LEDE_OK {
+                fail lede_core.HostError.DownloadFailed { reason: "shim_download_start rc=$rc" }
+            }
+            let key = "dl-${native_id}"
+            state.with_mutex { mut st =>
+                st.downloads.push(LiveDownloadMeta {
+                    job_key: key.clone()
+                    native_job_id: native_id
+                    pack_id: pack_id.clone()
+                    dest_path: dest.clone()
+                })
+            }
+            key
+        }
+    }
+
+    fn https_download_poll(job_id: str) -> lede_core.DownloadPollState fails { lede_core.HostError } {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else {
+            fail lede_core.HostError.DownloadFailed { reason: "host not initialized" }
+        }
+        let meta_opt: Option<LiveDownloadMeta> = state.with_mutex { mut st =>
+            for d in st.downloads {
+                if d.job_key == job_id { return .Some(d.clone()) }
+            }
+            .None
+        }
+        let .Some(meta) = meta_opt else {
+            fail lede_core.HostError.DownloadFailed { reason: "unknown download $job_id" }
+        }
+        let st_c = LedeDownloadStatusC {}
+        let rc = HostRaw.shim_download_poll(ctx, meta.native_job_id, mut st_c)
+        if rc != LEDE_OK {
+            fail lede_core.HostError.DownloadFailed { reason: "poll rc=$rc" }
+        }
+        let is_done = st_c.state == LEDE_DL_DONE
+        let is_failed = st_c.state == LEDE_DL_FAILED || st_c.state == LEDE_DL_CANCELLED
+        let bytes: Vec<u8> = if is_done {
+            let b = std.sys.Fs.read(meta.dest_path) catch {
+                e => fail lede_core.HostError.IoError { reason: "$e" }
+            }
+            let _ = try { std.sys.Fs.remove(meta.dest_path)?; true } catch { std.sys.IoError { .. } => false }
+            state.with_mutex { mut st => st.downloads.retain { d => d.job_key != job_id } }
+            b
+        } else {
+            if is_failed {
+                state.with_mutex { mut st => st.downloads.retain { d => d.job_key != job_id } }
+            }
+            []
+        }
+        lede_core.DownloadPollState {
+            job_id: job_id.clone()
+            pack_id: meta.pack_id
+            done: is_done
+            failed: is_failed
+            error: if is_failed { .Some(download_error_text(st_c.error_code)) } else { .None }
+            downloaded_bytes: st_c.bytes_downloaded
+            total_bytes: st_c.total_bytes
+            speed_bps: 0u64
+            gz_bytes: move bytes
+        }
+    }
+
+    fn https_download_cancel(job_id: str) {
+        let (ctx_opt, native_id_opt) = state.with_mutex { mut st =>
+            let nid: Option<u64> = .None
+            for d in st.downloads {
+                if d.job_key == job_id {
+                    nid = .Some(d.native_job_id)
+                    break
+                }
+            }
+            st.downloads.retain { d => d.job_key != job_id }
+            (st.ctx, nid)
+        }
+        if ctx_opt is .Some(ctx) {
+            if native_id_opt is .Some(nid) {
+                let _ = HostRaw.shim_download_cancel(ctx, nid)
+            }
+        }
+    }
+
+    fn rewrite_text(endpoint: str, model: str, system_prompt: str, text: str) -> lede_core.RewriteResult {
+        if model.trim() == "" {
+            return lede_core.RewriteResult { ok: false, text: "", error: "Enter a rewrite model name" }
+        }
+        provide { std.mem.Arena } {
+            let c_ep = std.ffi.CStr.from_str(endpoint) catch {
+                std.Malformed { .. } => return lede_core.RewriteResult { ok: false, text: "", error: "Invalid rewrite endpoint" }
+            }
+            let c_model = std.ffi.CStr.from_str(model) catch {
+                std.Malformed { .. } => return lede_core.RewriteResult { ok: false, text: "", error: "Invalid rewrite model" }
+            }
+            let c_prompt = std.ffi.CStr.from_str(system_prompt) catch {
+                std.Malformed { .. } => return lede_core.RewriteResult { ok: false, text: "", error: "Invalid rewrite system prompt" }
+            }
+            let c_text = std.ffi.CStr.from_str(text) catch {
+                std.Malformed { .. } => return lede_core.RewriteResult { ok: false, text: "", error: "Invalid rewrite input text" }
+            }
+            let buf = Vec.filled<u8>(65536u64, 0u8)
+            let rc = HostRaw.shim_rewrite_text(c_ep, c_model, c_prompt, c_text, mut buf)
+            if rc >= 0i32 {
+                let out_str = cbuf_to_str(buf.view_of(), rc.to_u64())
+                return lede_core.RewriteResult { ok: true, text: out_str, error: "" }
+            }
+            let err_msg = match rc {
+                LEDE_ERR_INVALID_ARG => "Only localhost rewrite endpoints are allowed"
+                LEDE_ERR_BUF_TOO_SMALL => "Rewrite response exceeded buffer limit"
+                LEDE_ERR_UNSUPPORTED => "Local rewrite not supported on this host"
+                LEDE_ERR_IO => "Could not reach local rewrite server"
+                LEDE_ERR_CORRUPT => "Unexpected response from local rewrite server"
+                _ => "Local rewrite failed (code ${rc})"
+            }
+            lede_core.RewriteResult { ok: false, text: "", error: err_msg }
+        }
+    }
+
+    fn rewrite_start(endpoint: str, model: str, system_prompt: str, text: str) -> u64 fails { lede_core.HostError } {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else {
+            fail lede_core.HostError.IoError { reason: "host not initialized" }
+        }
+        if model.trim() == "" {
+            fail lede_core.HostError.IoError { reason: "Enter a rewrite model name" }
+        }
+        provide { std.mem.Arena } {
+            let c_ep = std.ffi.CStr.from_str(endpoint) catch {
+                std.Malformed { .. } => fail lede_core.HostError.IoError { reason: "Invalid rewrite endpoint" }
+            }
+            let c_model = std.ffi.CStr.from_str(model) catch {
+                std.Malformed { .. } => fail lede_core.HostError.IoError { reason: "Invalid rewrite model" }
+            }
+            let c_prompt = std.ffi.CStr.from_str(system_prompt) catch {
+                std.Malformed { .. } => fail lede_core.HostError.IoError { reason: "Invalid rewrite system prompt" }
+            }
+            let c_text = std.ffi.CStr.from_str(text) catch {
+                std.Malformed { .. } => fail lede_core.HostError.IoError { reason: "Invalid rewrite input text" }
+            }
+            let job_id: u64 = 0u64
+            let rc = HostRaw.shim_rewrite_start(ctx, c_ep, c_model, c_prompt, c_text, mut job_id)
+            if rc == LEDE_OK { return job_id }
+            if rc == LEDE_ERR_UNSUPPORTED { fail lede_core.HostError.Unsupported }
+            let reason = match rc {
+                LEDE_ERR_INVALID_ARG => "Only localhost rewrite endpoints are allowed"
+                _ => "shim_rewrite_start rc=$rc"
+            }
+            fail lede_core.HostError.IoError { reason }
+        }
+    }
+
+    fn rewrite_poll(job_id: u64) -> Option<str> fails { lede_core.HostError } {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else {
+            fail lede_core.HostError.IoError { reason: "host not initialized" }
+        }
+        let (rc, text_opt) = poll_cstr_retry(state) { mut buf, mut needed =>
+            HostRaw.shim_rewrite_poll(ctx, job_id, mut buf, mut needed)
+        }
+        if rc == LEDE_ERR_UNSUPPORTED {
+            fail lede_core.HostError.Unsupported
+        }
+        if rc < 0i32 {
+            let reason = match rc {
+                LEDE_ERR_INVALID_ARG => "Unknown rewrite job"
+                LEDE_ERR_IO => "Could not reach local rewrite server"
+                LEDE_ERR_CORRUPT => "Unexpected response from local rewrite server"
+                _ => "Local rewrite failed (code $rc)"
+            }
+            fail lede_core.HostError.IoError { reason }
+        }
+        text_opt
+    }
+
+    fn set_launch_at_login(enabled: bool) -> i32 {
+        with_ctx(state, move LEDE_LOGIN_NOT_REGISTERED) { ctx =>
+            HostRaw.shim_login_item_set(ctx, if enabled { 1i32 } else { 0i32 })
+        }
+    }
+
+    fn get_launch_at_login() -> i32 {
+        let ctx_opt = state.with_mutex { mut st => st.ctx }
+        HostRaw.shim_login_item_status(ctx_opt)
+    }
+}

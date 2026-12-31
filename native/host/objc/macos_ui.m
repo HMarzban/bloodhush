@@ -1,0 +1,1607 @@
+#import <Cocoa/Cocoa.h>
+#import <WebKit/WebKit.h>
+#import <QuartzCore/QuartzCore.h>
+#import <AVFoundation/AVFoundation.h>
+#import <ApplicationServices/ApplicationServices.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <dispatch/dispatch.h>
+#import <stdatomic.h>
+#import <sys/sysctl.h>
+#import <sys/stat.h>
+#import <limits.h>
+#import <math.h>
+#import <stddef.h>
+#import <stdlib.h>
+#import <pthread.h>
+#import <stdint.h>
+#import <string.h>
+
+#include "macos_internal.h"
+
+/* Internal Rust hooks (push into thread-safe Rust queues ONLY; NEVER call into Blood) */
+extern void lede_internal_push_ipc(void *ctx, const char *utf8, size_t len);
+extern void lede_internal_push_tray_cmd(void *ctx, uint32_t cmd_id);
+extern void lede_internal_push_key_event(void *ctx, uint8_t kind, uint8_t is_repeat,
+                                         uint16_t raw_keycode, uint32_t modifiers,
+                                         uint64_t timestamp_ms);
+extern uint64_t lede_internal_now_ms(void);
+
+static NSString *lede_mime_for_ext(NSString *ext) {
+    NSString *e = [ext lowercaseString];
+    if ([e isEqualToString:@"html"] || [e isEqualToString:@"htm"]) return @"text/html; charset=utf-8";
+    if ([e isEqualToString:@"css"]) return @"text/css; charset=utf-8";
+    if ([e isEqualToString:@"js"] || [e isEqualToString:@"mjs"]) return @"application/javascript; charset=utf-8";
+    if ([e isEqualToString:@"json"]) return @"application/json; charset=utf-8";
+    if ([e isEqualToString:@"svg"]) return @"image/svg+xml";
+    if ([e isEqualToString:@"png"]) return @"image/png";
+    if ([e isEqualToString:@"woff2"]) return @"font/woff2";
+    if ([e isEqualToString:@"ico"]) return @"image/x-icon";
+    return @"application/octet-stream";
+}
+
+/* ---- CSP & security headers shared across LedeSchemeHandler responses ---- */
+static NSString *const kLedeCspHeader =
+    @"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    @"img-src 'self' data:; connect-src 'self'; object-src 'none'; "
+    @"base-uri 'none'; frame-ancestors 'none'";
+
+/* ---- Coalesced main-loop wakeup & dynamic App Nap state ---- */
+#define LEDE_WAKE_EVENT_SUBTYPE ((short)0x4C44)
+static _Atomic int g_wake_queued = 0;
+static _Atomic int g_nsapp_ready = 0;
+static _Atomic int g_workspace_observer_active = 0;
+static NSEvent *g_wake_event = nil;
+
+/* Headless (--ui-server / CLI) CoreFoundation RunLoop source so NSApplication/SkyLight is never
+   loaded without GUI, while still servicing CFRunLoop / dispatch_get_main_queue() timers (e.g. clipboard restore). */
+static pthread_mutex_t g_headless_mu = PTHREAD_MUTEX_INITIALIZER;
+static void *g_headless_owner = NULL;
+static CFRunLoopRef g_headless_rl = NULL;
+static CFRunLoopSourceRef g_headless_src = NULL;
+static int g_headless_woke = 0;
+
+static void lede_headless_src_perform(void *info) { (void)info; }
+
+static _Atomic int g_app_nap_active = 0;
+static pthread_mutex_t g_app_nap_mu = PTHREAD_MUTEX_INITIALIZER;
+static id<NSObject> g_app_nap_activity = nil;
+
+static void lede_post_wake_event_main(void *unused) {
+    (void)unused;
+    if (!NSApp) {
+        atomic_store_explicit(&g_wake_queued, 0, memory_order_release);
+        return;
+    }
+    if (!g_wake_event) {
+        g_wake_event = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                                          location:NSZeroPoint
+                                     modifierFlags:0
+                                         timestamp:0
+                                      windowNumber:0
+                                           context:nil
+                                           subtype:LEDE_WAKE_EVENT_SUBTYPE
+                                             data1:0
+                                             data2:0];
+    }
+    atomic_store_explicit(&g_wake_queued, 0, memory_order_release);
+    if (g_wake_event) {
+        [NSApp postEvent:g_wake_event atStart:NO];
+    }
+}
+
+/* ---- WKURLSchemeHandler serving ui/ via bloodhush://app/... ---- */
+@interface LedeSchemeHandler : NSObject <WKURLSchemeHandler>
+@property (nonatomic, copy) NSString *uiRoot;
+@end
+
+@implementation LedeSchemeHandler
+- (void)webView:(WKWebView *)webView startURLSchemeTask:(id<WKURLSchemeTask>)task {
+    (void)webView;
+    NSURL *url = task.request.URL;
+    NSString *rel = url.path;
+    if (!rel || rel.length == 0 || [rel isEqualToString:@"/"]) {
+        rel = @"index.html";
+    }
+    while ([rel hasPrefix:@"/"]) {
+        rel = [rel substringFromIndex:1];
+    }
+
+    NSData *data = nil;
+    NSString *resolvedExt = @"";
+
+    if (self.uiRoot && self.uiRoot.length > 0 && rel.length > 0 && ![rel hasPrefix:@"~"]) {
+        const char *rootC = [self.uiRoot fileSystemRepresentation];
+        char rootReal[PATH_MAX];
+        if (rootC && rootC[0] != '\0' && realpath(rootC, rootReal) != NULL) {
+            NSString *rootNS = [NSString stringWithUTF8String:rootReal];
+            NSString *joined = [rootNS stringByAppendingPathComponent:rel];
+            const char *joinedC = [joined fileSystemRepresentation];
+            char fullReal[PATH_MAX];
+            if (joinedC && realpath(joinedC, fullReal) != NULL) {
+                size_t rootLen = strlen(rootReal);
+                BOOL inside = (rootLen > 0)
+                    && strncmp(fullReal, rootReal, rootLen) == 0
+                    && fullReal[rootLen] == '/';
+                struct stat sb;
+                if (inside && stat(fullReal, &sb) == 0 && S_ISREG(sb.st_mode)) {
+                    NSString *safePath = [NSString stringWithUTF8String:fullReal];
+                    data = [NSData dataWithContentsOfFile:safePath];
+                    resolvedExt = [safePath pathExtension];
+                }
+            }
+        }
+    }
+
+    if (!data) {
+        NSHTTPURLResponse *resp = [[NSHTTPURLResponse alloc]
+            initWithURL:url statusCode:404 HTTPVersion:@"HTTP/1.1"
+            headerFields:@{
+                @"Content-Type": @"text/plain; charset=utf-8",
+                @"Content-Security-Policy": kLedeCspHeader,
+                @"X-Content-Type-Options": @"nosniff",
+                @"X-Frame-Options": @"DENY"
+            }];
+        [task didReceiveResponse:resp];
+        [task didReceiveData:[@"Not Found" dataUsingEncoding:NSUTF8StringEncoding]];
+        [task didFinish];
+        return;
+    }
+
+    NSString *mime = lede_mime_for_ext(resolvedExt);
+    NSDictionary *headers = @{
+        @"Content-Type": mime,
+        @"Content-Length": [NSString stringWithFormat:@"%lu", (unsigned long)data.length],
+        @"Cache-Control": @"no-cache",
+        @"Content-Security-Policy": kLedeCspHeader,
+        @"X-Content-Type-Options": @"nosniff",
+        @"X-Frame-Options": @"DENY"
+    };
+    NSHTTPURLResponse *resp = [[NSHTTPURLResponse alloc]
+        initWithURL:url statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:headers];
+    [task didReceiveResponse:resp];
+    [task didReceiveData:data];
+    [task didFinish];
+}
+
+- (void)webView:(WKWebView *)webView stopURLSchemeTask:(id<WKURLSchemeTask>)task {
+    (void)webView;
+    (void)task;
+}
+@end
+
+/* ---- WKScriptMessageHandler forwarding window.webkit.messageHandlers.bloodhush.postMessage ---- */
+@interface LedeMessageHandler : NSObject <WKScriptMessageHandler>
+@property (nonatomic, assign) void *rustCtx;
+@end
+
+@implementation LedeMessageHandler
+- (void)userContentController:(WKUserContentController *)controller
+      didReceiveScriptMessage:(WKScriptMessage *)message {
+    (void)controller;
+    NSString *str = nil;
+    if ([message.body isKindOfClass:[NSString class]]) {
+        str = (NSString *)message.body;
+    } else if ([NSJSONSerialization isValidJSONObject:message.body]) {
+        NSData *d = [NSJSONSerialization dataWithJSONObject:message.body options:0 error:nil];
+        if (d) {
+            str = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+        }
+    }
+    if (str && self.rustCtx) {
+        const char *utf8 = [str UTF8String];
+        if (utf8) {
+            lede_internal_push_ipc(self.rustCtx, utf8, strlen(utf8));
+        }
+    }
+}
+@end
+
+/* ---- Studio WKWebView subclass forwarding real dropped audio file paths to JS ---- */
+@interface LedeStudioWebView : WKWebView
+@end
+
+static NSSet<NSString *> *lede_supported_media_exts_set(void) {
+    const char *csv = lede_internal_supported_media_exts_csv();
+    NSMutableSet<NSString *> *exts = [NSMutableSet set];
+    if (csv && csv[0] != '\0') {
+        NSString *s = [NSString stringWithUTF8String:csv];
+        for (NSString *part in [s componentsSeparatedByString:@","]) {
+            NSString *trimmed = [[part stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
+            if (trimmed.length > 0) {
+                [exts addObject:trimmed];
+            }
+        }
+    }
+    return exts;
+}
+
+static NSArray<NSString *> *lede_extract_dropped_audio_paths(id<NSDraggingInfo> sender) {
+    NSPasteboard *pb = [sender draggingPasteboard];
+    if (!pb) return @[];
+    NSDictionary *opts = @{ NSPasteboardURLReadingFileURLsOnlyKey: @YES };
+    NSArray<NSURL *> *urls = [pb readObjectsForClasses:@[[NSURL class]] options:opts];
+    if (!urls || urls.count == 0) return @[];
+    NSSet<NSString *> *exts = lede_supported_media_exts_set();
+    NSMutableArray<NSString *> *paths = [NSMutableArray array];
+    for (NSURL *u in urls) {
+        if (!u.isFileURL || !u.path) continue;
+        NSString *ext = [[u.path pathExtension] lowercaseString];
+        if (ext && [exts containsObject:ext]) {
+            [paths addObject:u.path];
+        }
+    }
+    return paths;
+}
+
+@implementation LedeStudioWebView
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    NSArray<NSString *> *paths = lede_extract_dropped_audio_paths(sender);
+    if (paths.count > 0) {
+        [self evaluateJavaScript:@"document.getElementById('file-dropzone')?.classList.add('is-dragover');"
+               completionHandler:nil];
+        return NSDragOperationCopy;
+    }
+    return [super draggingEntered:sender];
+}
+
+- (void)draggingExited:(id<NSDraggingInfo>)sender {
+    [self evaluateJavaScript:@"document.getElementById('file-dropzone')?.classList.remove('is-dragover');"
+           completionHandler:nil];
+    [super draggingExited:sender];
+}
+
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    NSArray<NSString *> *paths = lede_extract_dropped_audio_paths(sender);
+    if (paths.count > 0) {
+        [self evaluateJavaScript:@"document.getElementById('file-dropzone')?.classList.remove('is-dragover');"
+               completionHandler:nil];
+        NSData *jsonData = [NSJSONSerialization dataWithJSONObject:paths options:0 error:nil];
+        if (jsonData) {
+            NSString *jsonStr = [[NSString alloc] initWithData:jsonData encoding:NSUTF8StringEncoding];
+            if (jsonStr) {
+                NSString *js = [NSString stringWithFormat:
+                    @"window.dispatchEvent(new CustomEvent('bloodhush-native-file-drop',{detail:{paths:%@}}));",
+                    jsonStr];
+                [self evaluateJavaScript:js completionHandler:nil];
+                return YES;
+            }
+        }
+    }
+    return [super performDragOperation:sender];
+}
+@end
+
+/* ---- Non-activating HUD NSPanel subclass ---- */
+@interface LedeHudPanel : NSPanel
+@end
+
+@implementation LedeHudPanel
+- (BOOL)canBecomeKeyWindow { return NO; }
+- (BOOL)canBecomeMainWindow { return NO; }
+@end
+
+/* ---- Shared WKNavigationDelegate: notch sync (HUD) + rate-limited crash reload (Studio & HUD) ---- */
+@interface LedeWebNavDelegate : NSObject <WKNavigationDelegate> {
+    uint64_t _reloadTimestampsMs[3];
+    int _reloadCount;
+}
+@property (nonatomic, assign) void *macState;
+@property (nonatomic, assign) BOOL isHud;
+@end
+
+/* ---- Tray action target ---- */
+@interface LedeTrayTarget : NSObject
+@property (nonatomic, assign) void *rustCtx;
+@end
+
+@implementation LedeTrayTarget
+- (void)onOpenStudio:(id)sender {
+    (void)sender;
+    if (self.rustCtx) lede_internal_push_tray_cmd(self.rustCtx, 1);
+}
+- (void)onToggleDictation:(id)sender {
+    (void)sender;
+    if (self.rustCtx) lede_internal_push_tray_cmd(self.rustCtx, 2);
+}
+- (void)onToggleHud:(id)sender {
+    (void)sender;
+    if (self.rustCtx) lede_internal_push_tray_cmd(self.rustCtx, 3);
+}
+- (void)onQuit:(id)sender {
+    (void)sender;
+    if (self.rustCtx) lede_internal_push_tray_cmd(self.rustCtx, 4);
+}
+@end
+
+/* ---- Studio window close-to-hide delegate ---- */
+@interface LedeWindowDelegate : NSObject <NSWindowDelegate>
+@end
+
+@implementation LedeWindowDelegate
+- (BOOL)windowShouldClose:(NSWindow *)sender {
+    [sender orderOut:nil];
+    return NO;
+}
+@end
+
+/* ---- NSApplicationDelegate: Dock icon reopen + clean Cmd+Q shutdown ---- */
+@interface LedeAppDelegate : NSObject <NSApplicationDelegate>
+@property (nonatomic, weak) NSWindow *studioWindow;
+@property (nonatomic, assign) void *rustCtx;
+@property (nonatomic, assign) int *quitFlag;
+@end
+
+@implementation LedeAppDelegate
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag {
+    (void)sender;
+    (void)flag;
+    if (self.studioWindow) {
+        [self.studioWindow makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+    }
+    return YES;
+}
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    (void)sender;
+    if (self.rustCtx) {
+        lede_internal_push_tray_cmd(self.rustCtx, 4);
+    }
+    if (self.quitFlag) {
+        *(self.quitFlag) = 1;
+    }
+    return NSTerminateCancel;
+}
+@end
+
+/* ---- Global CGEventTap hotkey state (mutex synchronized) ---- */
+typedef struct {
+    pthread_mutex_t mu;
+    int sync_inited;
+    void *rust_ctx;
+    pthread_t thread;
+    int thread_alive;
+    int init_done;
+    int init_ok;
+    int stop_requested;
+    uint32_t prev_mods;
+    uint64_t last_flags_ms;
+    uint64_t down_keys[2]; /* 128-bit mask of forwarded non-modifier keydowns for paired keyup delivery */
+    CFRunLoopRef runloop;
+    CFMachPortRef tap;
+} LedeEventTapState;
+
+/* ---- Consolidated macOS runtime state ---- */
+typedef struct {
+    void *rust_ctx;
+    NSString *ui_dir;
+    WKWebsiteDataStore *shared_data_store;
+    LedeSchemeHandler *scheme_handler;
+    LedeMessageHandler *msg_handler;
+    LedeWindowDelegate *win_delegate;
+    LedeAppDelegate *app_delegate;
+    LedeWebNavDelegate *studio_nav_delegate;
+    LedeWebNavDelegate *hud_nav_delegate;
+    LedeTrayTarget *tray_target;
+    id<NSObject> workspace_observer;
+    NSWindow *studio_window;
+    WKWebView *studio_webview;
+    LedeHudPanel *hud_panel;
+    WKWebView *hud_webview;
+    int32_t hud_anchor_mode; /* 0=bottom_center, 1=macbook_notch, 2=bottom_end, 3=side_dock */
+    int32_t hud_visible;
+    NSStatusItem *status_item;
+    LedeEventTapState key_tap;
+    int quit_requested;
+} LedeMacState;
+
+static WKWebViewConfiguration *lede_make_webview_config(LedeMacState *st, BOOL isStudio) {
+    WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
+    if (!st->shared_data_store) {
+        st->shared_data_store = [WKWebsiteDataStore nonPersistentDataStore];
+    }
+    cfg.websiteDataStore = st->shared_data_store;
+    [cfg setURLSchemeHandler:st->scheme_handler forURLScheme:@"bloodhush"];
+    WKUserContentController *ucc = [[WKUserContentController alloc] init];
+    [ucc addScriptMessageHandler:st->msg_handler name:@"bloodhush"];
+
+    NSString *bootstrap =
+        @"window.__LEDE_IPC__ = function(msg) {"
+        @"  var payload = (typeof msg === 'string') ? msg : JSON.stringify(msg);"
+        @"  window.webkit.messageHandlers.bloodhush.postMessage(payload);"
+        @"};"
+        @"if (!window.__LEDE_ON_MESSAGE__) {"
+        @"  window.__LEDE_ON_MESSAGE__ = function(_msg) {};"
+        @"}";
+    if (isStudio) {
+        bootstrap = [bootstrap stringByAppendingString:
+            @"(function(){"
+            @"  function applyChrome(){"
+            @"    if (document.documentElement) {"
+            @"      document.documentElement.dataset.windowChrome = 'custom';"
+            @"      document.documentElement.dataset.nativePlatform = 'macos';"
+            @"    }"
+            @"  }"
+            @"  applyChrome();"
+            @"  if (!document.documentElement) {"
+            @"    document.addEventListener('DOMContentLoaded', applyChrome, { once: true });"
+            @"  }"
+            @"})();"];
+    }
+    WKUserScript *script = [[WKUserScript alloc]
+        initWithSource:bootstrap
+        injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+        forMainFrameOnly:YES];
+    [ucc addUserScript:script];
+    cfg.userContentController = ucc;
+    return cfg;
+}
+
+static uint32_t lede_cg_flags_to_mods(CGEventFlags flags) {
+    uint32_t m = 0;
+    /* NX_DEVICEL* / NX_DEVICER* device-dependent bits with generic fallback */
+    if (flags & kCGEventFlagMaskShift) {
+        int l = (flags & 0x00000002) != 0;
+        int r = (flags & 0x00000004) != 0;
+        if (l) m |= (1u << 0);
+        if (r) m |= (1u << 1);
+        if (!l && !r) m |= (1u << 0);
+    }
+    if (flags & kCGEventFlagMaskControl) {
+        int l = (flags & 0x00000001) != 0;
+        int r = (flags & 0x00002000) != 0;
+        if (l) m |= (1u << 2);
+        if (r) m |= (1u << 3);
+        if (!l && !r) m |= (1u << 2);
+    }
+    if (flags & kCGEventFlagMaskAlternate) {
+        int l = (flags & 0x00000020) != 0;
+        int r = (flags & 0x00000040) != 0;
+        if (l) m |= (1u << 4);
+        if (r) m |= (1u << 5);
+        if (!l && !r) m |= (1u << 4);
+    }
+    if (flags & kCGEventFlagMaskCommand) {
+        int l = (flags & 0x00000008) != 0;
+        int r = (flags & 0x00000010) != 0;
+        if (l) m |= (1u << 6);
+        if (r) m |= (1u << 7);
+        if (!l && !r) m |= (1u << 6);
+    }
+    if (flags & kCGEventFlagMaskSecondaryFn) {
+        m |= (1u << 8);
+    }
+    return m;
+}
+
+static BOOL lede_is_special_unmodified_key(uint16_t kc) {
+    /* Non-prose keys: Section (10), Return (36), Tab (48), Backquote (50), Escape (53),
+       Keypad keys (65,67,69,71,75,76,78,81..89,91,92), Help/Insert (114), Home (115),
+       PageUp (116), ForwardDelete (117), End (119), PageDown (121), and F1..F20 */
+    switch (kc) {
+        case 10: case 36: case 48: case 50: case 53:
+        case 65: case 67: case 69: case 71: case 75: case 76: case 78:
+        case 81: case 82: case 83: case 84: case 85: case 86: case 87: case 88: case 89:
+        case 91: case 92:
+        case 114: case 115: case 116: case 117: case 119: case 121:
+        case 122: case 120: case 99: case 118: case 96: case 97:
+        case 98: case 100: case 101: case 109: case 103: case 111:
+        case 105: case 107: case 113: case 106: case 64: case 79: case 80: case 90:
+            return YES;
+        default:
+            return NO;
+    }
+}
+
+static CGEventRef lede_event_tap_cb(CGEventTapProxy proxy, CGEventType type,
+                                    CGEventRef event, void *refcon) {
+    (void)proxy;
+    LedeEventTapState *tap_st = (LedeEventTapState *)refcon;
+    if (!tap_st) return event;
+
+    if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+        pthread_mutex_lock(&tap_st->mu);
+        CFMachPortRef tap = tap_st->tap;
+        int stopping = tap_st->stop_requested;
+        pthread_mutex_unlock(&tap_st->mu);
+        if (tap && !stopping) {
+            CGEventTapEnable(tap, true);
+        }
+        return event;
+    }
+
+    uint8_t kind = 0;
+    if (type == kCGEventKeyDown) kind = LEDE_KEY_DOWN;
+    else if (type == kCGEventKeyUp) kind = LEDE_KEY_UP;
+    else if (type == kCGEventFlagsChanged) kind = LEDE_KEY_FLAGS;
+    else return event;
+
+    uint16_t kc = (uint16_t)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+    uint32_t mods = lede_cg_flags_to_mods(CGEventGetFlags(event));
+    uint32_t prev_mods = tap_st->prev_mods;
+    tap_st->prev_mods = mods;
+    uint64_t ts = lede_internal_now_ms();
+    if (kind == LEDE_KEY_FLAGS) {
+        tap_st->last_flags_ms = ts;
+    }
+
+    /* Passive-typing filter: skip plain unmodified prose typing when idle so CPU stays <0.1 Hz,
+       while passing unmodified KeyDown within 600ms of modifier activity (for DoubleTap
+       intervening-key abort) and always delivering paired KeyUp for any forwarded KeyDown. */
+    BOOL paired_up = (kind == LEDE_KEY_UP && kc < 128
+        && ((tap_st->down_keys[kc >> 6] & (1ULL << (kc & 63))) != 0));
+    BOOL in_double_tap_window = (kind == LEDE_KEY_DOWN
+        && tap_st->last_flags_ms != 0
+        && ts >= tap_st->last_flags_ms
+        && (ts - tap_st->last_flags_ms) <= 600u);
+    BOOL pass_all = (atomic_load_explicit(&g_app_nap_active, memory_order_acquire) != 0)
+                 || lede_is_special_unmodified_key(kc);
+    if (!(kind == LEDE_KEY_FLAGS || mods != 0 || prev_mods != 0
+          || paired_up || in_double_tap_window || pass_all)) {
+        return event;
+    }
+    if (kc < 128) {
+        if (kind == LEDE_KEY_DOWN) {
+            tap_st->down_keys[kc >> 6] |= (1ULL << (kc & 63));
+        } else if (kind == LEDE_KEY_UP) {
+            tap_st->down_keys[kc >> 6] &= ~(1ULL << (kc & 63));
+        }
+    }
+
+    uint8_t is_rep = (uint8_t)(CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat) != 0);
+
+    pthread_mutex_lock(&tap_st->mu);
+    void *qctx = tap_st->stop_requested ? NULL : tap_st->rust_ctx;
+    pthread_mutex_unlock(&tap_st->mu);
+    if (qctx) {
+        lede_internal_push_key_event(qctx, kind, is_rep, kc, mods, ts);
+        lede_macos_wake_main_loop();
+    }
+    return event;
+}
+
+/* While CGEventTapCreate runs on one thread, CGPreflightListenEventAccess on another wrongly
+   answers "not granted" (macOS 27.3, every time). Never let the two overlap. */
+static pthread_mutex_t g_listen_access_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static void *lede_event_tap_thread(void *arg) {
+    LedeEventTapState *tap_st = (LedeEventTapState *)arg;
+    CGEventMask mask = CGEventMaskBit(kCGEventKeyDown)
+                     | CGEventMaskBit(kCGEventKeyUp)
+                     | CGEventMaskBit(kCGEventFlagsChanged);
+    pthread_mutex_lock(&g_listen_access_mu);
+    CFMachPortRef tap = CGEventTapCreate(
+        kCGSessionEventTap,
+        kCGHeadInsertEventTap,
+        kCGEventTapOptionListenOnly,
+        mask,
+        lede_event_tap_cb,
+        tap_st
+    );
+    pthread_mutex_unlock(&g_listen_access_mu);
+    if (!tap) {
+        pthread_mutex_lock(&tap_st->mu);
+        tap_st->init_ok = 0;
+        tap_st->init_done = 1;
+        pthread_mutex_unlock(&tap_st->mu);
+        return NULL;
+    }
+
+    CFRunLoopRef rl = CFRunLoopGetCurrent();
+    CFRunLoopSourceRef src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0);
+    if (!src) {
+        CFRelease(tap);
+        pthread_mutex_lock(&tap_st->mu);
+        tap_st->init_ok = 0;
+        tap_st->init_done = 1;
+        pthread_mutex_unlock(&tap_st->mu);
+        return NULL;
+    }
+    CFRunLoopAddSource(rl, src, kCFRunLoopCommonModes);
+    CGEventTapEnable(tap, true);
+
+    pthread_mutex_lock(&tap_st->mu);
+    tap_st->tap = tap;
+    tap_st->runloop = rl;
+    tap_st->init_ok = 1;
+    tap_st->init_done = 1;
+    pthread_mutex_unlock(&tap_st->mu);
+
+    for (;;) {
+        pthread_mutex_lock(&tap_st->mu);
+        int stop_now = tap_st->stop_requested;
+        pthread_mutex_unlock(&tap_st->mu);
+        if (stop_now) break;
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.0e9, false);
+    }
+
+    pthread_mutex_lock(&tap_st->mu);
+    tap_st->tap = NULL;
+    tap_st->runloop = NULL;
+    pthread_mutex_unlock(&tap_st->mu);
+
+    CFRunLoopRemoveSource(rl, src, kCFRunLoopCommonModes);
+    CFRelease(src);
+    CFRelease(tap);
+    return NULL;
+}
+
+/* ---- C entry points called by src/platform/macos.rs ---- */
+
+void *lede_macos_init(void *rust_ctx, const char *ui_dir) {
+    @autoreleasepool {
+        LedeMacState *st = (LedeMacState *)calloc(1, sizeof(LedeMacState));
+        if (!st) return NULL;
+        pthread_mutex_init(&st->key_tap.mu, NULL);
+        st->key_tap.sync_inited = 1;
+        st->rust_ctx = rust_ctx;
+        st->ui_dir = ui_dir ? [NSString stringWithUTF8String:ui_dir] : @"";
+        st->scheme_handler = [[LedeSchemeHandler alloc] init];
+        st->scheme_handler.uiRoot = st->ui_dir;
+        st->msg_handler = [[LedeMessageHandler alloc] init];
+        st->msg_handler.rustCtx = rust_ctx;
+        st->win_delegate = [[LedeWindowDelegate alloc] init];
+        st->app_delegate = [[LedeAppDelegate alloc] init];
+        st->app_delegate.rustCtx = rust_ctx;
+        st->app_delegate.quitFlag = &st->quit_requested;
+        st->studio_nav_delegate = [[LedeWebNavDelegate alloc] init];
+        st->studio_nav_delegate.macState = st;
+        st->studio_nav_delegate.isHud = NO;
+        st->hud_nav_delegate = [[LedeWebNavDelegate alloc] init];
+        st->hud_nav_delegate.macState = st;
+        st->hud_nav_delegate.isHud = YES;
+        st->tray_target = [[LedeTrayTarget alloc] init];
+        st->tray_target.rustCtx = rust_ctx;
+        return st;
+    }
+}
+
+void lede_ensure_nsapp(void) {
+    if (!NSApp) {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        [NSApp finishLaunching];
+    }
+    atomic_store_explicit(&g_nsapp_ready, 1, memory_order_release);
+}
+
+int32_t lede_macos_has_workspace_observer(void) {
+    return atomic_load_explicit(&g_workspace_observer_active, memory_order_acquire) != 0 ? 1 : 0;
+}
+
+void lede_macos_wake_main_loop(void) {
+    if (atomic_load_explicit(&g_nsapp_ready, memory_order_acquire) == 0) {
+        pthread_mutex_lock(&g_headless_mu);
+        g_headless_woke = 1;
+        CFRunLoopSourceRef src = g_headless_src;
+        CFRunLoopRef rl = g_headless_rl;
+        if (src && rl) {
+            CFRunLoopSourceSignal(src);
+            CFRunLoopWakeUp(rl);
+        }
+        pthread_mutex_unlock(&g_headless_mu);
+        return;
+    }
+    if (atomic_exchange_explicit(&g_wake_queued, 1, memory_order_acq_rel) == 0) {
+        dispatch_async_f(dispatch_get_main_queue(), NULL, lede_post_wake_event_main);
+    }
+}
+
+void lede_macos_set_app_nap_active(int32_t active) {
+    @autoreleasepool {
+        pthread_mutex_lock(&g_app_nap_mu);
+        if (active) {
+            if (!g_app_nap_activity) {
+                g_app_nap_activity = [[NSProcessInfo processInfo]
+                    beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
+                                      reason:@"Bloodhush active dictation or transcription"];
+            }
+            atomic_store_explicit(&g_app_nap_active, 1, memory_order_release);
+        } else {
+            if (g_app_nap_activity) {
+                [[NSProcessInfo processInfo] endActivity:g_app_nap_activity];
+                g_app_nap_activity = nil;
+            }
+            atomic_store_explicit(&g_app_nap_active, 0, memory_order_release);
+        }
+        pthread_mutex_unlock(&g_app_nap_mu);
+    }
+}
+
+static void lede_bind_app_delegate(LedeMacState *st) {
+    if (!st) return;
+    if (st->app_delegate && NSApp && NSApp.delegate != st->app_delegate) {
+        NSApp.delegate = st->app_delegate;
+    }
+    if (!st->workspace_observer && NSApp) {
+        st->workspace_observer = [[[NSWorkspace sharedWorkspace] notificationCenter]
+            addObserverForName:NSWorkspaceDidActivateApplicationNotification
+                        object:nil
+                         queue:nil
+                    usingBlock:^(NSNotification *note) {
+                        (void)note;
+                        lede_internal_bump_active_app_gen();
+                    }];
+        if (st->workspace_observer) {
+            lede_internal_bump_active_app_gen();
+            atomic_store_explicit(&g_workspace_observer_active, 1, memory_order_release);
+        }
+    }
+}
+
+static NSScreen *lede_active_screen(void) {
+    NSPoint mouse = [NSEvent mouseLocation];
+    for (NSScreen *scr in [NSScreen screens]) {
+        if (NSPointInRect(mouse, scr.frame)) {
+            return scr;
+        }
+    }
+    NSScreen *mainScr = [NSScreen mainScreen];
+    if (mainScr) return mainScr;
+    return [NSScreen screens].firstObject;
+}
+
+typedef struct {
+    CGFloat notch_width;
+    CGFloat notch_height;
+    BOOL has_notch;
+} LedeNotchGeometry;
+
+static LedeNotchGeometry lede_detect_notch_geometry(NSScreen *scr) {
+    LedeNotchGeometry g = { 0.0, 0.0, NO };
+    if (!scr) return g;
+    if (@available(macOS 12.0, *)) {
+        NSEdgeInsets insets = scr.safeAreaInsets;
+        if (insets.top > 0.0) {
+            g.has_notch = YES;
+            g.notch_height = insets.top;
+            NSRect leftArea = scr.auxiliaryTopLeftArea;
+            NSRect rightArea = scr.auxiliaryTopRightArea;
+            if (!NSIsEmptyRect(leftArea) && !NSIsEmptyRect(rightArea)) {
+                CGFloat gap = NSMinX(rightArea) - NSMaxX(leftArea);
+                if (gap > 0.0) {
+                    g.notch_width = gap;
+                }
+            }
+            if (g.notch_width <= 0.0) {
+                g.notch_width = 200.0;
+            }
+        }
+    }
+    return g;
+}
+
+static void lede_sync_notch_metrics_to_hud(LedeMacState *st, NSScreen *scr) {
+    if (!st || !st->hud_webview) return;
+    LedeNotchGeometry g = lede_detect_notch_geometry(scr);
+    NSString *js = [NSString stringWithFormat:
+        @"(function(){"
+        @"var d=document.documentElement;"
+        @"window.__LEDE_NOTCH__={hasNotch:%@,width:%.1f,height:%.1f,anchor:%d};"
+        @"if(d){"
+        @"d.style.setProperty('--bloodhush-notch-width','%.1fpx');"
+        @"d.style.setProperty('--bloodhush-notch-height','%.1fpx');"
+        @"d.setAttribute('data-has-notch','%@');"
+        @"d.setAttribute('data-hud-anchor','%d');"
+        @"}"
+        @"})();",
+        g.has_notch ? @"true" : @"false",
+        g.notch_width, g.notch_height, st->hud_anchor_mode,
+        g.notch_width > 0.0 ? g.notch_width : 200.0,
+        g.notch_height > 0.0 ? g.notch_height : 32.0,
+        g.has_notch ? @"true" : @"false",
+        st->hud_anchor_mode
+    ];
+    [st->hud_webview evaluateJavaScript:js completionHandler:nil];
+}
+
+@implementation LedeWebNavDelegate
+- (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
+    (void)webView;
+    (void)navigation;
+    LedeMacState *st = (LedeMacState *)self.macState;
+    if (st && self.isHud) {
+        lede_sync_notch_metrics_to_hud(st, lede_active_screen());
+    }
+}
+
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
+    if (!webView || !self.macState) return;
+    uint64_t now_ms = lede_internal_now_ms();
+    int kept = 0;
+    for (int i = 0; i < _reloadCount; i++) {
+        if (now_ms >= _reloadTimestampsMs[i] && (now_ms - _reloadTimestampsMs[i]) <= 10000ULL) {
+            _reloadTimestampsMs[kept++] = _reloadTimestampsMs[i];
+        }
+    }
+    _reloadCount = kept;
+    if (_reloadCount >= 3) {
+        return; /* Rate-limited: <= 3 reloads per 10 seconds */
+    }
+    _reloadTimestampsMs[_reloadCount++] = now_ms;
+    NSURL *fallback = [NSURL URLWithString:self.isHud ? @"bloodhush://app/hud.html" : @"bloodhush://app/index.html"];
+    if (webView.URL) {
+        [webView reload];
+    } else if (fallback) {
+        [webView loadRequest:[NSURLRequest requestWithURL:fallback]];
+    }
+}
+@end
+
+static void lede_apply_hud_window_level(LedeMacState *st) {
+    if (!st || !st->hud_panel) return;
+    if (st->hud_anchor_mode == 1) {
+        /* Float cleanly over the macOS menu bar & flush with the physical MacBook notch */
+        [st->hud_panel setLevel:NSMainMenuWindowLevel + 3];
+    } else {
+        [st->hud_panel setLevel:NSFloatingWindowLevel];
+    }
+}
+
+static NSRect lede_compute_hud_frame(LedeMacState *st, int32_t x, int32_t y,
+                                     int32_t width, int32_t height, NSScreen **out_screen) {
+    int32_t anchor = st ? st->hud_anchor_mode : 0;
+    NSWindow *existing = st ? st->hud_panel : nil;
+    CGFloat w = (width > 0) ? (CGFloat)width
+              : (existing ? NSWidth(existing.frame) : 368.0);
+    CGFloat h = (height > 0) ? (CGFloat)height
+              : (existing ? NSHeight(existing.frame) : 48.0);
+
+    NSScreen *scr = lede_active_screen();
+    if (out_screen) *out_screen = scr;
+    NSRect sf = scr ? scr.frame : NSMakeRect(0.0, 0.0, 1440.0, 900.0);
+    NSRect vf = scr ? scr.visibleFrame : sf;
+
+    /* Explicit non-origin coordinates win when not locked to notch bezel */
+    if (anchor != 1 && x >= 0 && y >= 0 && !(x == 0 && y == 0)) {
+        return NSMakeRect((CGFloat)x, (CGFloat)y, w, h);
+    }
+
+    if (anchor == 1) {
+        /* MacBook Dynamic Notch / top-edge bezel flush overlay (full display frame, NOT visibleFrame) */
+        CGFloat nw = (width > 0) ? fmax((CGFloat)width, 540.0) : fmax(w, 560.0);
+        CGFloat nh = (height > 0) ? fmax((CGFloat)height, 170.0) : fmax(h, 180.0);
+        CGFloat cx = floor(NSMidX(sf) - nw * 0.5);
+        CGFloat cy = NSMaxY(sf) - nh;
+        return NSMakeRect(cx, cy, nw, nh);
+    }
+    if (anchor == 2) {
+        /* Bottom-end (Kinetic Orb) inside visibleFrame */
+        CGFloat cx = floor(NSMaxX(vf) - w - 24.0);
+        CGFloat cy = floor(NSMinY(vf) + 24.0);
+        return NSMakeRect(cx, cy, w, h);
+    }
+    if (anchor == 3) {
+        /* Side-dock (Studio Dock) along right edge of visibleFrame */
+        CGFloat cx = floor(NSMaxX(vf) - w - 18.0);
+        CGFloat cy = floor(NSMinY(vf) + (NSHeight(vf) - h) * 0.5);
+        return NSMakeRect(cx, cy, w, h);
+    }
+
+    /* anchor == 0: Bottom-center floating pill cleanly above the Dock on the active screen */
+    CGFloat cx = floor(NSMinX(vf) + (NSWidth(vf) - w) * 0.5);
+    CGFloat cy = floor(NSMinY(vf) + 28.0);
+    return NSMakeRect(cx, cy, w, h);
+}
+
+static void lede_set_hud_frame(LedeHudPanel *panel, NSRect rect, BOOL animate) {
+    (void)animate;
+    if (!panel) return;
+    /* Apply frame synchronously: overlapping NSWindow animator transitions on rapid preset
+       switches read stale mid-flight frames and can push or shrink the overlay off-layout. */
+    if (!NSEqualRects(panel.frame, rect)) {
+        [panel setFrame:rect display:YES];
+    }
+}
+
+int32_t lede_macos_pump_events(void *ptr, uint32_t timeout_ms) {
+    LedeMacState *st = (LedeMacState *)ptr;
+    if (!st) return -1;
+    if (st->quit_requested) return 1;
+    if (atomic_load_explicit(&g_nsapp_ready, memory_order_acquire) == 0) {
+        pthread_mutex_lock(&g_headless_mu);
+        CFRunLoopRef cur_rl = CFRunLoopGetCurrent();
+        if (!g_headless_src || g_headless_rl != cur_rl) {
+            if (g_headless_src && g_headless_rl) {
+                CFRunLoopRemoveSource(g_headless_rl, g_headless_src, kCFRunLoopDefaultMode);
+                CFRunLoopSourceInvalidate(g_headless_src);
+                CFRelease(g_headless_src);
+                CFRelease(g_headless_rl);
+                g_headless_src = NULL;
+                g_headless_rl = NULL;
+                g_headless_owner = NULL;
+            }
+            CFRunLoopSourceContext rctx;
+            memset(&rctx, 0, sizeof(rctx));
+            rctx.perform = lede_headless_src_perform;
+            g_headless_src = CFRunLoopSourceCreate(kCFAllocatorDefault, 0, &rctx);
+            if (g_headless_src) {
+                g_headless_rl = (CFRunLoopRef)CFRetain(cur_rl);
+                g_headless_owner = ptr;
+                CFRunLoopAddSource(g_headless_rl, g_headless_src, kCFRunLoopDefaultMode);
+            }
+        } else {
+            g_headless_owner = ptr;
+        }
+        int already_woke = g_headless_woke;
+        g_headless_woke = 0;
+        pthread_mutex_unlock(&g_headless_mu);
+        double wait_sec = (already_woke || timeout_ms == 0) ? 0.0 : ((double)timeout_ms / 1000.0);
+        @autoreleasepool {
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, wait_sec, true);
+            for (int i = 0; i < 64 && CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, true) == kCFRunLoopRunHandledSource; i++) {}
+        }
+        return st->quit_requested ? 1 : 0;
+    }
+    @autoreleasepool {
+        lede_ensure_nsapp();
+        NSDate *until = (timeout_ms == 0)
+            ? [NSDate distantPast]
+            : [NSDate dateWithTimeIntervalSinceNow:((double)timeout_ms / 1000.0)];
+        BOOL had_real_event = NO;
+        NSEvent *ev = [NSApp nextEventMatchingMask:NSEventMaskAny
+                                         untilDate:until
+                                            inMode:NSDefaultRunLoopMode
+                                           dequeue:YES];
+        while (ev != nil) {
+            if (ev.type == NSEventTypeApplicationDefined && ev.subtype == LEDE_WAKE_EVENT_SUBTYPE) {
+                /* g_wake_queued is cleared in lede_post_wake_event_main before postEvent. */
+            } else {
+                had_real_event = YES;
+                [NSApp sendEvent:ev];
+            }
+            ev = [NSApp nextEventMatchingMask:NSEventMaskAny
+                                    untilDate:[NSDate distantPast]
+                                       inMode:NSDefaultRunLoopMode
+                                      dequeue:YES];
+        }
+        if (had_real_event) {
+            [NSApp updateWindows];
+        }
+    }
+    return st->quit_requested ? 1 : 0;
+}
+
+int32_t lede_macos_open_studio(void *ptr, int32_t width, int32_t height, const char *title) {
+    LedeMacState *st = (LedeMacState *)ptr;
+    if (!st) return -1;
+    @autoreleasepool {
+        lede_ensure_nsapp();
+        lede_bind_app_delegate(st);
+        if (!st->studio_window) {
+            NSRect rect = NSMakeRect(0, 0, width > 0 ? width : 1080, height > 0 ? height : 720);
+            NSWindowStyleMask mask = NSWindowStyleMaskTitled
+                                   | NSWindowStyleMaskClosable
+                                   | NSWindowStyleMaskMiniaturizable
+                                   | NSWindowStyleMaskResizable
+                                   | NSWindowStyleMaskFullSizeContentView;
+            NSWindow *win = [[NSWindow alloc] initWithContentRect:rect
+                                                        styleMask:mask
+                                                          backing:NSBackingStoreBuffered
+                                                            defer:NO];
+            win.title = title ? [NSString stringWithUTF8String:title] : @"Bloodhush";
+            win.titlebarAppearsTransparent = YES;
+            win.titleVisibility = NSWindowTitleHidden;
+            win.backgroundColor = [NSColor colorWithSRGBRed:0.0392 green:0.0392 blue:0.0392 alpha:1.0];
+            win.movableByWindowBackground = NO;
+            win.minSize = NSMakeSize(860.0, 560.0);
+            if (@available(macOS 11.0, *)) {
+                win.toolbarStyle = NSWindowToolbarStyleUnified;
+                win.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
+            }
+            win.delegate = st->win_delegate;
+            [win center];
+
+            WKWebViewConfiguration *cfg = lede_make_webview_config(st, YES);
+            LedeStudioWebView *wv = [[LedeStudioWebView alloc] initWithFrame:rect configuration:cfg];
+            wv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+            wv.navigationDelegate = st->studio_nav_delegate;
+            [wv registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+            [wv setValue:@NO forKey:@"drawsBackground"];
+            [win setContentView:wv];
+
+            NSURL *url = [NSURL URLWithString:@"bloodhush://app/index.html"];
+            [wv loadRequest:[NSURLRequest requestWithURL:url]];
+
+            st->studio_window = win;
+            st->studio_webview = wv;
+            if (st->app_delegate) {
+                st->app_delegate.studioWindow = win;
+            }
+        }
+        [st->studio_window makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+    }
+    return 0;
+}
+
+int32_t lede_macos_show_studio(void *ptr, int32_t visible) {
+    LedeMacState *st = (LedeMacState *)ptr;
+    if (!st || !st->studio_window) return -1;
+    @autoreleasepool {
+        if (visible) {
+            [st->studio_window makeKeyAndOrderFront:nil];
+            [NSApp activateIgnoringOtherApps:YES];
+        } else {
+            [st->studio_window orderOut:nil];
+        }
+    }
+    return 0;
+}
+
+int32_t lede_macos_window_action(void *ptr, int32_t action) {
+    LedeMacState *st = (LedeMacState *)ptr;
+    if (!st || !st->studio_window) return -1;
+    @autoreleasepool {
+        if (action == 0) { /* start_drag */
+            NSEvent *ev = [NSApp currentEvent];
+            if (!ev || ev.type != NSEventTypeLeftMouseDown) {
+                if (([NSEvent pressedMouseButtons] & 1u) == 0) {
+                    return 0;
+                }
+                NSPoint loc = [st->studio_window mouseLocationOutsideOfEventStream];
+                ev = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown
+                                        location:loc
+                                   modifierFlags:[NSEvent modifierFlags]
+                                       timestamp:[[NSProcessInfo processInfo] systemUptime]
+                                    windowNumber:st->studio_window.windowNumber
+                                         context:nil
+                                     eventNumber:0
+                                      clickCount:1
+                                        pressure:1.0];
+            }
+            if (ev) {
+                [st->studio_window performWindowDragWithEvent:ev];
+            }
+            return 0;
+        }
+        if (action == 1) { /* toggle_zoom */
+            [st->studio_window zoom:nil];
+            return 0;
+        }
+        if (action == 2) { /* minimize */
+            [st->studio_window miniaturize:nil];
+            return 0;
+        }
+        if (action == 3) { /* close_to_tray */
+            [st->studio_window orderOut:nil];
+            return 0;
+        }
+        return -1;
+    }
+}
+
+int32_t lede_macos_open_hud(void *ptr, int32_t x, int32_t y, int32_t width, int32_t height) {
+    LedeMacState *st = (LedeMacState *)ptr;
+    if (!st) return -1;
+    @autoreleasepool {
+        lede_ensure_nsapp();
+        lede_bind_app_delegate(st);
+        NSScreen *scr = nil;
+        NSRect rect = lede_compute_hud_frame(st, x, y, width, height, &scr);
+        if (!st->hud_panel) {
+            NSWindowStyleMask mask = NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel;
+            LedeHudPanel *panel = [[LedeHudPanel alloc] initWithContentRect:rect
+                                                                  styleMask:mask
+                                                                    backing:NSBackingStoreBuffered
+                                                                      defer:NO];
+            panel.floatingPanel = YES;
+            panel.becomesKeyOnlyIfNeeded = YES;
+            panel.backgroundColor = [NSColor clearColor];
+            panel.opaque = NO;
+            panel.hasShadow = NO;
+            panel.hidesOnDeactivate = NO;
+            panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces
+                                     | NSWindowCollectionBehaviorFullScreenAuxiliary
+                                     | NSWindowCollectionBehaviorStationary
+                                     | NSWindowCollectionBehaviorIgnoresCycle;
+
+            WKWebViewConfiguration *cfg = lede_make_webview_config(st, NO);
+            WKWebView *wv = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, rect.size.width, rect.size.height)
+                                               configuration:cfg];
+            wv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+            wv.navigationDelegate = st->hud_nav_delegate;
+            [wv setValue:@NO forKey:@"drawsBackground"];
+            [panel setContentView:wv];
+
+            NSURL *url = [NSURL URLWithString:@"bloodhush://app/hud.html"];
+            [wv loadRequest:[NSURLRequest requestWithURL:url]];
+
+            st->hud_panel = panel;
+            st->hud_webview = wv;
+            lede_apply_hud_window_level(st);
+        } else {
+            lede_apply_hud_window_level(st);
+            lede_set_hud_frame(st->hud_panel, rect, st->hud_panel.isVisible);
+        }
+        st->hud_visible = 1;
+        st->hud_panel.ignoresMouseEvents = NO;
+        [st->hud_panel orderFrontRegardless];
+        lede_sync_notch_metrics_to_hud(st, scr);
+    }
+    return 0;
+}
+
+int32_t lede_macos_set_hud(void *ptr, int32_t visible, int32_t click_through,
+                           int32_t x, int32_t y, int32_t width, int32_t height) {
+    LedeMacState *st = (LedeMacState *)ptr;
+    if (!st || !st->hud_panel) return -1;
+    @autoreleasepool {
+        st->hud_visible = (visible != 0) ? 1 : 0;
+        if (visible) {
+            NSScreen *scr = nil;
+            BOOL wasVisible = st->hud_panel.isVisible;
+            lede_apply_hud_window_level(st);
+            NSRect rect = lede_compute_hud_frame(st, x, y, width, height, &scr);
+            lede_set_hud_frame(st->hud_panel, rect, wasVisible);
+            st->hud_panel.ignoresMouseEvents = (click_through != 0);
+            [st->hud_panel orderFrontRegardless];
+            lede_sync_notch_metrics_to_hud(st, scr);
+        } else {
+            /* Keep frame in sync even while hidden so a subsequent show uses the new preset size. */
+            if (width > 0 || height > 0) {
+                NSRect rect = lede_compute_hud_frame(st, x, y, width, height, NULL);
+                if (!NSEqualRects(st->hud_panel.frame, rect)) {
+                    [st->hud_panel setFrame:rect display:NO];
+                }
+            }
+            st->hud_panel.ignoresMouseEvents = YES;
+            [st->hud_panel orderOut:nil];
+        }
+    }
+    return 0;
+}
+
+int32_t lede_macos_hud_set_anchor(void *ptr, int32_t anchor_mode) {
+    LedeMacState *st = (LedeMacState *)ptr;
+    if (!st || anchor_mode < 0 || anchor_mode > 3) return -1;
+    @autoreleasepool {
+        st->hud_anchor_mode = anchor_mode;
+        if (!st->hud_panel) {
+            return 0;
+        }
+        NSScreen *scr = nil;
+        lede_apply_hud_window_level(st);
+        NSRect rect = lede_compute_hud_frame(st, -1, -1, 0, 0, &scr);
+        lede_set_hud_frame(st->hud_panel, rect, st->hud_panel.isVisible);
+        if (st->hud_visible) {
+            [st->hud_panel orderFrontRegardless];
+        }
+        lede_sync_notch_metrics_to_hud(st, scr);
+    }
+    return 0;
+}
+
+int32_t lede_macos_hud_set_visible(void *ptr, int32_t visible) {
+    return lede_macos_set_hud(ptr, visible, 0, -1, -1, 0, 0);
+}
+
+static void lede_eval_json_on_webview(WKWebView *wv, NSString *jsonStr) {
+    if (!wv || !jsonStr) return;
+    /* Encode JSON string safely as a JS string literal using NSJSONSerialization */
+    NSData *encoded = [NSJSONSerialization dataWithJSONObject:@[jsonStr] options:0 error:nil];
+    if (!encoded) return;
+    NSString *arr = [[NSString alloc] initWithData:encoded encoding:NSUTF8StringEncoding];
+    if (!arr || arr.length < 2) return;
+    NSString *jsLiteral = [arr substringWithRange:NSMakeRange(1, arr.length - 2)];
+    NSString *js = [NSString stringWithFormat:
+        @"if(window.__LEDE_ON_MESSAGE__){window.__LEDE_ON_MESSAGE__(JSON.parse(%@));}", jsLiteral];
+    [wv evaluateJavaScript:js completionHandler:nil];
+}
+
+int32_t lede_macos_webview_send(void *ptr, int32_t target, const char *json_utf8) {
+    LedeMacState *st = (LedeMacState *)ptr;
+    if (!st || !json_utf8) return LEDE_ERR_INVALID_ARG;
+    @autoreleasepool {
+        NSString *s = [NSString stringWithUTF8String:json_utf8];
+        if (!s) return LEDE_ERR_INVALID_ARG;
+        BOOL visible_only = (target & LEDE_TARGET_VISIBLE_ONLY) != 0;
+        int32_t base_target = target & ~LEDE_TARGET_VISIBLE_ONLY;
+        BOOL want_studio = (base_target == LEDE_TARGET_ALL || base_target == LEDE_TARGET_STUDIO);
+        BOOL want_hud = (base_target == LEDE_TARGET_ALL || base_target == LEDE_TARGET_HUD);
+
+        if (want_studio && st->studio_webview) {
+            BOOL studio_visible = st->studio_window
+                && st->studio_window.isVisible
+                && !st->studio_window.isMiniaturized;
+            if (!visible_only || studio_visible) {
+                lede_eval_json_on_webview(st->studio_webview, s);
+            }
+        }
+        if (want_hud && st->hud_webview) {
+            BOOL hud_visible = (st->hud_visible != 0)
+                && st->hud_panel
+                && st->hud_panel.isVisible;
+            if (!visible_only || hud_visible) {
+                lede_eval_json_on_webview(st->hud_webview, s);
+            }
+        }
+    }
+    return LEDE_OK;
+}
+
+/* The Bloodhush mark on its 16 grid. Idle it is a template, so macOS colours it for the menu bar. */
+static NSImage *lede_tray_mark(BOOL live) {
+    NSImage *img = [NSImage imageWithSize:NSMakeSize(16.0, 16.0) flipped:YES drawingHandler:^BOOL(NSRect r) {
+        (void)r;
+        static const NSRect body[] = {
+            {{2, 2}, {2, 10}}, {{5, 4}, {2, 7}}, {{7, 9}, {5, 2}}, {{8, 2}, {2, 6}}, {{10, 6}, {4, 2}}
+        };
+        [(live ? NSColor.labelColor : NSColor.blackColor) setFill];
+        for (size_t i = 0; i < sizeof(body) / sizeof(body[0]); i++) NSRectFill(body[i]);
+        if (live) [NSColor.systemRedColor setFill];
+        NSRectFill(NSMakeRect(2, 12, 12, 2));
+        return YES;
+    }];
+    img.template = !live;
+    img.accessibilityDescription = @"Bloodhush";
+    return img;
+}
+
+int32_t lede_macos_tray_init(void *ptr, const char *tooltip) {
+    LedeMacState *st = (LedeMacState *)ptr;
+    if (!st) return -1;
+    @autoreleasepool {
+        lede_ensure_nsapp();
+        lede_bind_app_delegate(st);
+        if (!st->status_item) {
+            NSStatusItem *item = [[NSStatusBar systemStatusBar]
+                statusItemWithLength:NSVariableStatusItemLength];
+            item.button.image = lede_tray_mark(NO);
+            item.button.imagePosition = NSImageLeading;
+            item.button.accessibilityLabel = @"Bloodhush";
+            item.button.toolTip = tooltip ? [NSString stringWithUTF8String:tooltip] : @"Bloodhush";
+
+            NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Bloodhush"];
+            NSMenuItem *m1 = [[NSMenuItem alloc] initWithTitle:@"Start / Stop Dictation"
+                                                        action:@selector(onToggleDictation:)
+                                                 keyEquivalent:@""];
+            m1.target = st->tray_target;
+            NSMenuItem *m2 = [[NSMenuItem alloc] initWithTitle:@"Show Studio"
+                                                        action:@selector(onOpenStudio:)
+                                                 keyEquivalent:@""];
+            m2.target = st->tray_target;
+            NSMenuItem *m3 = [[NSMenuItem alloc] initWithTitle:@"Show / Hide Floating HUD"
+                                                        action:@selector(onToggleHud:)
+                                                 keyEquivalent:@""];
+            m3.target = st->tray_target;
+            NSMenuItem *m4 = [[NSMenuItem alloc] initWithTitle:@"Quit Bloodhush"
+                                                        action:@selector(onQuit:)
+                                                 keyEquivalent:@"q"];
+            m4.target = st->tray_target;
+            [menu addItem:m1];
+            [menu addItem:m2];
+            [menu addItem:m3];
+            [menu addItem:[NSMenuItem separatorItem]];
+            [menu addItem:m4];
+            item.menu = menu;
+            st->status_item = item;
+        }
+    }
+    return 0;
+}
+
+int32_t lede_macos_tray_set_state(void *ptr, int32_t state, const char *tooltip) {
+    LedeMacState *st = (LedeMacState *)ptr;
+    if (!st || !st->status_item) return -1;
+    @autoreleasepool {
+        /* the mark says who it is, its line turns red while it listens; words only for the rest */
+        NSString *label = @"";
+        if (state == 2) label = @"...";
+        else if (state == 3) label = @"MTG";
+        else if (state == 4) label = @"!";
+        st->status_item.button.image = lede_tray_mark(state == 1 || state == 3);
+        st->status_item.button.title = label;
+        if (tooltip) {
+            st->status_item.button.toolTip = [NSString stringWithUTF8String:tooltip];
+        }
+    }
+    return 0;
+}
+
+/* Starts the tap thread and returns without waiting for it (creating the tap asks the privacy
+   service, about 10 ms). A tap that was refused for lack of permission is replaced by the next
+   call, which the controller makes when Accessibility or Input Monitoring is granted. */
+int32_t lede_macos_hotkey_start(void *ptr) {
+    LedeMacState *st = (LedeMacState *)ptr;
+    if (!st) return -1;
+    pthread_mutex_lock(&st->key_tap.mu);
+    if (st->key_tap.thread_alive) {
+        if (!st->key_tap.init_done || st->key_tap.init_ok) {
+            if (st->key_tap.tap && !CGEventTapIsEnabled(st->key_tap.tap)) {
+                CGEventTapEnable(st->key_tap.tap, true);
+            }
+            pthread_mutex_unlock(&st->key_tap.mu);
+            return 0;
+        }
+        /* The previous thread was refused and has ended or is about to. */
+        pthread_t refused = st->key_tap.thread;
+        st->key_tap.thread_alive = 0;
+        pthread_mutex_unlock(&st->key_tap.mu);
+        pthread_join(refused, NULL);
+        pthread_mutex_lock(&st->key_tap.mu);
+    }
+    st->key_tap.rust_ctx = st->rust_ctx;
+    st->key_tap.init_done = 0;
+    st->key_tap.init_ok = 0;
+    st->key_tap.stop_requested = 0;
+    st->key_tap.prev_mods = 0;
+    st->key_tap.last_flags_ms = 0;
+    st->key_tap.down_keys[0] = 0;
+    st->key_tap.down_keys[1] = 0;
+    st->key_tap.tap = NULL;
+    st->key_tap.runloop = NULL;
+    if (pthread_create(&st->key_tap.thread, NULL, lede_event_tap_thread, &st->key_tap) != 0) {
+        pthread_mutex_unlock(&st->key_tap.mu);
+        return -8;
+    }
+    st->key_tap.thread_alive = 1;
+    pthread_mutex_unlock(&st->key_tap.mu);
+    return 0;
+}
+
+int32_t lede_macos_hotkey_stop(void *ptr) {
+    LedeMacState *st = (LedeMacState *)ptr;
+    if (!st) return -1;
+    pthread_mutex_lock(&st->key_tap.mu);
+    if (!st->key_tap.thread_alive) {
+        pthread_mutex_unlock(&st->key_tap.mu);
+        return 0;
+    }
+    st->key_tap.stop_requested = 1;
+    if (st->key_tap.runloop) {
+        CFRunLoopRef rl = st->key_tap.runloop;
+        CFRunLoopPerformBlock(rl, kCFRunLoopCommonModes, ^{
+            CFRunLoopStop(CFRunLoopGetCurrent());
+        });
+        CFRunLoopStop(rl);
+        CFRunLoopWakeUp(rl);
+    }
+    pthread_mutex_unlock(&st->key_tap.mu);
+
+    pthread_join(st->key_tap.thread, NULL);
+
+    pthread_mutex_lock(&st->key_tap.mu);
+    st->key_tap.thread_alive = 0;
+    st->key_tap.stop_requested = 0;
+    st->key_tap.init_done = 0;
+    st->key_tap.init_ok = 0;
+    pthread_mutex_unlock(&st->key_tap.mu);
+    return 0;
+}
+
+/* ---- Boot probes ----
+   The first privacy check, CoreAudio call and window-title query of a process each wait for a
+   system service (about 10, 40 and 45 ms). They do not depend on each other, so
+   lede_macos_prewarm runs them side by side on worker threads while the main thread opens the
+   window. perm_status hands out each probed value once and asks the system again after that. */
+#define LEDE_PERM_KINDS 4
+static dispatch_group_t g_perm_probe_group[LEDE_PERM_KINDS];
+static int32_t g_perm_probe_value[LEDE_PERM_KINDS];
+static _Atomic int g_perm_probe_fresh[LEDE_PERM_KINDS];
+
+static int32_t lede_perm_status_now(int32_t perm_kind);
+
+void lede_macos_prewarm(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+        for (int32_t kind = 0; kind < LEDE_PERM_KINDS; kind++) {
+            dispatch_group_t group = dispatch_group_create();
+            g_perm_probe_group[kind] = group;
+            dispatch_group_async(group, q, ^{
+                g_perm_probe_value[kind] = lede_perm_status_now(kind);
+            });
+            atomic_store_explicit(&g_perm_probe_fresh[kind], 1, memory_order_release);
+        }
+        dispatch_async(q, ^{ lede_macos_audio_prewarm(); });
+        lede_macos_paste_prewarm(q);
+    });
+}
+
+int32_t lede_macos_perm_status(int32_t perm_kind) {
+    if (perm_kind >= 0 && perm_kind < LEDE_PERM_KINDS
+        && atomic_exchange_explicit(&g_perm_probe_fresh[perm_kind], 0, memory_order_acq_rel) != 0) {
+        dispatch_group_wait(g_perm_probe_group[perm_kind], DISPATCH_TIME_FOREVER);
+        return g_perm_probe_value[perm_kind];
+    }
+    return lede_perm_status_now(perm_kind);
+}
+
+static int32_t lede_perm_status_now(int32_t perm_kind) {
+    @autoreleasepool {
+        if (perm_kind == 0) { /* Mic */
+            AVAuthorizationStatus s = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+            if (s == AVAuthorizationStatusAuthorized) return 1;
+            if (s == AVAuthorizationStatusDenied || s == AVAuthorizationStatusRestricted) return 2;
+            return 0;
+        }
+        if (perm_kind == 1) { /* Accessibility */
+            return AXIsProcessTrusted() ? 1 : 2;
+        }
+        if (perm_kind == 2) { /* Input Monitoring */
+            pthread_mutex_lock(&g_listen_access_mu);
+            BOOL granted = CGPreflightListenEventAccess();
+            pthread_mutex_unlock(&g_listen_access_mu);
+            return granted ? 1 : 2;
+        }
+        if (perm_kind == 3) { /* System Audio / Screen Capture (read-only; never triggers TCC prompt) */
+            return CGPreflightScreenCaptureAccess() ? 1 : 2;
+        }
+        return 0;
+    }
+}
+
+int32_t lede_macos_perm_open_settings(int32_t perm_kind) {
+    @autoreleasepool {
+        NSString *urlStr = @"x-apple.systempreferences:com.apple.preference.security?Privacy";
+        if (perm_kind == 0) urlStr = @"x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
+        else if (perm_kind == 1) urlStr = @"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+        else if (perm_kind == 2) urlStr = @"x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent";
+        else if (perm_kind == 3) urlStr = @"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
+        NSURL *u = [NSURL URLWithString:urlStr];
+        return [[NSWorkspace sharedWorkspace] openURL:u] ? 0 : -6;
+    }
+}
+
+int32_t lede_macos_perm_request(int32_t perm_kind) {
+    if (perm_kind >= 0 && perm_kind < LEDE_PERM_KINDS) {
+        /* The answer may change now: never hand out the value probed at start. */
+        atomic_store_explicit(&g_perm_probe_fresh[perm_kind], 0, memory_order_release);
+    }
+    @autoreleasepool {
+        if (perm_kind == 0) { /* Microphone */
+            AVAuthorizationStatus s = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+            if (s == AVAuthorizationStatusAuthorized) {
+                return 1;
+            }
+            if (s == AVAuthorizationStatusNotDetermined) {
+                [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted) {
+                    (void)granted;
+                }];
+                return 0;
+            }
+            /* Denied or Restricted: open System Settings directly to Microphone */
+            lede_macos_perm_open_settings(0);
+            return 2;
+        }
+        if (perm_kind == 1) { /* Accessibility */
+            NSDictionary *opts = @{(__bridge id)kAXTrustedCheckOptionPrompt: @YES};
+            BOOL trusted = AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
+            if (!trusted) {
+                /* Always open System Settings -> Accessibility (even if one-time prompt was dismissed) */
+                lede_macos_perm_open_settings(1);
+            }
+            return trusted ? 1 : 2;
+        }
+        if (perm_kind == 2) { /* Input Monitoring */
+            BOOL granted = CGRequestListenEventAccess();
+            if (!granted) {
+                /* Always open System Settings -> Input Monitoring */
+                lede_macos_perm_open_settings(2);
+            }
+            return granted ? 1 : 2;
+        }
+        if (perm_kind == 3) { /* System Audio / Screen & System Audio Recording */
+            lede_macos_perm_open_settings(3);
+            return lede_macos_perm_status(3);
+        }
+        return -5;
+    }
+}
+
+uint32_t lede_macos_perf_cores(void) {
+    uint32_t cores = 0;
+    size_t sz = sizeof(cores);
+    if (sysctlbyname("hw.perflevel0.physicalcpu", &cores, &sz, NULL, 0) == 0 && cores > 0) {
+        return cores;
+    }
+    sz = sizeof(cores);
+    if (sysctlbyname("hw.physicalcpu", &cores, &sz, NULL, 0) == 0 && cores > 0) {
+        return cores;
+    }
+    return 1;
+}
+
+typedef void (*lede_gcd_task_fn)(void *ctx, size_t i);
+
+void lede_macos_gcd_parallel_for(void *user, size_t n, lede_gcd_task_fn task, void *ctx) {
+    (void)user;
+    if (!task || n == 0) return;
+    dispatch_apply_f(n, DISPATCH_APPLY_AUTO, ctx, task);
+}
+
+void lede_macos_shutdown(void *ptr) {
+    LedeMacState *st = (LedeMacState *)ptr;
+    if (!st) return;
+    lede_macos_hotkey_stop(ptr);
+    lede_macos_set_app_nap_active(0);
+    lede_macos_earcon_shutdown();
+    lede_macos_paste_shutdown();
+    atomic_store_explicit(&g_wake_queued, 0, memory_order_release);
+    pthread_mutex_lock(&g_headless_mu);
+    if (g_headless_owner == ptr) {
+        g_headless_woke = 0;
+        if (g_headless_src && g_headless_rl) {
+            CFRunLoopRemoveSource(g_headless_rl, g_headless_src, kCFRunLoopDefaultMode);
+            CFRunLoopSourceInvalidate(g_headless_src);
+            CFRelease(g_headless_src);
+            CFRelease(g_headless_rl);
+            g_headless_src = NULL;
+            g_headless_rl = NULL;
+        }
+        g_headless_owner = NULL;
+    }
+    pthread_mutex_unlock(&g_headless_mu);
+    @autoreleasepool {
+        if (st->workspace_observer) {
+            atomic_store_explicit(&g_workspace_observer_active, 0, memory_order_release);
+            [[[NSWorkspace sharedWorkspace] notificationCenter]
+                removeObserver:st->workspace_observer];
+            st->workspace_observer = nil;
+        }
+        /* Detach all callbacks & null rustCtx BEFORE Rust drops Arc<ShimQueues> */
+        pthread_mutex_lock(&st->key_tap.mu);
+        st->key_tap.rust_ctx = NULL;
+        pthread_mutex_unlock(&st->key_tap.mu);
+        st->rust_ctx = NULL;
+        if (st->msg_handler) st->msg_handler.rustCtx = NULL;
+        if (st->tray_target) st->tray_target.rustCtx = NULL;
+        if (st->app_delegate) {
+            st->app_delegate.rustCtx = NULL;
+            st->app_delegate.quitFlag = NULL;
+            st->app_delegate.studioWindow = nil;
+            if (NSApp && NSApp.delegate == st->app_delegate) {
+                NSApp.delegate = nil;
+            }
+        }
+
+        if (st->studio_nav_delegate) {
+            st->studio_nav_delegate.macState = NULL;
+        }
+        if (st->studio_webview) {
+            [st->studio_webview stopLoading];
+            st->studio_webview.navigationDelegate = nil;
+            [st->studio_webview.configuration.userContentController
+                removeScriptMessageHandlerForName:@"bloodhush"];
+        }
+        if (st->hud_nav_delegate) {
+            st->hud_nav_delegate.macState = NULL;
+        }
+        if (st->hud_webview) {
+            [st->hud_webview stopLoading];
+            st->hud_webview.navigationDelegate = nil;
+            [st->hud_webview.configuration.userContentController
+                removeScriptMessageHandlerForName:@"bloodhush"];
+        }
+        if (st->status_item) {
+            [[NSStatusBar systemStatusBar] removeStatusItem:st->status_item];
+            st->status_item = nil;
+        }
+        if (st->hud_panel) {
+            [st->hud_panel orderOut:nil];
+            st->hud_panel = nil;
+        }
+        if (st->studio_window) {
+            st->studio_window.delegate = nil;
+            [st->studio_window orderOut:nil];
+            st->studio_window = nil;
+        }
+        st->hud_webview = nil;
+        st->studio_webview = nil;
+        st->shared_data_store = nil;
+        st->scheme_handler = nil;
+        st->msg_handler = nil;
+        st->win_delegate = nil;
+        st->app_delegate = nil;
+        st->studio_nav_delegate = nil;
+        st->hud_nav_delegate = nil;
+        st->tray_target = nil;
+        st->ui_dir = nil;
+    }
+    if (st->key_tap.sync_inited) {
+        pthread_mutex_destroy(&st->key_tap.mu);
+        st->key_tap.sync_inited = 0;
+    }
+    free(st);
+}

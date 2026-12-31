@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>bloodhush: the part that listens</title>
+<link rel="stylesheet" href="kit/ink.css">
+<link rel="stylesheet" href="kit/parts.css">
+<style>
+.look{display:grid;grid-template-columns:minmax(0,1fr) 336px;align-items:center;gap:clamp(24px,5vw,72px)}
+#eye{cursor:pointer;touch-action:manipulation}
+.says{display:grid;gap:var(--s5)}
+.says .note{margin-bottom:10px}
+#voice{font-size:34px}#lang{font-size:19px}
+.close{min-height:9lh;margin-top:14px;max-width:44ch}
+#tape{margin-top:var(--s5)}
+.read{min-height:2lh}
+@media(max-width:900px){.look{grid-template-columns:minmax(0,1fr)}.close{min-height:5lh}}
+@media(max-width:400px){#lang{font-size:17px}}
+</style>
+</head>
+<body>
+<main class="ink">
+  <h1 class="sr">the part that listens</h1>
+  <div class="top"><div class="acts"><button class="act" id="play" type="button">play</button></div></div>
+  <p class="cap" id="cap"></p>
+  <div class="look">
+    <canvas id="eye" tabindex="0" role="slider" aria-label="the 78 languages it can tell apart, one fibre each" aria-valuemin="1" aria-valuemax="78"></canvas>
+    <div class="says">
+      <div><p class="note">is someone speaking? silero vad, 1.85 MiB, hears it.</p><div id="voice"></div></div>
+      <div><p class="note">which language? tinylid, 3.70 MiB, hears it.</p><div id="lang"></div><p class="close" id="close" aria-live="polite"></p></div>
+    </div>
+  </div>
+  <div id="tape"></div>
+  <p class="read" id="line"></p>
+</main>
+<script src="kit/ink.js"></script>
+<script src="kit/speech.js"></script>
+<script src="kit/languages.js"></script>
+<script src="kit/tongue.js"></script>
+<script src="kit/gear.js"></script>
+<script src="listener.js"></script>
+</body>
+</html>

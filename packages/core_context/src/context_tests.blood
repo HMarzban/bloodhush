@@ -1,0 +1,431 @@
+namespace core_context
+
+test "Default 6 profiles match macOS bundle IDs, Win exe, Linux WM_CLASS, titles, and pins" {
+    let profiles = default_profiles()
+    assert profiles.len() == 6u64
+
+    assert match_profile(profiles.view_of(), "com.microsoft.VSCode", "Electron", "main.blood", .None).id == "code"
+    assert match_profile(profiles.view_of(), "", "WindowsTerminal.exe", "pwsh", .None).id == "terminal"
+    assert match_profile(profiles.view_of(), "com.mitchellh.ghostty", "ghostty", "zsh", .None).id == "terminal"
+    assert match_profile(profiles.view_of(), "com.tinyspeck.slackmacgap", "Slack", "#eng", .None).id == "chat"
+    assert match_profile(profiles.view_of(), "com.google.Chrome", "Chrome", "Inbox - Gmail", .None).id == "email"
+    assert match_profile(profiles.view_of(), "com.google.Chrome", "Chrome", "Weekly Sync - Google Meet", .None).id == "meetings"
+
+    // Pinned profile overrides foreground app detection
+    assert match_profile(profiles.view_of(), "com.microsoft.VSCode", "Code", "a.rs", .Some("raw")).id == "raw"
+    // Unknown app defaults to chat
+    assert match_profile(profiles.view_of(), "com.example.Unknown", "unknown", "", .None).id == "chat"
+}
+
+test "Post-processor removes fillers safely without corrupting real words" {
+    let profiles = default_profiles()
+    let chat = match_profile(profiles.view_of(), "", "", "", .Some("chat"))
+    let cleaned = post_process(
+        "um hello, uh bring an umbrella for the human error",
+        chat,
+        [],
+        [],
+    )
+    assert cleaned == "Hello, bring an umbrella for the human error"
+}
+
+test "Post-processor handles self-correction, spoken commands, dictionary, and snippets" {
+    let profiles = default_profiles()
+    let email = match_profile(profiles.view_of(), "", "", "", .Some("email"))
+    let terms: Vec<core_protocol.DictionaryTerm> = [
+        core_protocol.DictionaryTerm {
+            id: "d1"
+            spoken: "tiny asr"
+            replacement: "TinyASR"
+            scope_profile_id: .None
+            case_sensitive: false
+            whole_word: true
+        },
+        core_protocol.DictionaryTerm {
+            id: "d2"
+            spoken: "blood lang"
+            replacement: "Blood"
+            scope_profile_id: .Some("code")
+            case_sensitive: false
+            whole_word: true
+        },
+    ]
+    let snippets: Vec<core_protocol.VoiceSnippet> = [
+        core_protocol.VoiceSnippet {
+            id: "s1"
+            trigger: "my calendly"
+            template: "https://cal.example.com/demo"
+            enabled: true
+        },
+    ]
+
+    // Self-correction drops superseded phrase (spoken punctuation off by default)
+    let fixed = post_process(
+        "send it on tuesday no wait send it on thursday with tiny asr.",
+        email,
+        terms.view_of(),
+        snippets.view_of(),
+    )
+    assert fixed == "Send it on thursday with TinyASR."
+
+    // Structural spoken commands stay active while spoken punctuation stays literal by default
+    let para = post_process(
+        "hello team new paragraph are we ready question mark",
+        email,
+        terms.view_of(),
+        snippets.view_of(),
+    )
+    assert para == "Hello team\n\nAre we ready question mark"
+
+    // Snippet trigger expands cleanly
+    let snip_out = post_process("  My Calendly  ", email, terms.view_of(), snippets.view_of())
+    assert snip_out == "https://cal.example.com/demo"
+
+    // TinyASR context biasing filters by active profile
+    let ctx_email = build_tinyasr_context(terms.view_of(), "email")
+    assert ctx_email == "TinyASR"
+    let ctx_code = build_tinyasr_context(terms.view_of(), "code")
+    assert ctx_code == "TinyASR\nBlood"
+}
+
+test "Code/Terminal ASCII quotes & no-trailing-period vs Raw verbatim passthrough" {
+    let profiles = default_profiles()
+    let code = match_profile(profiles.view_of(), "", "", "", .Some("code"))
+    let raw = match_profile(profiles.view_of(), "", "", "", .Some("raw"))
+
+    let out_code = post_process("um print \u{201C}hello\u{201D}.", code, [], [])
+    assert out_code == "Print \"hello\""
+
+    let out_raw = post_process("um exact verbatim, uh.", raw, [], [])
+    assert out_raw == "um exact verbatim, uh."
+}
+
+test "Multi-format exporters produce valid .txt, .md, .srt, .vtt, and .json" {
+    let rec = core_protocol.TranscriptRecord {
+        id: "tr-42"
+        created_at_ms: 1735550000000u64
+        duration_ms: 3500u64
+        source: "mic"
+        lang: "en"
+        profile_id: "email"
+        raw_text: "um hello world"
+        cleaned_text: "Hello world."
+        word_count: count_words("Hello world.")
+        segments: [
+            core_protocol.TranscriptSegment { start_ms: 0u64, end_ms: 1500u64, text: "Hello" },
+            core_protocol.TranscriptSegment { start_ms: 1500u64, end_ms: 3500u64, text: "world." },
+        ]
+    }
+    assert rec.word_count == 2u64
+    assert export_transcript(rec, ExportFormat.Txt) == "Hello world."
+
+    let md = export_transcript(rec, ExportFormat.Md)
+    assert md.contains("# Bloodhush Transcript")
+    assert md.contains("- **ID:** tr-42")
+    assert md.contains("Hello world.")
+
+    let srt = export_transcript(rec, ExportFormat.Srt)
+    assert srt.contains("1\n00:00:00,000 --> 00:00:01,500\nHello\n")
+    assert srt.contains("2\n00:00:01,500 --> 00:00:03,500\nworld.\n")
+
+    let vtt = export_transcript(rec, ExportFormat.Vtt)
+    assert vtt.starts_with("WEBVTT\n\n")
+    assert vtt.contains("00:00:00.000 --> 00:00:01.500\nHello\n")
+
+    let js = export_transcript(rec, ExportFormat.Json)
+    let back = std.json.decode<core_protocol.TranscriptRecord>(js)?
+    assert back == rec
+}
+
+priv fn term(spoken: str, replacement: str) -> core_protocol.DictionaryTerm {
+    core_protocol.DictionaryTerm {
+        id: spoken.clone()
+        spoken: spoken.clone()
+        replacement: replacement.clone()
+        scope_profile_id: .None
+        case_sensitive: false
+        whole_word: true
+    }
+}
+
+test "Dictionary replaces a Persian term next to ZWNJ and Persian comma but not inside a word" {
+    let profiles = default_profiles()
+    let chat = match_profile(profiles.view_of(), "", "", "", .Some("chat"))
+    let terms: Vec<core_protocol.DictionaryTerm> = [term("بلاد", "Blood")]
+    let out = post_process(
+        "من با بلاد کار می\u{200C}کنم، زبان\u{200C}بلاد، سریع است؟ بلادی نیست",
+        chat,
+        terms.view_of(),
+        [],
+    )
+    assert out == "من با Blood کار می\u{200C}کنم، زبان\u{200C}Blood، سریع است؟ بلادی نیست"
+
+    let rule = MatchRule {}
+    // Persian letters and combining marks (fatha) continue the word.
+    assert replace_phrase("کتابخانه", "کتاب", "X", rule) == "کتابخانه"
+    assert replace_phrase("بلاد\u{064E} خوب", "بلاد", "X", rule) == "بلاد\u{064E} خوب"
+    assert replace_phrase("«بلاد»؟", "بلاد", "X", rule) == "«X»؟"
+}
+
+test "Whole-word matching treats CJK punctuation and ideographs as boundaries" {
+    let rule = MatchRule {}
+    assert replace_phrase("我们用tiny asr。很好，tiny asr，真的", "tiny asr", "TinyASR", rule)
+        == "我们用TinyASR。很好，TinyASR，真的"
+    assert replace_phrase("我在东京工作。东京，好", "东京", "Tokyo", rule) == "我在Tokyo工作。Tokyo，好"
+    assert replace_phrase("我们用tiny asrx。", "tiny asr", "TinyASR", rule) == "我们用tiny asrx。"
+}
+
+test "Whole-word matching accepts curly quotes and NBSP as boundaries" {
+    let profiles = default_profiles()
+    let chat = match_profile(profiles.view_of(), "", "", "", .Some("chat"))
+    let code = match_profile(profiles.view_of(), "", "", "", .Some("code"))
+    let terms: Vec<core_protocol.DictionaryTerm> = [term("tiny asr", "TinyASR")]
+    let out = post_process(
+        "he said \u{201C}tiny asr\u{201D} and \u{2018}tiny asr\u{2019} work\u{00A0}tiny asr\u{00A0}today, not tiny asrs or xtiny asr",
+        chat,
+        terms.view_of(),
+        [],
+    )
+    assert out
+        == "He said \u{201C}TinyASR\u{201D} and \u{2018}TinyASR\u{2019} work\u{00A0}TinyASR\u{00A0}today, not tiny asrs or xtiny asr"
+    let out_code = post_process("say \u{201C}tiny asr\u{201D} now", code, terms.view_of(), [])
+    assert out_code == "Say \"TinyASR\" now"
+}
+
+test "replace_phrase and word boundaries never slice inside multi-byte chars" {
+    // Rejected matches right before a multi-byte char used to slice mid-char and trap.
+    let rule = MatchRule {}
+    assert replace_phrase("x€ax", "€a", "#", rule) == "x€ax"
+    assert replace_phrase("ابابابا", "اب", "#", rule) == "ابابابا"
+
+    let texts: Vec<str> = [
+        "x€ax€a",
+        "ابابابا",
+        "a\u{200C}b😀ab😀",
+        "東京東京x東京",
+        "ae\u{0301}é é",
+        "\u{201C}a\u{201D}\u{2018}a\u{2019}",
+    ]
+    let needles: Vec<str> = ["a", "€a", "اب", "ب", "b😀", "京", "東京x", "é", "\u{0301}", "\u{201D}", "a\u{2019}"]
+    let exact = MatchRule { case_sensitive: true, whole_word: false }
+    let exact_word = MatchRule { case_sensitive: true, whole_word: true }
+    for t in texts {
+        for n in needles {
+            assert replace_phrase(t, n, "#", exact) == t.replace(n, "#")
+            let w = replace_phrase(t, n, "#", exact_word)
+            let f = replace_phrase(t, n, "#", rule)
+            assert w == f
+        }
+        for i in 0..=t.len() {
+            let before = word_boundary_before(t, i)
+            let after = word_boundary_after(t, i)
+            if !t.is_char_boundary(i) {
+                assert !before
+                assert !after
+            }
+        }
+    }
+}
+
+test "Spoken punctuation is gated behind spoken_punctuation_enabled while newline commands stay active" {
+    let profiles = default_profiles()
+    let email = match_profile(profiles.view_of(), "", "", "", .Some("email"))
+
+    // Default (spoken_punctuation_enabled = false): everyday words preserved, newline commands work
+    assert !email.cleanup.spoken_punctuation_enabled
+    let default_out = post_process(
+        "we shipped during that period new line no comma or colon lost new paragraph ready question mark",
+        email,
+        [],
+        [],
+    )
+    assert default_out == "We shipped during that period\nNo comma or colon lost\n\nReady question mark"
+
+    // Enabled: English + FA + AR spoken punctuation convert cleanly
+    let email_punct = email.clone()
+    email_punct.cleanup.spoken_punctuation_enabled = true
+    let en_out = post_process(
+        "hello team comma are we ready question mark yes exclamation mark ship it full stop note colon done semicolon wow exclamation point",
+        email_punct,
+        [],
+        [],
+    )
+    assert en_out == "Hello team, are we ready? Yes! Ship it. Note: done; wow!"
+
+    let fa_punct = post_process(
+        "سلام ویرگول خوبی علامت سوال عالی علامت تعجب توجه دو نقطه نکته نقطه\u{200C}ویرگول تمام نقطه",
+        email_punct,
+        [],
+        [],
+    )
+    assert fa_punct == "سلام، خوبی؟ عالی! توجه: نکته؛ تمام."
+
+    let ar_punct = post_process(
+        "مرحبا فاصلة كيف حالك علامة استفهام رائع علامة تعجب ملاحظة نقطتان تفاصيل فاصلة منقوطة انتهى نقطة",
+        email_punct,
+        [],
+        [],
+    )
+    assert ar_punct == "مرحبا، كيف حالك؟ رائع! ملاحظة: تفاصيل؛ انتهى."
+
+    // Raw profile with spoken_punctuation_enabled = true does not hit raw-passthrough guard
+    let raw_punct = match_profile(profiles.view_of(), "", "", "", .Some("raw"))
+    raw_punct.cleanup.spoken_punctuation_enabled = true
+    assert post_process("hello period", raw_punct, [], []) == "hello."
+}
+
+test "auto_paragraph splits long multi-sentence prose while preserving TinyPAR paragraphs" {
+    let profiles = default_profiles()
+    let email = match_profile(profiles.view_of(), "", "", "", .Some("email"))
+    let chat = match_profile(profiles.view_of(), "", "", "", .Some("chat"))
+    assert email.cleanup.auto_paragraph
+    assert !chat.cleanup.auto_paragraph
+
+    let long_prose = "First sentence describes the offline transcription pipeline running locally on macOS. Second sentence explains how TinyASR processes speech frames quickly with minimal memory. Third sentence confirms that version 1.0.0 keeps user audio private. Fourth sentence notes that long dictations read better in paragraphs."
+    assert long_prose.len() >= 220u64
+
+    // Email profile (auto_paragraph = true) breaks 4 sentences into 2 + 2 paragraphs
+    let broken = post_process(long_prose, email, [], [])
+    assert broken == "First sentence describes the offline transcription pipeline running locally on macOS. Second sentence explains how TinyASR processes speech frames quickly with minimal memory.\n\nThird sentence confirms that version 1.0.0 keeps user audio private. Fourth sentence notes that long dictations read better in paragraphs."
+
+    // Chat profile (auto_paragraph = false) leaves it as a single block
+    assert !post_process(long_prose, chat, [], []).contains("\n\n")
+
+    // Existing TinyPAR double-newline paragraphs are preserved untouched
+    let from_tinypar = "First sentence describes the offline transcription pipeline running locally on macOS.\n\nSecond sentence explains how TinyASR processes speech frames quickly with minimal memory. Third sentence confirms version 1.0.0 keeps audio private. Fourth sentence stays grouped."
+    assert post_process(from_tinypar, email, [], []) == from_tinypar
+
+    // Short 4-sentence text (< 220 bytes) is not split
+    let short_four = "One. Two. Three. Four."
+    assert post_process(short_four, email, [], []) == short_four
+
+    // Long 3-sentence text (< 4 sentences) is not split
+    let long_three = "First very long sentence explaining the offline desktop dictation architecture on macOS arm64 without cloud calls. Second very long sentence detailing the deterministic Blood post-processing pipeline and local dictionary biasing. Third very long sentence confirming everything stays below the four sentence threshold."
+    assert long_three.len() >= 220u64
+    assert !post_process(long_three, email, [], []).contains("\n\n")
+
+    // Raw profile with auto_paragraph = true does not hit raw-passthrough guard
+    let raw_para = match_profile(profiles.view_of(), "", "", "", .Some("raw"))
+    raw_para.cleanup.auto_paragraph = true
+    assert post_process(long_prose, raw_para, [], []).contains("\n\n")
+}
+
+test "Persian/Arabic spacing, ZWNJ preservation, localized line commands, and self-correction" {
+    let profiles = default_profiles()
+    let chat = match_profile(profiles.view_of(), "", "", "", .Some("chat"))
+
+    // Persian/Arabic punctuation spacing + ZWNJ preservation (never strip or collapse U+200C)
+    let spaced = post_process(
+        "، من می\u{200C}خواهم کتاب\u{200C}ها را بخوانم ،چون مفید است ؛آیا آماده\u{200C}ای ؟بله\u{200C}\u{200C}البته",
+        chat,
+        [],
+        [],
+    )
+    assert spaced == "من می\u{200C}خواهم کتاب\u{200C}ها را بخوانم، چون مفید است؛ آیا آماده\u{200C}ای؟ بله\u{200C}\u{200C}البته"
+
+    // FA/AR structural newline and paragraph commands work under spoken_commands even with spoken punct off
+    let fa_lines = post_process(
+        "سلام خط جدید خط دوم پاراگراف جدید پاراگراف دوم سطر جدید خط سوم بند جدید پایان",
+        chat,
+        [],
+        [],
+    )
+    assert fa_lines == "سلام\nخط دوم\n\nپاراگراف دوم\nخط سوم\n\nپایان"
+
+    let ar_lines = post_process(
+        "مرحبا سطر جديد كيف حالك فقرة جديدة شكرا",
+        chat,
+        [],
+        [],
+    )
+    assert ar_lines == "مرحبا\nكيف حالك\n\nشكرا"
+
+    // FA self-correction cues recognizing '؟' as sentence boundary and skipping '،' after cue
+    assert post_process(
+        "آیا می\u{200C}آیی؟ ساعت پنج بفرست نه صبر کن، ساعت شش بفرست",
+        chat,
+        [],
+        [],
+    ) == "آیا می\u{200C}آیی؟ ساعت شش بفرست"
+    assert post_process("قرار فردا نه ببخشید قرار پس\u{200C}فردا", chat, [], []) == "قرار پس\u{200C}فردا"
+    assert post_process("حالت چطور است؟ این جمله اشتباه است پاک کن", chat, [], []) == "حالت چطور است؟"
+    assert post_process("خوبی؟ جمله اضافه حذف کن", chat, [], []) == "خوبی؟"
+    // Whole-word guard: "پاک کننده" must not trigger "پاک کن"
+    assert post_process("پاک کننده خوب است", chat, [], []) == "پاک کننده خوب است"
+
+    // AR self-correction cues recognizing '؟' as sentence boundary
+    assert post_process(
+        "هل أنت جاهز؟ أرسل غدا لا انتظر أرسل اليوم",
+        chat,
+        [],
+        [],
+    ) == "هل أنت جاهز؟ أرسل اليوم"
+    assert post_process("مرحبا؟ خطأ تراجع", chat, [], []) == "مرحبا؟"
+    assert post_process("أهلا؟ جملة خاطئة امسح ذلك", chat, [], []) == "أهلا؟"
+}
+
+test "build_tinyasr_context_phrases caps, deduplicates, and scopes by profile" {
+    let terms: Vec<core_protocol.DictionaryTerm> = []
+    // Add 70 unique global terms plus duplicates, blanks, and out-of-scope terms
+    terms.push(core_protocol.DictionaryTerm {
+        id: "dup1"
+        spoken: "tiny asr"
+        replacement: "  TinyASR  "
+        scope_profile_id: .None
+    })
+    terms.push(core_protocol.DictionaryTerm {
+        id: "dup2"
+        spoken: "tinyasr"
+        replacement: "TinyASR"
+        scope_profile_id: .Some("")
+    })
+    terms.push(core_protocol.DictionaryTerm {
+        id: "blank"
+        spoken: "empty"
+        replacement: "   "
+        scope_profile_id: .None
+    })
+    terms.push(core_protocol.DictionaryTerm {
+        id: "code_only"
+        spoken: "blood"
+        replacement: "BloodLang"
+        scope_profile_id: .Some("code")
+    })
+    terms.push(core_protocol.DictionaryTerm {
+        id: "email_only"
+        spoken: "regards"
+        replacement: "BestRegards"
+        scope_profile_id: .Some("email")
+    })
+    for i in 0u64..70u64 {
+        terms.push(core_protocol.DictionaryTerm {
+            id: "t-$i"
+            spoken: "spoken $i"
+            replacement: "Term$i"
+            scope_profile_id: .None
+        })
+    }
+
+    // Zero cap returns empty
+    assert build_tinyasr_context_phrases(terms.view_of(), "code", 0u64).len() == 0u64
+
+    // Small cap respects order, dedup, blank filtering, and profile scope
+    let small_code = build_tinyasr_context_phrases(terms.view_of(), "code", 3u64)
+    assert small_code.len() == 3u64
+    assert small_code[0u64] == "TinyASR"
+    assert small_code[1u64] == "BloodLang"
+    assert small_code[2u64] == "Term0"
+
+    let small_email = build_tinyasr_context_phrases(terms.view_of(), "email", 3u64)
+    assert small_email.len() == 3u64
+    assert small_email[0u64] == "TinyASR"
+    assert small_email[1u64] == "BestRegards"
+    assert small_email[2u64] == "Term0"
+
+    // 64-phrase cap truncates cleanly with no duplicates
+    let capped = build_tinyasr_context_phrases(terms.view_of(), "code", 64u64)
+    assert capped.len() == 64u64
+    assert capped[0u64] == "TinyASR"
+    assert capped[1u64] == "BloodLang"
+    assert capped[63u64] == "Term61"
+}

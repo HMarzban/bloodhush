@@ -1,0 +1,64 @@
+/* Ink: the shared look of every instrument. Dark is the default; [data-theme=paper] is the light sheet. */
+@font-face{font-family:Anton;src:url(fonts/anton.woff2) format("woff2");font-display:swap}
+@font-face{font-family:Open;src:url(fonts/open-mono-light.woff2) format("woff2");font-weight:100 320;font-display:swap}
+@font-face{font-family:Open;src:url(fonts/open-mono-regular.woff2) format("woff2");font-weight:321 440;font-display:swap}
+@font-face{font-family:Open;src:url(fonts/open-mono-medium.woff2) format("woff2");font-weight:441 590;font-display:swap}
+@font-face{font-family:Open;src:url(fonts/open-mono-bold.woff2) format("woff2");font-weight:591 900;font-display:swap}
+@font-face{font-family:Open;src:url(fonts/open-mono-east.woff2) format("woff2");font-weight:100 900;font-display:swap;unicode-range:U+370-52F}
+@font-face{font-family:Vazirmatn;src:url(fonts/vazirmatn-arabic.woff2) format("woff2");font-weight:100 900;font-display:swap;unicode-range:U+20,U+600-6FF,U+750-77F,U+200C-200E,U+FB50-FDFF,U+FE70-FEFC}
+:root{
+  --t1:14px;--t2:16px;--t3:20px;--t4:28px;               /* note, text, lead, heading. figures use .big */
+  --s1:4px;--s2:8px;--s3:12px;--s4:20px;--s5:32px;--s6:52px;--s7:84px;
+  --ground:#0a0a0a;--panel:#161412;--lift:#231f1c;--rule:#4a4541;
+  --ink:#f3efea;--body:#cfc8c1;--soft:#9a938d;--faint:#857e78;
+  --red:#dc1f3a;--hot:#ff4d60;--stamp:#ed3048;--on-stamp:#0a0a0a;--sand:#d3bd8b;
+  --w1:#4c4744;--w2:#a39c96;--w3:#f3efea;--r1:#6e0d1e;--r2:#dc1f3a;--r3:#ff6a78;
+  --mono:Open,Vazirmatn,ui-monospace,Menlo,monospace;--poster:Anton,Impact,"Arial Narrow Bold",sans-serif;
+  --answer:90ms;--move:180ms;--arrive:250ms;
+  --out:cubic-bezier(.22,1,.36,1);color-scheme:dark}
+:root[data-theme=paper]{
+  --ground:#f4f2ec;--panel:#e9e5db;--lift:#ddd8cc;--rule:#aaa397;
+  --ink:#0a0a0a;--body:#2b2826;--soft:#5e5852;--faint:#6b655e;
+  --red:#c81a34;--hot:#b8162e;--stamp:#c81a34;--on-stamp:#ffffff;--sand:#6d5718;
+  --w1:#b9b2a6;--w2:#6b655e;--w3:#141210;--r1:#ec9aa5;--r2:#c81a34;--r3:#7d0c1f;color-scheme:light}
+*{box-sizing:border-box;min-width:0}
+html{background:var(--ground)}
+body{margin:0;color:var(--body);background:var(--ground);font:400 var(--t2)/1.7 var(--mono);overflow-x:clip;-webkit-font-smoothing:antialiased}
+body::before{content:"";position:fixed;inset:0;z-index:9;pointer-events:none;opacity:.025;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='2'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='240' height='240' filter='url(%23g)'/%3E%3C/svg%3E")}
+p{margin:0}b{font-weight:500;color:var(--ink)}
+button{font:inherit;font-stretch:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+/* the line under a link is drawn again from the left when you point at it */
+a,.act{--u:calc(50% + .82em);color:var(--ink);text-decoration:none;background:linear-gradient(var(--ink) 0 0) 0 var(--u)/0 2px no-repeat,linear-gradient(var(--soft) 0 0) 0 var(--u)/100% 1px no-repeat;transition:background-size var(--move) steps(8)}
+a:hover,.act:hover{background-size:100% 2px,100% 1px}.act:active,a:active{color:var(--soft)}
+/* the focus ring closes in on its target */
+:focus-visible{outline:2px solid var(--ink);outline-offset:4px;animation:aim var(--move) steps(4)}
+@keyframes aim{from{outline-offset:12px;outline-color:var(--soft)}}
+::selection{background:var(--stamp);color:var(--on-stamp)}
+[dir=rtl],.fa{font-family:Vazirmatn,var(--mono);font-stretch:100%;letter-spacing:0;line-height:2}
+[hidden]{display:none!important}
+.ink{width:min(1200px,100% - 2*clamp(18px,5vw,72px));margin-inline:auto;padding-block:clamp(40px,7vw,88px)}
+.ink canvas{display:block;width:100%;image-rendering:pixelated}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+/* row above an instrument: tabs at the start, actions at the end */
+.top{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 24px}
+.tabs{display:flex;flex-wrap:wrap;gap:0 21px}
+.tabs button{position:relative;min-height:44px;color:var(--soft);transition:color .2s}
+.tabs button:hover{color:var(--ink)}
+.tabs button::after{content:"";position:absolute;inset:auto 0 5px;height:1px;background:var(--rule)}
+.tabs [aria-selected=true]{color:var(--ink)}
+.tabs [aria-selected=true]::after{height:2px;background:var(--ink)}
+.acts{display:flex;gap:22px}.act{min-height:44px}
+/* caption: grey says what it is, bright says what to do */
+.cap{color:var(--soft);margin-block:14px 26px}
+.cap b::before{content:"";display:inline-block;border:solid #0000;border-width:4px 0 4px 6px;border-inline-start-color:var(--soft);margin-inline:6px 8px;vertical-align:1px}
+/* a word on a torn strip, in capitals. the filters come from ink.js */
+a.stamp{color:var(--on-stamp)}
+.stamp{position:relative;isolation:isolate;display:inline-block;color:var(--on-stamp);font-weight:700;text-transform:uppercase;letter-spacing:.04em;padding:0 .4em 0 .45em;line-height:1.5;white-space:nowrap}
+.stamp::before{content:"";position:absolute;z-index:-1;inset:0;border-radius:2px;background:var(--stamp);filter:url(#torn-1)}.stamp:nth-of-type(even)::before{filter:url(#torn-2)}
+.big{font:400 clamp(44px,8vw,84px)/1 var(--poster);color:var(--ink);letter-spacing:.005em;font-variant-numeric:tabular-nums}
+.read{margin-top:var(--s4);color:var(--body)}
+/* inside index.html the page sets the rhythm */
+.framed .ink{padding-block:0 var(--s4)}.framed .hero{padding-top:var(--s6)}.framed body::before{display:none}
+.cmd{background:var(--panel);padding:16px 20px;overflow-x:auto;white-space:pre}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important}}
+.act:disabled{color:var(--faint);background:none;cursor:default}

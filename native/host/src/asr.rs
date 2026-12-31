@@ -1,0 +1,1133 @@
+//! TinyASR v10 (25/25 features), TinyLID (13/13 native symbols), P-core auto-detect,
+//! and lossless JSON buffer caching.
+
+use core::ffi::{CStr, c_char, c_void};
+use std::fs;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use crate::{
+    LEDE_ERR_BUF_TOO_SMALL, LEDE_ERR_CORRUPT, LEDE_ERR_DEVICE_UNAVAIL, LEDE_ERR_INVALID_ARG,
+    LEDE_ERR_IO, LEDE_ERR_UNSUPPORTED, LEDE_OK, cstr_to_str, write_c_string,
+    write_c_string_with_needed, write_err,
+};
+
+/* Bind directly to tinyasr's C ABI (compiled into the same staticlib via features = ["c-api"]). */
+#[repr(C)]
+pub struct tinyasr_models {
+    _private: [u8; 0],
+}
+#[repr(C)]
+pub struct tinyasr_session {
+    _private: [u8; 0],
+}
+#[repr(C)]
+pub struct tinyasr_file {
+    _private: [u8; 0],
+}
+#[repr(C)]
+pub struct TinylidModel {
+    _private: [u8; 0],
+}
+
+pub type TinyParallelTask = unsafe extern "C" fn(ctx: *mut c_void, i: usize);
+pub type TinyParallelFor =
+    unsafe extern "C" fn(user: *mut c_void, n: usize, task: TinyParallelTask, ctx: *mut c_void);
+
+/// Opaque model-bundle wrapper tracking live sessions/files so mutating model state
+/// (`set_para`, `set_para_file`, `set_threads`, `use_gcd_pool`) is refused while in use.
+pub struct LedeAsrModels {
+    raw: *mut tinyasr_models,
+    active: AtomicUsize,
+}
+
+/// Opaque session wrapper caching `last_json` only on `LEDE_ERR_BUF_TOO_SMALL` retries.
+pub struct LedeAsrSession {
+    inner: *mut tinyasr_session,
+    models: *const LedeAsrModels,
+    last_json: String,
+}
+
+/// Opaque file-transcription wrapper caching `last_json` only on `LEDE_ERR_BUF_TOO_SMALL` retries.
+pub struct LedeAsrFile {
+    inner: *mut tinyasr_file,
+    models: *const LedeAsrModels,
+    last_json: String,
+}
+
+unsafe extern "C" {
+    fn tinyasr_version() -> u32;
+    fn tinyasr_load(
+        asr: *const u8,
+        asr_len: usize,
+        vad: *const u8,
+        vad_len: usize,
+        err: *mut c_char,
+        err_len: usize,
+    ) -> *mut tinyasr_models;
+    fn tinyasr_load_file(
+        asr_path: *const c_char,
+        vad_path: *const c_char,
+        err: *mut c_char,
+        err_len: usize,
+    ) -> *mut tinyasr_models;
+    fn tinyasr_set_para(
+        m: *mut tinyasr_models,
+        para: *const u8,
+        para_len: usize,
+        err: *mut c_char,
+        err_len: usize,
+    ) -> i32;
+    fn tinyasr_set_para_file(
+        m: *mut tinyasr_models,
+        para_path: *const c_char,
+        err: *mut c_char,
+        err_len: usize,
+    ) -> i32;
+    fn tinyasr_free(m: *mut tinyasr_models);
+    fn tinyasr_chunk_ms(m: *const tinyasr_models) -> u32;
+    fn tinyasr_lang_count(m: *const tinyasr_models) -> u32;
+    fn tinyasr_lang(m: *const tinyasr_models, i: u32) -> *const c_char;
+    fn tinyasr_set_threads(m: *mut tinyasr_models, threads: u32);
+    fn tinyasr_set_parallel_for(
+        m: *mut tinyasr_models,
+        parallel_for: Option<TinyParallelFor>,
+        user: *mut c_void,
+        threads: u32,
+    );
+
+    fn tinyasr_session_new(
+        m: *const tinyasr_models,
+        lang: *const c_char,
+        clock: Option<extern "C" fn() -> f64>,
+        beam: u32,
+        low_cpu: i32,
+        err: *mut c_char,
+        err_len: usize,
+    ) -> *mut tinyasr_session;
+    fn tinyasr_session_push(s: *mut tinyasr_session, pcm: *const f32, n: usize) -> *const c_char;
+    fn tinyasr_session_finish(s: *mut tinyasr_session) -> *const c_char;
+    fn tinyasr_session_lang(s: *const tinyasr_session) -> *const c_char;
+    fn tinyasr_session_set_context_ex(
+        s: *mut tinyasr_session,
+        title: *const c_char,
+        description: *const c_char,
+        caption: *const c_char,
+        phrases_nl_utf8: *const c_char,
+        score: f32,
+    );
+    fn tinyasr_session_free(s: *mut tinyasr_session);
+
+    fn tinyasr_file_new(
+        m: *const tinyasr_models,
+        lang: *const c_char,
+        beam: u32,
+        err: *mut c_char,
+        err_len: usize,
+    ) -> *mut tinyasr_file;
+    fn tinyasr_file_set_context_ex(
+        f: *mut tinyasr_file,
+        title: *const c_char,
+        description: *const c_char,
+        caption: *const c_char,
+        phrases_nl_utf8: *const c_char,
+        score: f32,
+    );
+    fn tinyasr_file_push(f: *mut tinyasr_file, pcm: *const f32, n: usize);
+    fn tinyasr_file_finish(f: *mut tinyasr_file);
+    fn tinyasr_file_lang(f: *const tinyasr_file) -> *const c_char;
+    fn tinyasr_file_next(f: *mut tinyasr_file) -> *const c_char;
+    fn tinyasr_file_progress(f: *const tinyasr_file) -> f32;
+    fn tinyasr_file_position(f: *const tinyasr_file) -> f32;
+    fn tinyasr_file_free(f: *mut tinyasr_file);
+
+    fn tinylid_load(model: *const u8, len: usize) -> *mut TinylidModel;
+    fn tinylid_free(m: *mut TinylidModel);
+    fn tinylid_num_languages(m: *const TinylidModel) -> u32;
+    fn tinylid_n_mels(m: *const TinylidModel) -> u32;
+    fn tinylid_language(m: *const TinylidModel, i: u32) -> *const c_char;
+    fn tinylid_set_threads(m: *mut TinylidModel, threads: u32);
+    fn tinylid_set_parallel_for(
+        m: *mut TinylidModel,
+        parallel_for: Option<TinyParallelFor>,
+        user: *mut c_void,
+        threads: u32,
+    );
+    fn tinylid_set_vad(m: *mut TinylidModel, vad: *const u8, len: usize) -> i32;
+    fn tinylid_predict(
+        m: *const TinylidModel,
+        audio: *const f32,
+        n: usize,
+        sample_rate: u32,
+        exact: i32,
+        probs_out: *mut f32,
+    ) -> i32;
+    fn tinylid_predict_parallel(
+        m: *const TinylidModel,
+        audio: *const f32,
+        n: usize,
+        sample_rate: u32,
+        exact: i32,
+        probs_out: *mut f32,
+    ) -> i32;
+    fn tinylid_detect(
+        m: *const TinylidModel,
+        audio: *const f32,
+        n: usize,
+        candidates: *const c_char,
+        lang_out: *mut c_char,
+        lang_len: usize,
+        p_out: *mut f32,
+    ) -> i32;
+    fn tinylid_restrict(
+        m: *const TinylidModel,
+        probs: *const f32,
+        langs: *const c_char,
+        out: *mut f32,
+    ) -> i32;
+    fn tinylid_speech(m: *const TinylidModel, audio: *const f32, n: usize, out: *mut f32) -> i64;
+    fn tinylid_log_mel(
+        m: *const TinylidModel,
+        audio: *const f32,
+        n: usize,
+        sample_rate: u32,
+        out: *mut f32,
+    ) -> i32;
+
+    #[cfg(target_os = "macos")]
+    fn lede_macos_perf_cores() -> u32;
+    #[cfg(target_os = "macos")]
+    fn lede_macos_gcd_parallel_for(
+        user: *mut c_void,
+        n: usize,
+        task: TinyParallelTask,
+        ctx: *mut c_void,
+    );
+}
+
+/* ---- Performance-Core Auto-Detection ---- */
+
+pub fn detect_perf_cores() -> u32 {
+    #[cfg(target_os = "macos")]
+    {
+        let p = unsafe { lede_macos_perf_cores() };
+        if p > 0 {
+            return p;
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut caps = Vec::new();
+        for cpu in 0..256 {
+            let p = format!("/sys/devices/system/cpu/cpu{cpu}/cpu_capacity");
+            match fs::read_to_string(&p) {
+                Ok(txt) => caps.push(txt.trim().parse::<u32>().unwrap_or(0)),
+                Err(_) => break,
+            }
+        }
+        if let Some(&max_cap) = caps.iter().max()
+            && max_cap > 0
+        {
+            let big = caps.iter().filter(|&&c| c * 10 >= max_cap * 9).count() as u32;
+            if big > 0 {
+                return big;
+            }
+        }
+    }
+    std::thread::available_parallelism()
+        .map(|n| (n.get() as u32).clamp(1, 8))
+        .unwrap_or(1)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lede_asr_perf_cores() -> u32 {
+    detect_perf_cores()
+}
+
+/* ---- ASR Wrappers ---- */
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lede_asr_version() -> u32 {
+    let c_ver = unsafe { tinyasr_version() };
+    debug_assert_eq!(c_ver, tinyasr::version());
+    c_ver
+}
+
+unsafe fn write_or_cache_json(
+    json: &str,
+    cache: &mut String,
+    json_out: *mut c_char,
+    json_out_len: usize,
+    needed_out: *mut usize,
+) -> i32 {
+    let rc = write_c_string_with_needed(json, json_out, json_out_len, needed_out);
+    if rc == LEDE_ERR_BUF_TOO_SMALL {
+        cache.clear();
+        cache.push_str(json);
+    } else if !cache.is_empty() {
+        cache.clear();
+    }
+    rc
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_asr_load(
+    asr: *const u8,
+    asr_len: usize,
+    vad: *const u8,
+    vad_len: usize,
+    err: *mut c_char,
+    err_len: usize,
+) -> *mut LedeAsrModels {
+    let raw = tinyasr_load(asr, asr_len, vad, vad_len, err, err_len);
+    if raw.is_null() {
+        return core::ptr::null_mut();
+    }
+    Box::into_raw(Box::new(LedeAsrModels {
+        raw,
+        active: AtomicUsize::new(0),
+    }))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_asr_load_file(
+    asr_path: *const c_char,
+    vad_path: *const c_char,
+    err: *mut c_char,
+    err_len: usize,
+) -> *mut LedeAsrModels {
+    let raw = tinyasr_load_file(asr_path, vad_path, err, err_len);
+    if raw.is_null() {
+        return core::ptr::null_mut();
+    }
+    Box::into_raw(Box::new(LedeAsrModels {
+        raw,
+        active: AtomicUsize::new(0),
+    }))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_asr_set_para(
+    m: *mut LedeAsrModels,
+    para: *const u8,
+    para_len: usize,
+    err: *mut c_char,
+    err_len: usize,
+) -> i32 {
+    let Some(models) = m.as_mut() else {
+        return LEDE_ERR_INVALID_ARG;
+    };
+    if models.active.load(Ordering::Acquire) > 0 {
+        write_err("model busy: active session or file", err, err_len);
+        return LEDE_ERR_DEVICE_UNAVAIL;
+    }
+    if tinyasr_set_para(models.raw, para, para_len, err, err_len) == 1 {
+        LEDE_OK
+    } else {
+        LEDE_ERR_CORRUPT
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_asr_set_para_file(
+    m: *mut LedeAsrModels,
+    para_path: *const c_char,
+    err: *mut c_char,
+    err_len: usize,
+) -> i32 {
+    let Some(models) = m.as_mut() else {
+        return LEDE_ERR_INVALID_ARG;
+    };
+    if models.active.load(Ordering::Acquire) > 0 {
+        write_err("model busy: active session or file", err, err_len);
+        return LEDE_ERR_DEVICE_UNAVAIL;
+    }
+    if tinyasr_set_para_file(models.raw, para_path, err, err_len) == 1 {
+        LEDE_OK
+    } else {
+        LEDE_ERR_CORRUPT
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_asr_set_threads(m: *mut LedeAsrModels, threads: u32) {
+    let Some(models) = m.as_mut() else {
+        return;
+    };
+    if models.active.load(Ordering::Acquire) > 0 {
+        return;
+    }
+    let resolved = if threads == 0 {
+        detect_perf_cores()
+    } else {
+        threads
+    };
+    tinyasr_set_threads(models.raw, resolved);
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_asr_use_gcd_pool(m: *mut LedeAsrModels, threads: u32) -> i32 {
+    let Some(models) = m.as_mut() else {
+        return LEDE_ERR_INVALID_ARG;
+    };
+    if models.active.load(Ordering::Acquire) > 0 {
+        return LEDE_ERR_DEVICE_UNAVAIL;
+    }
+    if models.raw.is_null() {
+        return LEDE_ERR_INVALID_ARG;
+    }
+    let resolved = if threads == 0 {
+        detect_perf_cores()
+    } else {
+        threads
+    };
+    #[cfg(target_os = "macos")]
+    {
+        tinyasr_set_parallel_for(
+            models.raw,
+            Some(lede_macos_gcd_parallel_for),
+            core::ptr::null_mut(),
+            resolved,
+        );
+        LEDE_OK
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        tinyasr_set_threads(models.raw, resolved);
+        LEDE_OK
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_asr_chunk_ms(m: *const LedeAsrModels) -> u32 {
+    match m.as_ref() {
+        Some(models) => tinyasr_chunk_ms(models.raw),
+        None => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_asr_lang_count(m: *const LedeAsrModels) -> u32 {
+    match m.as_ref() {
+        Some(models) => tinyasr_lang_count(models.raw),
+        None => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_asr_lang(
+    m: *const LedeAsrModels,
+    index: u32,
+    out: *mut c_char,
+    out_len: usize,
+) -> i32 {
+    let Some(models) = m.as_ref() else {
+        return LEDE_ERR_INVALID_ARG;
+    };
+    let p = tinyasr_lang(models.raw, index);
+    if p.is_null() {
+        return LEDE_ERR_INVALID_ARG;
+    }
+    let s = CStr::from_ptr(p).to_str().unwrap_or("");
+    write_c_string(s, out, out_len)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_asr_free(m: *mut LedeAsrModels) {
+    if !m.is_null() {
+        let models = Box::from_raw(m);
+        debug_assert_eq!(models.active.load(Ordering::Acquire), 0);
+        tinyasr_free(models.raw);
+    }
+}
+
+extern "C" fn host_monotonic_clock() -> f64 {
+    crate::shim::lede_shim_monotonic_sec()
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_asr_session_new(
+    m: *const LedeAsrModels,
+    lang: *const c_char,
+    beam: u32,
+    low_cpu: i32,
+    err: *mut c_char,
+    err_len: usize,
+) -> *mut LedeAsrSession {
+    let Some(models) = m.as_ref() else {
+        write_err("null models handle", err, err_len);
+        return core::ptr::null_mut();
+    };
+    models.active.fetch_add(1, Ordering::AcqRel);
+    let inner = tinyasr_session_new(
+        models.raw,
+        lang,
+        Some(host_monotonic_clock),
+        beam,
+        low_cpu,
+        err,
+        err_len,
+    );
+    if inner.is_null() {
+        models.active.fetch_sub(1, Ordering::AcqRel);
+        return core::ptr::null_mut();
+    }
+    Box::into_raw(Box::new(LedeAsrSession {
+        inner,
+        models: m,
+        last_json: String::new(),
+    }))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_asr_session_set_context(
+    s: *mut LedeAsrSession,
+    title: *const c_char,
+    description: *const c_char,
+    caption: *const c_char,
+    phrases_nl_utf8: *const c_char,
+    score: f32,
+) {
+    if let Some(sess) = s.as_mut() {
+        tinyasr_session_set_context_ex(
+            sess.inner,
+            title,
+            description,
+            caption,
+            phrases_nl_utf8,
+            score,
+        );
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_asr_session_push(
+    s: *mut LedeAsrSession,
+    pcm: *const f32,
+    n: usize,
+    json_out: *mut c_char,
+    json_out_len: usize,
+    needed_out: *mut usize,
+) -> i32 {
+    let Some(sess) = s.as_mut() else {
+        return LEDE_ERR_INVALID_ARG;
+    };
+    let p = tinyasr_session_push(sess.inner, pcm, n);
+    if p.is_null() {
+        sess.last_json.clear();
+        return LEDE_ERR_INVALID_ARG;
+    }
+    let json = CStr::from_ptr(p).to_str().unwrap_or("[]");
+    write_or_cache_json(json, &mut sess.last_json, json_out, json_out_len, needed_out)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_asr_session_finish(
+    s: *mut LedeAsrSession,
+    json_out: *mut c_char,
+    json_out_len: usize,
+    needed_out: *mut usize,
+) -> i32 {
+    let Some(sess) = s.as_mut() else {
+        return LEDE_ERR_INVALID_ARG;
+    };
+    let p = tinyasr_session_finish(sess.inner);
+    if p.is_null() {
+        sess.last_json.clear();
+        return LEDE_ERR_INVALID_ARG;
+    }
+    let json = CStr::from_ptr(p).to_str().unwrap_or("[]");
+    write_or_cache_json(json, &mut sess.last_json, json_out, json_out_len, needed_out)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_asr_session_read_last_json(
+    s: *const LedeAsrSession,
+    json_out: *mut c_char,
+    json_out_len: usize,
+    needed_out: *mut usize,
+) -> i32 {
+    let Some(sess) = s.as_ref() else {
+        return LEDE_ERR_INVALID_ARG;
+    };
+    write_c_string_with_needed(&sess.last_json, json_out, json_out_len, needed_out)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_asr_session_lang(
+    s: *const LedeAsrSession,
+    out: *mut c_char,
+    out_len: usize,
+) -> i32 {
+    let Some(sess) = s.as_ref() else {
+        return LEDE_ERR_INVALID_ARG;
+    };
+    let p = tinyasr_session_lang(sess.inner);
+    if p.is_null() {
+        return LEDE_ERR_INVALID_ARG;
+    }
+    let lang = CStr::from_ptr(p).to_str().unwrap_or("");
+    write_c_string(lang, out, out_len)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_asr_session_free(s: *mut LedeAsrSession) {
+    if !s.is_null() {
+        let sess = Box::from_raw(s);
+        tinyasr_session_free(sess.inner);
+        if let Some(models) = sess.models.as_ref() {
+            models.active.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/* ---- File Transcription Wrappers ---- */
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_asr_file_new(
+    m: *const LedeAsrModels,
+    lang: *const c_char,
+    beam: u32,
+    err: *mut c_char,
+    err_len: usize,
+) -> *mut LedeAsrFile {
+    let Some(models) = m.as_ref() else {
+        write_err("null models handle", err, err_len);
+        return core::ptr::null_mut();
+    };
+    models.active.fetch_add(1, Ordering::AcqRel);
+    let inner = tinyasr_file_new(models.raw, lang, beam, err, err_len);
+    if inner.is_null() {
+        models.active.fetch_sub(1, Ordering::AcqRel);
+        return core::ptr::null_mut();
+    }
+    Box::into_raw(Box::new(LedeAsrFile {
+        inner,
+        models: m,
+        last_json: String::new(),
+    }))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_asr_file_set_context(
+    f: *mut LedeAsrFile,
+    title: *const c_char,
+    description: *const c_char,
+    caption: *const c_char,
+    phrases_nl_utf8: *const c_char,
+    score: f32,
+) {
+    if let Some(file) = f.as_mut() {
+        tinyasr_file_set_context_ex(
+            file.inner,
+            title,
+            description,
+            caption,
+            phrases_nl_utf8,
+            score,
+        );
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_asr_file_push(f: *mut LedeAsrFile, pcm: *const f32, n: usize) {
+    if let Some(file) = f.as_mut() {
+        tinyasr_file_push(file.inner, pcm, n);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_asr_file_finish(f: *mut LedeAsrFile) {
+    if let Some(file) = f.as_mut() {
+        tinyasr_file_finish(file.inner);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_asr_file_next(
+    f: *mut LedeAsrFile,
+    json_out: *mut c_char,
+    json_out_len: usize,
+    needed_out: *mut usize,
+) -> i32 {
+    let Some(file) = f.as_mut() else {
+        return LEDE_ERR_INVALID_ARG;
+    };
+    let p = tinyasr_file_next(file.inner);
+    if p.is_null() {
+        file.last_json.clear();
+        if !needed_out.is_null() {
+            *needed_out = 0;
+        }
+        return 0;
+    }
+    let json = CStr::from_ptr(p).to_str().unwrap_or("[]");
+    write_or_cache_json(json, &mut file.last_json, json_out, json_out_len, needed_out)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_asr_file_read_last_json(
+    f: *const LedeAsrFile,
+    json_out: *mut c_char,
+    json_out_len: usize,
+    needed_out: *mut usize,
+) -> i32 {
+    let Some(file) = f.as_ref() else {
+        return LEDE_ERR_INVALID_ARG;
+    };
+    write_c_string_with_needed(&file.last_json, json_out, json_out_len, needed_out)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_asr_file_progress(f: *const LedeAsrFile) -> f32 {
+    match f.as_ref() {
+        Some(file) => tinyasr_file_progress(file.inner),
+        None => -1.0,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_asr_file_position(f: *const LedeAsrFile) -> f32 {
+    match f.as_ref() {
+        Some(file) => tinyasr_file_position(file.inner),
+        None => -1.0,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_asr_file_lang(
+    f: *const LedeAsrFile,
+    out: *mut c_char,
+    out_len: usize,
+) -> i32 {
+    let Some(file) = f.as_ref() else {
+        return LEDE_ERR_INVALID_ARG;
+    };
+    let p = tinyasr_file_lang(file.inner);
+    if p.is_null() {
+        return LEDE_ERR_INVALID_ARG;
+    }
+    let lang = CStr::from_ptr(p).to_str().unwrap_or("");
+    write_c_string(lang, out, out_len)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_asr_file_free(f: *mut LedeAsrFile) {
+    if !f.is_null() {
+        let file = Box::from_raw(f);
+        tinyasr_file_free(file.inner);
+        if let Some(models) = file.models.as_ref() {
+            models.active.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/* ---- TinyLID Wrappers (13/13 native tinylid.h coverage) ---- */
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_lid_load(model: *const u8, len: usize) -> *mut TinylidModel {
+    tinylid_load(model, len)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_lid_load_file(
+    model_path: *const c_char,
+    err: *mut c_char,
+    err_len: usize,
+) -> *mut TinylidModel {
+    let Some(path) = cstr_to_str(model_path) else {
+        write_err("invalid model_path", err, err_len);
+        return core::ptr::null_mut();
+    };
+    let bytes = match fs::read(path) {
+        Ok(b) => b,
+        Err(e) => {
+            write_err(&format!("failed to read tinylid file: {e}"), err, err_len);
+            return core::ptr::null_mut();
+        }
+    };
+    let m = tinylid_load(bytes.as_ptr(), bytes.len());
+    if m.is_null() {
+        write_err("invalid or corrupt tinylid model file", err, err_len);
+    }
+    m
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_lid_set_vad(
+    m: *mut TinylidModel,
+    vad: *const u8,
+    len: usize,
+) -> i32 {
+    if tinylid_set_vad(m, vad, len) == 0 {
+        LEDE_OK
+    } else {
+        LEDE_ERR_CORRUPT
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_lid_set_vad_file(
+    m: *mut TinylidModel,
+    vad_path: *const c_char,
+    err: *mut c_char,
+    err_len: usize,
+) -> i32 {
+    let Some(path) = cstr_to_str(vad_path) else {
+        write_err("invalid vad_path", err, err_len);
+        return LEDE_ERR_INVALID_ARG;
+    };
+    let bytes = match fs::read(path) {
+        Ok(b) => b,
+        Err(e) => {
+            write_err(&format!("failed to read vad file: {e}"), err, err_len);
+            return LEDE_ERR_IO;
+        }
+    };
+    if tinylid_set_vad(m, bytes.as_ptr(), bytes.len()) == 0 {
+        LEDE_OK
+    } else {
+        write_err("invalid Silero VAD model", err, err_len);
+        LEDE_ERR_CORRUPT
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_lid_set_threads(m: *mut TinylidModel, threads: u32) {
+    let resolved = if threads == 0 {
+        detect_perf_cores()
+    } else {
+        threads
+    };
+    tinylid_set_threads(m, resolved);
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_lid_use_gcd_pool(m: *mut TinylidModel, threads: u32) -> i32 {
+    if m.is_null() {
+        return LEDE_ERR_INVALID_ARG;
+    }
+    let resolved = if threads == 0 {
+        detect_perf_cores()
+    } else {
+        threads
+    };
+    #[cfg(target_os = "macos")]
+    {
+        tinylid_set_parallel_for(
+            m,
+            Some(lede_macos_gcd_parallel_for),
+            core::ptr::null_mut(),
+            resolved,
+        );
+        LEDE_OK
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        tinylid_set_threads(m, resolved);
+        LEDE_OK
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_lid_num_languages(m: *const TinylidModel) -> u32 {
+    tinylid_num_languages(m)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_lid_language(
+    m: *const TinylidModel,
+    index: u32,
+    out: *mut c_char,
+    out_len: usize,
+) -> i32 {
+    let p = tinylid_language(m, index);
+    if p.is_null() {
+        return LEDE_ERR_INVALID_ARG;
+    }
+    let s = CStr::from_ptr(p).to_str().unwrap_or("");
+    write_c_string(s, out, out_len)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_lid_predict(
+    m: *const TinylidModel,
+    audio: *const f32,
+    n: usize,
+    sample_rate: u32,
+    exact: i32,
+    probs_out: *mut f32,
+    probs_len: usize,
+) -> i32 {
+    if m.is_null() || audio.is_null() || probs_out.is_null() {
+        return LEDE_ERR_INVALID_ARG;
+    }
+    let need = tinylid_num_languages(m) as usize;
+    if probs_len < need {
+        return LEDE_ERR_BUF_TOO_SMALL;
+    }
+    if tinylid_predict(m, audio, n, sample_rate, exact, probs_out) == 0 {
+        LEDE_OK
+    } else {
+        LEDE_ERR_INVALID_ARG
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_lid_predict_parallel(
+    m: *const TinylidModel,
+    audio: *const f32,
+    n: usize,
+    sample_rate: u32,
+    exact: i32,
+    probs_out: *mut f32,
+    probs_len: usize,
+) -> i32 {
+    if m.is_null() || audio.is_null() || probs_out.is_null() {
+        return LEDE_ERR_INVALID_ARG;
+    }
+    let need = tinylid_num_languages(m) as usize;
+    if probs_len < need {
+        return LEDE_ERR_BUF_TOO_SMALL;
+    }
+    if tinylid_predict_parallel(m, audio, n, sample_rate, exact, probs_out) == 0 {
+        LEDE_OK
+    } else {
+        LEDE_ERR_INVALID_ARG
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_lid_detect(
+    m: *const TinylidModel,
+    pcm: *const f32,
+    n: usize,
+    candidates: *const c_char,
+    lang_out: *mut c_char,
+    lang_len: usize,
+    p_out: *mut f32,
+) -> i32 {
+    tinylid_detect(m, pcm, n, candidates, lang_out, lang_len, p_out)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_lid_restrict(
+    m: *const TinylidModel,
+    probs: *const f32,
+    probs_len: usize,
+    langs: *const c_char,
+    out: *mut f32,
+    out_len: usize,
+) -> i32 {
+    if m.is_null() || probs.is_null() || out.is_null() {
+        return LEDE_ERR_INVALID_ARG;
+    }
+    let need = tinylid_num_languages(m) as usize;
+    if probs_len < need || out_len < need {
+        return LEDE_ERR_BUF_TOO_SMALL;
+    }
+    if tinylid_restrict(m, probs, langs, out) == 0 {
+        LEDE_OK
+    } else {
+        LEDE_ERR_INVALID_ARG
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_lid_speech(
+    m: *const TinylidModel,
+    audio: *const f32,
+    n: usize,
+    out: *mut f32,
+    out_len: usize,
+) -> i64 {
+    if m.is_null() || audio.is_null() || out.is_null() {
+        return LEDE_ERR_INVALID_ARG as i64;
+    }
+    if out_len < n {
+        return LEDE_ERR_BUF_TOO_SMALL as i64;
+    }
+    tinylid_speech(m, audio, n, out)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_lid_log_mel(
+    m: *const TinylidModel,
+    audio: *const f32,
+    n: usize,
+    sample_rate: u32,
+    out: *mut f32,
+    out_len: usize,
+) -> i32 {
+    const LOG_MEL_LEN: usize = 80 * 3000;
+    if m.is_null() || audio.is_null() || out.is_null() {
+        return LEDE_ERR_INVALID_ARG;
+    }
+    if tinylid_n_mels(m) != 80 {
+        return LEDE_ERR_UNSUPPORTED;
+    }
+    if out_len < LOG_MEL_LEN {
+        return LEDE_ERR_BUF_TOO_SMALL;
+    }
+    if tinylid_log_mel(m, audio, n, sample_rate, out) == 0 {
+        LEDE_OK
+    } else {
+        LEDE_ERR_INVALID_ARG
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_lid_free(m: *mut TinylidModel) {
+    tinylid_free(m);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn synthetic_tlid(n_mels: usize) -> Vec<u8> {
+        const N_BINS: usize = 201;
+        let mut b = Vec::new();
+        let push_u32 = |buf: &mut Vec<u8>, v: u32| buf.extend_from_slice(&v.to_le_bytes());
+        let push_f32_mat = |buf: &mut Vec<u8>, rows: usize, cols: usize| {
+            buf.push(0u8);
+            push_u32(buf, rows as u32);
+            push_u32(buf, cols as u32);
+            buf.resize(buf.len() + rows * cols * 4, 0u8);
+        };
+        let push_linear = |buf: &mut Vec<u8>, rows: usize, cols: usize| {
+            push_f32_mat(buf, rows, cols);
+            push_f32_mat(buf, rows, 1);
+        };
+        let d = 2usize;
+        b.extend_from_slice(b"TLID");
+        push_u32(&mut b, 1);
+        push_u32(&mut b, n_mels as u32);
+        push_u32(&mut b, d as u32);
+        push_u32(&mut b, 1);
+        push_u32(&mut b, 0);
+        push_u32(&mut b, 1);
+        b.push(2u8);
+        b.extend_from_slice(b"en");
+        b.resize(b.len() + n_mels * N_BINS * 4, 0u8);
+        push_linear(&mut b, d, n_mels * 3);
+        push_linear(&mut b, d, d * 3);
+        push_f32_mat(&mut b, d, 1);
+        push_f32_mat(&mut b, d, 1);
+        push_f32_mat(&mut b, 1, d);
+        push_f32_mat(&mut b, 1, 1);
+        push_f32_mat(&mut b, d, 1);
+        push_f32_mat(&mut b, d, 1);
+        push_linear(&mut b, 1, d);
+        b
+    }
+
+    #[test]
+    fn asr_issue_118_rejects_128_mel_tlid_and_accepts_80_mel() {
+        let m128_bytes = synthetic_tlid(128);
+        let m128 = unsafe { lede_lid_load(m128_bytes.as_ptr(), m128_bytes.len()) };
+        assert!(!m128.is_null());
+        assert_eq!(unsafe { tinylid_n_mels(m128) }, 128);
+
+        let pcm = [0.0f32; 160];
+        let mut out = vec![7.0f32; 80 * 3000];
+        let rc = unsafe {
+            lede_lid_log_mel(m128, pcm.as_ptr(), pcm.len(), 16_000, out.as_mut_ptr(), out.len())
+        };
+        assert_eq!(rc, LEDE_ERR_UNSUPPORTED);
+        assert!(out.iter().all(|&v| v == 7.0), "128-mel rejection must not write to out");
+        unsafe { lede_lid_free(m128) };
+
+        let m80_bytes = synthetic_tlid(80);
+        let m80 = unsafe { lede_lid_load(m80_bytes.as_ptr(), m80_bytes.len()) };
+        assert!(!m80.is_null());
+        assert_eq!(unsafe { tinylid_n_mels(m80) }, 80);
+        let rc_ok = unsafe {
+            lede_lid_log_mel(m80, pcm.as_ptr(), pcm.len(), 16_000, out.as_mut_ptr(), out.len())
+        };
+        assert_eq!(rc_ok, LEDE_OK);
+        unsafe { lede_lid_free(m80) };
+    }
+
+    #[test]
+    fn asr_active_session_guard_blocks_mutations_and_releases_on_free() {
+        let models = Box::into_raw(Box::new(LedeAsrModels {
+            raw: core::ptr::null_mut(),
+            active: AtomicUsize::new(1),
+        }));
+        let mut err = [0 as c_char; 128];
+
+        // While active > 0, set_para_file(NULL), set_para, use_gcd_pool must fail with LEDE_ERR_DEVICE_UNAVAIL.
+        let rc_para_file = unsafe {
+            lede_asr_set_para_file(models, core::ptr::null(), err.as_mut_ptr(), err.len())
+        };
+        assert_eq!(rc_para_file, LEDE_ERR_DEVICE_UNAVAIL);
+        let err_msg = unsafe { CStr::from_ptr(err.as_ptr()) }.to_str().unwrap_or("");
+        assert!(err_msg.contains("busy"), "expected busy error, got {err_msg:?}");
+
+        let rc_para = unsafe {
+            lede_asr_set_para(models, core::ptr::null(), 0, err.as_mut_ptr(), err.len())
+        };
+        assert_eq!(rc_para, LEDE_ERR_DEVICE_UNAVAIL);
+
+        let rc_gcd = unsafe { lede_asr_use_gcd_pool(models, 4) };
+        assert_eq!(rc_gcd, LEDE_ERR_DEVICE_UNAVAIL);
+
+        // Void set_threads must also be a safe no-op while active > 0.
+        unsafe { lede_asr_set_threads(models, 4) };
+
+        // Freeing a session tied to `models` must decrement `active` to 0.
+        let sess = Box::into_raw(Box::new(LedeAsrSession {
+            inner: core::ptr::null_mut(),
+            models,
+            last_json: String::new(),
+        }));
+        unsafe { lede_asr_session_free(sess) };
+        assert_eq!(unsafe { &*models }.active.load(Ordering::Acquire), 0);
+
+        // Once active == 0, the active guard no longer returns LEDE_ERR_DEVICE_UNAVAIL.
+        let rc_after = unsafe {
+            lede_asr_set_para_file(models, core::ptr::null(), err.as_mut_ptr(), err.len())
+        };
+        assert_ne!(rc_after, LEDE_ERR_DEVICE_UNAVAIL);
+
+        let rc_gcd_after = unsafe { lede_asr_use_gcd_pool(models, 4) };
+        assert_ne!(rc_gcd_after, LEDE_ERR_DEVICE_UNAVAIL);
+
+        unsafe { lede_asr_free(models) };
+    }
+
+    #[test]
+    fn asr_vad_prob_json_skips_last_json_copy_when_fit_and_caches_on_overflow() {
+        let payload = r#"[{"type":"partial","open":[{"text":"hi","start":0.00,"end":0.20}],"tail":[]},{"type":"vad","vad_prob":0.912}]"#;
+        let mut cache = String::new();
+        let mut out = [0 as c_char; 256];
+        let mut needed: usize = 0;
+
+        // Direct fit: output goes straight into `out` and `cache` is never allocated/copied.
+        let rc = unsafe {
+            write_or_cache_json(payload, &mut cache, out.as_mut_ptr(), out.len(), &mut needed)
+        };
+        assert_eq!(rc, payload.len() as i32);
+        assert_eq!(needed, payload.len() + 1);
+        assert!(cache.is_empty() && cache.capacity() == 0, "must skip copying into last_json when output fits");
+        let got = unsafe { CStr::from_ptr(out.as_ptr()) }.to_str().unwrap();
+        assert_eq!(got, payload);
+        assert!(got.contains("\"vad_prob\":0.912"));
+
+        // Overflow: caches losslessly into `cache` and reports `needed`.
+        let mut tiny = [0 as c_char; 12];
+        let rc_small = unsafe {
+            write_or_cache_json(payload, &mut cache, tiny.as_mut_ptr(), tiny.len(), &mut needed)
+        };
+        assert_eq!(rc_small, LEDE_ERR_BUF_TOO_SMALL);
+        assert_eq!(needed, payload.len() + 1);
+        assert_eq!(cache, payload);
+
+        // Next direct fit clears stale cache.
+        let rc_next = unsafe {
+            write_or_cache_json("[]", &mut cache, out.as_mut_ptr(), out.len(), &mut needed)
+        };
+        assert_eq!(rc_next, 2);
+        assert!(cache.is_empty());
+    }
+}
