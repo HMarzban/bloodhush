@@ -268,4 +268,13 @@ const u = turned(x + 56, y, BLOCK); if (u !== undefined) return u === RIM ? RIM 
     return { show, get state() { return { id, ...s, cursor: THINGS[id].cur(s), swapping: !!swap, baked: store.size, ahead: jobs ? jobs.length : -1 }; } };
   };
   window.Place.IDS = Object.keys(THINGS);
+
+  /* ---- for other machines of the same make (press.js): the parts, and the tones as colours. at(x, y, light), red(x, y, light): 0 is bare ground ---- */
+  const pack = (hex) => { const v = parseInt(hex.slice(1), 16); return ((255 << 24) | ((v & 255) << 16) | (v & 0xff00) | (v >> 16)) >>> 0; };
+  const tone = () => {
+    const paper = document.documentElement.dataset.theme === "paper", w = (paper ? ["#b9b2a6", "#6b655e", "#141210"] : ["#4c4744", "#a39c96", "#f3efea"]).map(pack), r = (paper ? ["#ec9aa5", "#d9485c", "#c81a34"] : ["#6e0d1e", "#c41c35", "#f02a48"]).map(pack), ground = pack(paper ? "#f4f2ec" : "#0a0a0a");
+    const pick = (list, x, y, v) => { const q = clamp(v, 0, 0.999) * 3, n = floor(q) + (q % 1 > Ink.BAYER[y & 7][x & 7] ? 1 : 0); return n ? list[n - 1] : ground; };
+    return { paper, ground, rim: w[2], mark: paper ? w[2] : ground, shade: paper ? w[0] : w[1], at: (x, y, v) => pick(w, x, y, paper ? 1 - clamp(v) * 1.02 : v), red: (x, y, v) => pick(r, x, y, v) };
+  };
+  window.Place.draw = { RIM, INK, rbox, lit, plate, screw, grain, tone };
 })();

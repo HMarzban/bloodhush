@@ -264,7 +264,7 @@ h1{margin:0;font-size:0;line-height:0}#name{display:block;width:min(372px,100%);
 
   <div class="page">
   <section class="band" id="work">
-    <div class="rail"><h2>at work</h2><p>hold the key, speak, let go. the pill shows what it understood so far.</p><p>filmed in a virtual Mac with macOS 27.3. <a href="#proof">what is untested</a></p></div>
+    <div class="rail"><h2>at work</h2><p>hold the key, speak, let go. meanwhile you see what it understood so far.</p><p>filmed in a virtual Mac with macOS 27.3. <a href="#proof">what is untested</a></p></div>
     <div class="stage" id="film" data-film="film/">
 <!-- still --><div data-still>
 <p class="cap">one take, real speed. a computer voice speaks. there is no sound.</p>
@@ -1360,8 +1360,125 @@ window.SHAPES={"mark":["M2 2h2v10l-2 2zM5 4h2v5h5v2H5zM8 2h2v4h4v2H8z","M2 14l2-
   window.Ear = { able, load, langs: PACKS.flatMap((p) => p.langs), bytes: PACKS[0].bytes + VAD.bytes };
 }
 </script>
+<script data-p="kit/press.js">/* Press: the take of the film, drawn. A key on a cable, and a press with a sheet of paper. While the key is held, the words are set in
+   the window of its head; when the key is let go, the head falls and the text stands on the paper in one piece.
+   Nothing here is made up: the guesses and the loudness are read off the film, picture by picture, and the head lands when the text did.
+   One dot is one pixel. Press(host, take) -> { show(t), said }. t in seconds. Classic script, needs ink.js, key.js and place.js (Place.draw). */
+window.Press = (host, take) => {
+  const { clamp, lerp, hash, ease } = Ink, { RIM, INK, rbox, lit, plate, screw, grain, tone } = Place.draw, { abs, min, max, round, floor, sin, sqrt } = Math;
+  // seconds: what the pill showed, and from when on
+  const SET = [[3.1, "The harbor was quiet in the"], [3.267, "The harbor was quiet in the morning."], [3.9, "The harbor was quiet in the morning, we met…"], [4.2, "The harbor was quiet in the morning, we mended the knee.…"],
+    [4.567, "The harbor was quiet in the morning, we mended the nets and…"], [4.9, "The harbor was quiet in the morning, we mended the nets and talk.…"], [5.233, "The harbor was quiet in the morning, we mended the nets and talked about…"], [5.5, "The harbor was quiet in the morning, we mended the nets and talked about the …"]], GONE = 9.3;
+  const LOUD = "0002333332332222333335444333100033444444443334422433333212333333333333332210000134444443323333343344442333333321000000000"; // the bars of the pill, every 1/15 second from 1.433 on, 0 to 4
+  const TITLE = "Harbor notes", TEXT = "The harbor was quiet in the morning, we mended the nets and talked about the weather, and nobody was in a hurry.";
+  if (!document.getElementById("pr-style")) { const s = document.createElement("style"); s.id = "pr-style"; s.textContent = `
+.pr{position:relative;overflow:hidden}.pr canvas{width:100%;height:100%}.pr p{position:absolute;margin:0;left:var(--x);width:var(--w);font-size:var(--f);line-height:var(--l)}
+.pr-paper{color:#141210}.pr-paper i,.pr-set i{font-style:normal}.pr-caret{display:inline-block;width:2px;height:1.15em;vertical-align:-.22em;margin-inline-start:1px;background:var(--red)}.pr-caret.off{visibility:hidden}
+.pr-paper .wet{color:#c81a34}.pr-set{color:var(--white)}.pr-set .new{color:var(--kick)}.pr-set .rest{color:var(--dark)}`; document.head.append(s); }
+  host.classList.add("pr"); host.innerHTML = `<canvas aria-hidden="true"></canvas><p class="pr-paper" aria-hidden="true"></p><p class="pr-paper" aria-hidden="true"></p><p class="pr-set" aria-hidden="true"></p>`;
+  const canvas = host.firstElementChild, g = canvas.getContext("2d"), [title, body, set] = host.querySelectorAll("p");
+  let told = "", W = 0, H = 0, L, img, still, head, key, inks, at = take.end;
+
+  /* ---- the sizes. wide: the key stands beside the press. narrow: in front of it, below ---- */
+  const plan = () => {
+    const wide = W > 640, f = wide ? 17 : 14, l = wide ? 30 : 23, x0 = wide ? 252 : 0, x1 = W, post = wide ? 22 : 13, rim = wide ? 22 : 11, pad = rim + (wide ? 12 : 7);
+    const hx = x0 + post * 2 + 4, hw = x1 - x0 - post * 4 - 8;
+    for (const [k, v] of [["--x", hx + pad + "px"], ["--w", hw - pad * 2 + "px"], ["--f", f + "px"], ["--l", l + "px"]]) host.style.setProperty(k, v);
+    const high = (text) => { set.textContent = text; told = ""; return max(1, round(set.offsetHeight / l)); }, rows = high(SET.at(-1)[1]), lines = high(TEXT); // as many lines as the words need here
+    const hh = 40 + rows * l + 32, top = 36, rest = top + 22, sheet = rest + hh - 26;
+    const ty = rest + hh + (wide ? 18 : 12), by = ty + l * (wide ? 1.6 : 1.5), foot = round(by + lines * l + (wide ? 26 : 18)), fall = round(by + lines * l / 2 - hh / 2 - rest);
+    return { wide, rim, f, l, x0, x1, post, hx, hw, hh, top, rest, sheet, pad, ty, by, foot, fall, S: wide ? 68 : 38, kx: wide ? 98 : 62, ky: wide ? foot - 6 : foot + 116, h: wide ? foot + 48 : foot + 142 };
+  };
+
+  /* ---- what never moves ---- */
+  const wood = (x, y) => 0.36 + 0.05 * sin(y * 0.6 + 3 * sin(x * 0.02 + floor(y / 30) * 2)) - (x + y) * 0.0002;
+  const thread = (u, y, r) => { if (abs(u) > r) return; if (abs(u) > r - 1) return RIM; const k = (((y + u * 0.55) % 7) + 7) % 7; return k < 2.2 ? INK : clamp(0.12 + 0.95 * lit(u / r, 0) - (k > 5.6 ? 0.25 : 0)); };
+  const frame = (x, y) => {
+    const { x0, x1, post, top, foot, sheet, hx, hw } = L, mid = (x0 + x1) / 2, half = (x1 - x0) / 2, a = x0 + post, b = x1 - post, u = abs(x - a) < abs(x - b) ? x - a : x - b, r = post * 0.42;
+    // the beam on top, held by a nut on each post
+    if (y < top + 2) {
+      const nut = rbox(u, y - 7, r + 5, 7, 2); if (nut < 0) return nut > -1.1 ? RIM : nut > -2 ? INK : abs(abs(u) - (r + 5) * 0.42) < 0.7 ? INK : 0.1 + 0.85 * lit(clamp(u / (r + 5), -1, 1) * 0.8, -0.2);
+      const e = plate(x - mid, y - 25, half - 1, 11, 3, 5); if (e === undefined) return; if (e >= 0) return e; const n = round((x - mid) / 26) * 26; return abs(n) < half - 60 && Math.hypot(x - mid - n, y - 25) < 2.6 ? INK : 0.5 - (y - 25) * 0.02;
+    }
+    // the bed it stands on, with a scale along its edge
+    if (y >= foot) {
+      const e = rbox(x - mid, y - foot - 15, half - 1, 15, 3); if (e < 0) { if (e > -1.1) return RIM; if (e > -2.1) return INK; const v = y - foot; if (v < 9) return 0.85 - v * 0.03; if (v < 10) return INK; const k = (((x - mid) % 12) + 12) % 12 < 1; return k && v < (round((x - mid) / 12) % 5 ? 15 : 19) ? RIM : 0.24 - v * 0.004; }
+      const f = rbox(abs(x - mid) - half + 40, y - foot - 34, 24, 6, 2); return f > 0 ? undefined : f > -1.1 ? RIM : 0.3 - (y - foot - 34) * 0.03;
+    }
+    // the posts are screws
+    const t = thread(u, y, r); if (t !== undefined) return t;
+    // the sheet, in front of a board
+    const sx = x - hx - hw / 2, sy = (y - (sheet + foot) / 2), bw = hw / 2 - 2, bh = (foot - sheet) / 2;
+    const s = rbox(sx, sy + 4, bw - 9, bh + 2, 1); if (s < 0) return s > -1 ? RIM : 1;
+    const q = rbox(sx, sy, bw, bh + 6, 2); if (q < 0) return q > -1.1 ? RIM : q > -2 ? INK : rbox(sx - 4, sy, bw - 9, bh + 2, 1) < 0 ? 0.07 : wood(x, y);
+  };
+  /* ---- the head, drawn once and then moved ---- */
+  const block = (x, y) => {
+    const { wide, rim, hw, hh, post } = L, r = post * 0.42, a = -post - 4, b = hw + post + 4, u = abs(x - a) < abs(x - b) ? x - a : x - b, cy = y - hh * 0.42;
+    // the collars that run on the posts
+    const c = rbox(u, cy, r + 6, 24, 3); if (c < 0) { if (c > -1.1) return RIM; if (c > -2.1) return INK; return abs(abs(cy) - 15) < 0.8 ? INK : 0.08 + 0.95 * lit(clamp(u / (r + 7), -1, 1), 0); }
+    if (abs(cy) < 9 && ((x < 1 && x > a) || (x > hw - 1 && x < b))) return abs(cy) > 7.9 ? RIM : 0.4 - cy * 0.03;
+    // below: a row of type, face down, wet
+    if (y > hh - 13) { const e = rbox(x - hw / 2, y - hh + 7, hw / 2 - 10, 7, 1); if (e > 0) return; const k = ((x % 9) + 9) % 9, long = hh - 1 - floor(hash(floor(x / 9) * 3.7) * 3); return y > long || k < 1.4 ? undefined : y > long - 3 ? -3 : k < 2.4 ? RIM : 0.5 - k * 0.04; }
+    const e = plate(x - hw / 2, y - (hh - 13) / 2, hw / 2, (hh - 13) / 2, 5, 7); if (e === undefined) return; if (e >= 0) return e;
+    if (wide) for (const [qx, qy, t] of [[13, 13, 0.6], [hw - 13, 13, 2], [13, hh - 26, 1.2], [hw - 13, hh - 26, 2.6]]) { const s = screw(x - qx, y - qy, t, 4.2); if (s !== undefined) return s; }
+    const w = rbox(x - hw / 2, y - (hh - 13) / 2, hw / 2 - rim, (hh - 13) / 2 - 10, 3); return w < -1.6 ? -2 : w < 0 ? RIM : w < 1.2 ? INK : 0.42 - (x / hw) * 0.12 - y * 0.0012 + grain(x, y) * 0.6;
+  };
+
+  const ready = () => {
+    inks = tone(); const bake = (f, w, h, ox = 0) => { const out = new Uint32Array(w * h); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const v = f(x + 0.5 + ox, y + 0.5); out[y * w + x] = v === undefined ? 0 : v === -2 ? inks.ground : v === -3 ? inks.red(floor(x), floor(y), 0.8) : v === RIM ? inks.rim : v === INK ? inks.mark : inks.at(floor(x), floor(y), v); } return { out, w, h, ox }; };
+    still = bake(frame, W, H); const o = -L.post * 2 - 4; head = bake(block, L.hw - o * 2, L.hh, o);
+    if (key?.S !== L.S) key = { S: L.S, cap: Keycap.bake(L.S, Keycap.capShape, -0.52, 1.4, 1.02), bed: Keycap.bake(L.S, Keycap.bedShape, -0.8, 1.2, Keycap.PLATE + 0.02) }; key.cx = L.kx; key.cy = L.ky;
+  };
+  const size = () => {
+    W = round(host.clientWidth); if (!W) return; L = plan(); H = L.h; host.style.height = H + "px"; canvas.width = W; canvas.height = H; img = g.createImageData(W, H);
+    title.style.top = L.ty + "px"; body.style.top = L.by + "px"; ready(); show(at);
+  };
+
+  /* ---- one moment ---- */
+  // how far the head is down: it falls between the key and the text, rests a blink, and goes up again
+  const down = (t) => t < take.up ? 0 : t < take.text ? ((t - take.up) / (take.text - take.up)) ** 2 : t < take.text + 0.16 ? 1 : 1 - (1 - (1 - clamp((t - take.text - 0.16) / 0.5)) ** 3);
+  const loud = (t) => t < 1.433 || t > take.up ? 0 : (LOUD[floor((t - 1.433) * 15)] ?? 0) / 4;
+  const words = (s) => s.replace("…", "").trim().split(/\s+/), bare = (w) => w.toLowerCase().replace(/[.,]/g, "");
+  const show = (t) => {
+    at = t; if (!W) return; const px = new Uint32Array(img.data.buffer), held = t >= take.down && t < take.up, k = down(t), hy = round(L.rest + L.fall * k), hit = t >= take.text && t < take.text + 0.1 ? 1 : 0;
+    px.set(still.out);
+    const dot = (x, y, c) => { x = round(x); y = round(y); if (x >= 0 && y >= 0 && x < W && y < H && c) px[y * W + x] = c; }, red = (x, y, l) => dot(x, y, inks.red(round(x), round(y), l));
+    // the shaft the head hangs on
+    const mid = round(L.hx + L.hw / 2); for (let y = L.top; y < hy + 4; y++) for (let x = -8; x <= 8; x++) { const v = abs(x) > 7 ? inks.rim : inks.at(mid + x, y, 0.1 + 0.9 * lit(x / 8, 0)); px[y * W + mid + x] = v || inks.ground; }
+    // the head's shadow on the paper, and the head
+    if (k < 1) for (let y = 0; y < 12; y++) for (let x = 12; x < L.hw - 12; x++) { const yy = hy + L.hh + y; if (yy < L.foot && Ink.BAYER[yy & 7][(L.hx + x) & 7] > 0.35 + y / 16) px[yy * W + L.hx + x] = inks.shade; }
+    for (let y = 0; y < head.h; y++) { const yy = y + hy; if (yy >= H) break; for (let x = 0; x < head.w; x++) { const v = head.out[y * head.w + x], xx = L.hx + x + head.ox; if (v && xx >= 0 && xx < W) px[yy * W + xx] = v; } }
+    // the window: a lamp, and how loud it was in the last moments
+    const lx = L.hx + L.pad + 4, ly = hy + 27, lamp = held ? 0.75 + 0.25 * sin(t * 9) : 0; for (let y = -5; y <= 5; y++) for (let x = -5; x <= 5; x++) { const d = Math.hypot(x, y); if (d < 5.2) d > 4 && !held ? dot(lx + x, ly + y, inks.at(x + 5, y, 0.5)) : held && red(lx + x, ly + y, lamp); }
+    const bars = min(90, floor((L.hw - L.pad * 2 - 20) / 6)); for (let i = 0; i < bars; i++) { const l = held ? loud(t - i / 15) : 0, h = l ? 1 + round(l * 9) : 0; for (let y = -h; y <= h; y++) for (let x = 0; x < 3; x++) if (held) red(lx + 14 + i * 6 + x, ly + y, l ? 1 - i / bars * 0.55 : 0.4); else if (!h && x < 2) dot(lx + 14 + i * 6 + x, ly + y, inks.at(0, 0, 0.3)); }
+    // the key, and the cable from it to the head
+    const lift = t < take.down ? Keycap.REST : t < take.up ? lerp(Keycap.REST, Keycap.DOWN, ease((t - take.down) / 0.09)) : lerp(Keycap.DOWN, Keycap.REST, ease((t - take.up) / 0.12));
+    const p0 = L.wide ? [L.kx + L.S * 1.25, L.ky + 4] : [L.kx + L.S * 1.25, L.ky + 2], p3 = L.wide ? [L.x0 + 1, L.foot + 14] : [L.x1 - 70, L.foot + 29], p1 = L.wide ? [p0[0] + 34, p0[1] + 34] : [p0[0] + 90, p0[1] + 44], p2 = L.wide ? [p3[0] - 36, p3[1]] : [p3[0], p3[1] + 60];
+    for (let i = 0; i <= 260; i++) { const a = i / 260, b = 1 - a, x = b ** 3 * p0[0] + 3 * b * b * a * p1[0] + 3 * b * a * a * p2[0] + a ** 3 * p3[0], y = b ** 3 * p0[1] + 3 * b * b * a * p1[1] + 3 * b * a * a * p2[1] + a ** 3 * p3[1]; for (let d = 0; d < 4; d++) red(x + (d & 1), y + (d >> 1), held ? 1 : 0.5); }
+    Keycap.draw({ paper: inks.paper, cut: (x, y) => { if (x >= 0 && y >= 0 && x < W && y < H) px[y * W + x] = 0; }, lit: (x, y, v) => dot(x, y, inks.at(x, y, v * 0.92)), dotAt: (x, y) => dot(x, y, inks.rim) }, key, lift);
+    // the blow: grains leave the lower edge to both sides
+    const since = t - take.text; if (since >= 0 && since < 0.45) for (let i = 0; i < 90; i++) { const side = i & 1 ? 1 : -1, v = 40 + hash(i * 3) * 150, x = L.hx + (side > 0 ? L.hw : 0) + side * v * since * 1.4, y = hy + L.hh - 6 - hash(i * 7) * 60 * since * 2 + 190 * since * since; if (hash(i * 5) > since * 2) red(x, y, 1); }
+    g.putImageData(img, 0, 0);
+
+    // the head hides what is written behind it
+    for (const [p, top] of [[title, L.ty], [body, L.by]]) { const end = hy + L.hh; p.style.clipPath = end <= top ? "none" : hy <= top ? `inset(${end - top}px 0 0)` : `inset(0 0 calc(100% - ${hy - top}px))`; }
+    // the words
+    const n = SET.findLastIndex(([from]) => t >= from), on = n >= 0 && t < GONE, wrote = t >= take.text, wet = wrote && t < take.text + 1.1, blink = wrote || !held ? floor(t / 0.53) % 2 : 0;
+    const now = [n, on, on && t - SET[n][0] < 0.45, wrote, wet, blink].join(); set.style.top = hy + 41 + "px"; host.style.translate = hit ? "0 2px" : "none"; if (now === told) return; told = now;
+    const tag = (cls, text) => { const i = document.createElement("i"); if (cls) i.className = cls; i.textContent = text; return i; };
+    if (on) { const is = words(SET[n][1]), was = n ? words(SET[n - 1][1]) : [], young = t - SET[n][0] < 0.45; set.replaceChildren(...is.flatMap((w, i) => [tag(young && n && was[i] !== undefined && bare(was[i]) !== bare(w) ? "new" : "", w), " "]), tag("rest", SET[n][1].includes("…") ? "…" : "")); } else set.replaceChildren();
+    const caret = tag("pr-caret" + (blink ? " off" : ""), ""); title.textContent = TITLE; body.replaceChildren(...(wrote ? [tag(wet ? "wet" : "", TEXT), caret] : [caret]));
+  };
+  new ResizeObserver(() => { if (round(host.clientWidth) !== W) size(); }).observe(host);
+  new MutationObserver(() => { if (W) { ready(); show(at); } }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  document.fonts?.ready.then(size); // the lines are counted again in the real letters
+  size(); return { show, said: TEXT, get state() { return { t: at, down: down(at), set: set.textContent, body: body.textContent }; } };
+};
+</script>
 <script data-p="kit/film.js">/* Film: the app at work, filmed once, with a ruler under it. The ruler says when the key is held and when the text is there, and
-   it can be walked through. Two takes, one for each theme. Needs ink.js. Exposes window.Film(host).
+   it can be walked through. Two views of the same seconds: drawn as a press (press.js, always after the dark take), and the film itself,
+   one take for each theme, which is only fetched when it is asked for. Needs ink.js and press.js. Exposes window.Film(host).
    The files are website/film/<take>.mp4 and .jpg, made by tools/film.sh. Seconds: down and up of the key, text = the words are at the cursor. */
 window.Film = (host) => {
   const { calm, clamp } = Ink, AT = host.dataset.film, SAID = "The harbor was quiet in the morning, we mended the nets and talked about the weather, and nobody was in a hurry.";
@@ -1372,47 +1489,56 @@ window.Film = (host) => {
     /* end of takes */
   };
   if (!document.getElementById("fi-style")) { const s = document.createElement("style"); s.id = "fi-style"; s.textContent = `
-#film .cap{min-width:0}#film .act{flex:none;white-space:nowrap}.fi-pic{position:relative;aspect-ratio:16/9;background:var(--panel);overflow:hidden}.fi-pic video{display:block;width:100%;height:100%;object-fit:cover;cursor:pointer}
-.fi-rule{position:relative;height:58px;margin-top:18px;cursor:ew-resize;touch-action:pan-y;outline-offset:6px}
+#film .act{flex:none;white-space:nowrap}.fi-draw{cursor:pointer}.fi-pic{position:relative;aspect-ratio:16/9;background:var(--panel);overflow:hidden}.fi-pic video{display:block;width:100%;height:100%;object-fit:cover;cursor:pointer}
+.fi-rule{position:relative;height:58px;margin-top:24px;cursor:ew-resize;touch-action:pan-y;outline-offset:6px}
 .fi-rule::before{content:"";position:absolute;inset:0 0 auto;height:9px;background:repeating-linear-gradient(90deg,var(--line) 0 1px,#0000 1px var(--sec)) 0 0/100% 9px no-repeat}
 .fi-key{position:absolute;top:0;height:9px;background:repeating-linear-gradient(135deg,rgba(10,10,10,.24) 0 1.414px,#0000 1.414px 4.243px),var(--red)}
 .fi-text{position:absolute;top:0;width:9px;height:9px;border-radius:50%;background:var(--white)}
 .fi-now{position:absolute;top:-6px;width:2px;height:21px;margin-left:-1px;background:var(--white)}
 .fi-rule span{position:absolute;top:18px;white-space:nowrap;transition:color var(--answer)}.fi-rule span.on{color:var(--white)}.fi-rule span.end{text-align:end}
-.fi-rule span b{color:inherit}.fi-rule span:not(.end){left:var(--x)}@media(max-width:640px){.fi-rule span:not(.end){left:0}}`; document.head.append(s); }
-  host.innerHTML = `<div class="bar-top"><p class="cap" style="margin:0"></p><button class="act" type="button">play</button></div>
-<div class="fi-pic"><video muted playsinline preload="none" width="1280" height="720"></video></div>
+.fi-rule span b{color:inherit}.fi-rule span:not(.end){left:var(--x)}@media(max-width:640px){.fi-rule span:not(.end){left:0}}@media(max-width:350px){.fi-rule span.end{top:38px}}`; document.head.append(s); }
+  host.innerHTML = `<div class="bar-top"><div class="tabs" aria-label="two views of one take"></div><button class="act" type="button">play</button></div><p class="cap"></p>
+<div class="fi-draw"></div><div class="fi-pic" hidden><video muted playsinline preload="none" width="1280" height="720"></video></div>
 <div class="fi-rule tiny" role="slider" tabindex="0" aria-label="the film, second by second" aria-valuemin="0"><i class="fi-key"></i><i class="fi-text"></i><i class="fi-now"></i><span></span><span class="end"></span></div>`;
   const q = (s) => host.querySelector(s), video = q("video"), act = q(".act"), rule = q(".fi-rule"), now = q(".fi-now"), [held, there] = rule.querySelectorAll("span"), pct = (s) => (s / take.end * 100).toFixed(3) + "%";
-  q(".cap").textContent = "one take, real speed. a computer voice speaks. there is no sound.";
-  let take, name = "", raf = 0, ran = false, want = null;
+  const CAPS = { drawn: "one real take, drawn. its words, its loudness and its speed.", filmed: "the take itself. a computer voice speaks. there is no sound." };
+  let take = TAKES.dark, name = "", raf = 0, ran = false, want = null, view = "";
+  const press = Press(q(".fi-draw"), TAKES.dark);
+  // the clock of the drawing. it answers like the video does, so the ruler does not care which of the two it moves
+  const clock = { t: TAKES.dark.end, from: 0, paused: true, readyState: 4, get ended() { return this.t >= TAKES.dark.end; }, get currentTime() { if (!this.paused) { this.t = Math.min((performance.now() - this.from) / 1000, TAKES.dark.end); if (this.ended) { this.paused = true; label(); } } return this.t; },
+    set currentTime(t) { this.t = t; this.from = performance.now() - t * 1000; }, play() { if (this.ended) this.t = 0; this.from = performance.now() - this.t * 1000; this.paused = false; loop(); label(); return Promise.resolve(); }, pause() { if (this.paused) return; this.currentTime; this.paused = true; loop(); label(); } };
+  const now_ = () => view === "filmed" ? video : clock;
   const say = (t) => t < take.down ? "the cursor waits in a letter" : t < take.up ? "the key is held, the voice speaks" : t < take.text ? "the key is up" : "the text is at the cursor: " + SAID;
-  const show = (t = want ?? video.currentTime) => {
+  const show = (t = want ?? now_().currentTime) => {
+    if (view === "drawn") press.show(t);
     now.style.left = `min(${pct(clamp(t, 0, take.end))}, 100% - 1px)`; held.classList.toggle("on", t >= take.down && t < take.up); there.classList.toggle("on", t >= take.text);
     rule.setAttribute("aria-valuenow", t.toFixed(1)); rule.setAttribute("aria-valuetext", `${t.toFixed(1)} seconds. ${say(t)}`);
   };
-  const loop = () => { cancelAnimationFrame(raf); show(); if (!video.paused) raf = requestAnimationFrame(loop); };
-  const label = () => { act.textContent = !video.paused ? "stop" : video.currentTime > 0 && !video.ended ? "go on" : ran ? "replay" : "play"; };
+  const loop = () => { cancelAnimationFrame(raf); show(); if (!now_().paused) raf = requestAnimationFrame(loop); };
+  const label = () => { const v = now_(); act.textContent = !v.paused ? "stop" : v.currentTime > 0 && !v.ended ? "go on" : ran ? "replay" : "play"; };
   const load = () => {
-    const next = document.documentElement.dataset.theme === "paper" ? "paper" : "dark"; if (next === name) return; name = next; take = TAKES[next]; want = null; ran = false; video.pause();
-    video.poster = `${AT}${next}.jpg`; video.src = `${AT}${next}.mp4`; video.setAttribute("aria-label", "a film: a line of text is spoken and appears in a letter. " + SAID);
+    const next = document.documentElement.dataset.theme === "paper" ? "paper" : "dark", film = view === "filmed"; if (film && next !== name) { name = next; want = null; ran = false; video.pause();
+    video.poster = `${AT}${next}.jpg`; video.src = `${AT}${next}.mp4`; video.setAttribute("aria-label", "a film: a line of text is spoken and appears in a letter. " + SAID); }
+    take = film ? TAKES[name] : TAKES.dark;
     rule.setAttribute("aria-valuemax", take.end.toFixed(1)); rule.style.setProperty("--sec", 100 / take.end + "%");
     const key = q(".fi-key"); key.style.left = pct(take.down); key.style.width = pct(take.up - take.down); q(".fi-text").style.left = `calc(${pct(take.text)} - 4px)`;
     held.style.setProperty("--x", pct(take.down)); there.style.right = "0"; held.innerHTML = `<b>key held</b> ${(take.up - take.down).toFixed(1)} s`; there.innerHTML = `<b>text there</b> ${Math.round((take.text - take.up) * 1000)} ms later`;
-    show(take.end); label(); // the poster is the last picture, so the ruler stands at the end
+    show(ran ? undefined : take.end); label(); // the poster is the last picture, so the ruler stands at the end
   };
-  const play = () => { ran = true; if (want !== null) { video.currentTime = want; want = null; } video.play().catch(() => {}); };
-  act.onclick = () => video.paused ? play() : video.pause(); video.onclick = act.onclick;
+  const play = () => { ran = true; const v = now_(); if (want !== null) { v.currentTime = want; want = null; } v.play().catch(() => {}); };
+  act.onclick = () => now_().paused ? play() : now_().pause(); video.onclick = act.onclick; q(".fi-draw").onclick = act.onclick;
   for (const e of ["play", "pause", "ended"]) video.addEventListener(e, () => { loop(); label(); }); video.addEventListener("seeked", () => { if (video.paused) show(); });
-  const go = (t) => { t = clamp(t, 0, take.end - 0.04); video.pause(); if (video.readyState) { want = null; video.currentTime = t; } else { want = t; video.preload = "auto"; video.load(); video.addEventListener("loadeddata", () => { if (want !== null && video.paused) video.currentTime = want; want = null; }, { once: true }); } ran = true; show(t); label(); };
+  const go = (t) => { t = clamp(t, 0, take.end - 0.04); now_().pause(); if (view === "drawn") clock.currentTime = t; else if (video.readyState) { want = null; video.currentTime = t; } else { want = t; video.preload = "auto"; video.load(); video.addEventListener("loadeddata", () => { if (want !== null && video.paused) video.currentTime = want; want = null; }, { once: true }); } ran = true; show(t); label(); };
   const from = (e) => { const r = rule.getBoundingClientRect(); go((e.clientX - r.left) / r.width * take.end); };
   rule.addEventListener("pointerdown", (e) => { rule.setPointerCapture(e.pointerId); from(e); }); rule.addEventListener("pointermove", (e) => { if (rule.hasPointerCapture(e.pointerId)) from(e); });
-  rule.addEventListener("keydown", (e) => { const t = want ?? video.currentTime, to = { ArrowRight: t + 0.5, ArrowLeft: t - 0.5, ArrowUp: t + 0.5, ArrowDown: t - 0.5, Home: 0, End: take.end }[e.key]; if (e.key === "Enter" || e.key === " ") { e.preventDefault(); act.click(); } else if (to !== undefined) { e.preventDefault(); go(to); } });
+  rule.addEventListener("keydown", (e) => { const t = want ?? now_().currentTime, to = { ArrowRight: t + 0.5, ArrowLeft: t - 0.5, ArrowUp: t + 0.5, ArrowDown: t - 0.5, Home: 0, End: take.end }[e.key]; if (e.key === "Enter" || e.key === " ") { e.preventDefault(); act.click(); } else if (to !== undefined) { e.preventDefault(); go(to); } });
   // it runs once by itself when most of it is on screen, and never when the page is told to hold still
-  new IntersectionObserver((e) => { const yes = e.at(-1).isIntersecting; if (yes && !ran && !calm.matches) play(); else if (!yes) video.pause(); }, { threshold: 0.6 }).observe(q(".fi-pic"));
-  calm.addEventListener("change", () => { if (calm.matches) video.pause(); });
-  new MutationObserver(load).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] }); load();
-  return { go, play, get state() { return { take: name, t: want ?? video.currentTime, playing: !video.paused, ...take }; } };
+  const seen = new IntersectionObserver((e) => { const yes = e.at(-1).isIntersecting; if (yes && !ran && !calm.matches) play(); else if (!yes) now_().pause(); }, { threshold: 0.6 });
+  calm.addEventListener("change", () => { if (calm.matches) now_().pause(); });
+  new MutationObserver(load).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  Ink.tabs(q(".tabs"), ["drawn", "filmed"], (next) => { if (next === view) return; if (view) now_().pause(); view = next; ran = false; want = null; q(".cap").textContent = CAPS[view]; q(".fi-draw").hidden = view !== "drawn"; q(".fi-pic").hidden = view !== "filmed"; if (view === "filmed") name = ""; else clock.currentTime = TAKES.dark.end; load(); });
+  seen.observe(q(".fi-draw")); seen.observe(q(".fi-pic"));
+  return { go, play, press, get state() { return { view, take: view === "filmed" ? name : "dark", t: want ?? now_().currentTime, playing: !now_().paused, ...take }; } };
 };
 </script>
 <script data-p="kit/place.js">/* Five places for a cursor: a drafting board with code, a terminal, a letter, the minutes of a meeting, a tape machine.
@@ -1685,6 +1811,15 @@ const u = turned(x + 56, y, BLOCK); if (u !== undefined) return u === RIM ? RIM 
     return { show, get state() { return { id, ...s, cursor: THINGS[id].cur(s), swapping: !!swap, baked: store.size, ahead: jobs ? jobs.length : -1 }; } };
   };
   window.Place.IDS = Object.keys(THINGS);
+
+  /* ---- for other machines of the same make (press.js): the parts, and the tones as colours. at(x, y, light), red(x, y, light): 0 is bare ground ---- */
+  const pack = (hex) => { const v = parseInt(hex.slice(1), 16); return ((255 << 24) | ((v & 255) << 16) | (v & 0xff00) | (v >> 16)) >>> 0; };
+  const tone = () => {
+    const paper = document.documentElement.dataset.theme === "paper", w = (paper ? ["#b9b2a6", "#6b655e", "#141210"] : ["#4c4744", "#a39c96", "#f3efea"]).map(pack), r = (paper ? ["#ec9aa5", "#d9485c", "#c81a34"] : ["#6e0d1e", "#c41c35", "#f02a48"]).map(pack), ground = pack(paper ? "#f4f2ec" : "#0a0a0a");
+    const pick = (list, x, y, v) => { const q = clamp(v, 0, 0.999) * 3, n = floor(q) + (q % 1 > Ink.BAYER[y & 7][x & 7] ? 1 : 0); return n ? list[n - 1] : ground; };
+    return { paper, ground, rim: w[2], mark: paper ? w[2] : ground, shade: paper ? w[0] : w[1], at: (x, y, v) => pick(w, x, y, paper ? 1 - clamp(v) * 1.02 : v), red: (x, y, v) => pick(r, x, y, v) };
+  };
+  window.Place.draw = { RIM, INK, rbox, lit, plate, screw, grain, tone };
 })();
 </script>
 <script>
