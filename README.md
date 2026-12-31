@@ -1,5 +1,7 @@
 # Bloodhush
 
+[![A red key, held down, and a printing press on a red cable. On its paper stands the name Bloodhush: a dictation app for Mac, written in Blood.](website/press.png)](https://hmarzban.github.io/bloodhush/)
+
 **A dictation app written in [Blood](https://blood-lang.org/). It hears with [TinyASR](https://github.com/dkaraush/tinyasr), the small open speech engine whose models Telegram publishes.**
 
 Hold a key, speak, let go: the text appears at your cursor. The speech is turned into text on your own computer. There is no account and no telemetry, and after the language download it works without internet.

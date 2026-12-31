@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+- "At work" is a drawn press instead of a film of a Mac window. Its key can be held by hand, with a pointer, a finger or the space bar: let go, and what was heard until then is printed.
+- One picture for every shared link, for GitHub and for the README: the same press, with the name on the paper.
+
 ## [1.0.1] - 2027-01-01
 
 The page is built again, on the grid and in the manner of blood-lang.org.
