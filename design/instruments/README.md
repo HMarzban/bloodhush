@@ -11,10 +11,10 @@ One sentence to test any piece against: *sound comes in rough, and leaves as one
 ## Rules
 
 1. **Dots.** Pictures are drawn on a low-resolution canvas at 2 CSS px per dot, with 8x8 ordered dither between three tones of an ink. Never anti-aliased, never blurred. Halftone (round dots that change size) is allowed when it is the whole idea of a piece.
-2. **Two inks.** Paper white (`w`) for matter and for whatever is chosen. Blood red (`r`) only for what is live: sound, the line it becomes, the word being spoken of. In the app, also for what failed. Links, tabs, focus rings and important buttons are never red. If more than about a fifth of a picture is red, something is wrong. One exception: the block on the first screen of the website, a solid made of sound, with the name in red beside it. There is one of it, so nothing else may borrow the red. `--sand` is for literals in code only.
+2. **Two inks.** Paper white (`w`) for matter and for whatever is chosen. Blood red (`r`) only for what is live: sound, the line it becomes, the word being spoken of. In the app, also for what failed. In the pieces, links, tabs, focus rings and important buttons are never red (the website has its own rule, below). If more than about a fifth of a picture is red, something is wrong. One exception: the block on the first screen of the website, a solid made of sound, with the name in red beside it. There is one of it, so nothing else may borrow the red. `--sand` is for literals in code only.
 3. **Light comes from the top left.** Solids have a lit side, a dithered falloff and a thin pool of shadow under them. Specks of dust sit in the empty air.
 4. **Rough means live, exact means finished.** Roughness is never decoration. It is sound or blood: the torn capitals of the name and of a big heading, a `.stamp`, the live word and the live button. The tear comes from three filters that `kit/ink.js` puts in the page (`#torn-1`, `#torn-2`, `#torn-big`); in the drawn wordmark it is part of the outline. Text you read, lines and buttons at rest are cut straight.
-5. **Type.** OpenMono Kinky, the typeface of the Blood community, for all text: 400 to read, 500 for buttons, 700 in a stamp, light for a first guess. Four sizes: `--t1` 14 note, `--t2` 16 text, `--t3` 20 lead, `--t4` 28 heading. Anton in torn capitals for the headings of the website, and plain for one large number per piece (`.big`). The wordmark is drawn, never typed. Vazirmatn for Persian and Arabic script. Space comes in seven steps, `--s1` to `--s7`: 4 8 12 20 32 52 84.
+5. **Type.** OpenMono Kinky, the typeface of the Blood community, for all text: 400 to read, 500 for buttons, 700 in a stamp, light for a first guess. Four sizes: `--t1` 14 note, `--t2` 16 text, `--t3` 20 lead, `--t4` 28 heading. Anton for one large number per piece (`.big`). The wordmark is drawn, never typed. Vazirmatn for Persian and Arabic script. Space comes in seven steps, `--s1` to `--s7`: 4 8 12 20 32 52 84.
 6. **Voice.** Lower case, short, plain. A caption is one grey sentence that says what this is, then a white one that says what to do: `the last sentence you said. ▸ point at a word.` No slogans, no exclamation marks, no em dashes, no numbered eyebrows. Capitals only in the name, in the headings of the website and in a `.stamp`, and no more than two or three stamps in one place: a stamp marks the word the sentence is about.
 7. **True numbers only.** Every figure comes from the fact sheet below or from `kit/speech.js`. If something is an illustration, the caption says so.
 8. **Motion explains.** Three lengths: an answer 90 ms, a move 180, an arrival 250 (`--answer --move --arrive`, `Ink.move.T`). Always in hard steps, never a soft glide: things arrive in rough rows and settle exact. Pictures run at about 25 frames a second, only on screen. With reduced motion there is a complete still picture, and every interaction still works.
@@ -43,7 +43,7 @@ grey caption. ▸ white instruction.
 - `kit/frames.js`: puts pieces into a page (`<div data-piece="city" data-title="…">`) and keeps height, sheet and language together.
 - `kit/languages.js`: `window.LANGS`: `packs` (the app's 38), `names`, and `heard` (the 78 languages of TinyLID and which of them sound close, read from the head of the model file).
 - `kit/block.js`: the red block. `Block()` gives `step(t, dt, {row, touch, mark, open, sheet})`, `draw(p, {cx, cy, size, floor, lines, loud})`, `push(i, j, power, wide)`, `pick(x, y)`, `head(i, j)`, and `yaw` and `tilt` to set. Draw it on a `smooth` screen.
-- `kit/hearing.js`: pins, needle and drum over a recorded run of the engine (`kit/take.js`). `kit/holes.js`: the Blood packages, their cords and the plug that finds no hole.
+- For the website: `kit/sheet.css` (its system), `kit/voice.js`, `kit/skyline.js`, `kit/place.js`, `kit/cords.js`, `kit/beside.js` with `kit/peers.js`, `kit/proof.js`. Each is one function that takes a host and gives back `state` for the checks. `brand/sign.js` is the name written with a brush, made by `tools/sign.py`.
 - `kit/tongue.js`: the visitor's language. `Tongue.now` follows the browser, `Tongue.set(id)` is a choice that is remembered, `Tongue.picker(select)` fills a list, `Tongue.on(fn)` hears a change, `Tongue.pack(tag)` finds the pack. **No sample sentence is ever hard-coded in one language: take it from here.** The 33 sentences were written for this page and still want a native reader.
 - `kit/speech.js`: `window.SPEECH` with real output of the engine for a 9.6 s synthetic clip: `env` (level per 20 ms), `spec` (40 bands per 20 ms, one base-36 digit each, 0 to z, low band first), `words` with `startMs` and `endMs`, `segments`, `text`.
 - Classic scripts only, no build, no network, works from `file://`.
@@ -54,21 +54,42 @@ grey caption. ▸ white instruction.
 
 ### The landing page
 
-`landing.html` and `landing.js`. The bundler packs them into `website/index.html`, which is the whole site and is what gets deployed. Never edit that file: change the sources and run `python tools/bundle.py`. CI fails when the two differ.
+`landing.html` and `landing.js`. The bundler packs them into `website/index.html` and puts the fonts beside it. That folder is the whole site and is what gets deployed. Never edit `index.html` there: change the sources and run `python tools/bundle.py`. CI fails when the two differ.
 
-- The page tells two facts: the app is written in Blood, and it hears with TinyASR, the speech model Telegram published. It has no rivals and compares itself with nobody. No Telegram logo, plane or blue, no Blood logo, and the footer says that neither made or endorses it.
-- Six parts, one picture each, one sentence of explanation each: the block, how it hears, languages, what it is built of, where it types, the download. If something is added, something else goes.
-- The first screen is the red block (`kit/block.js`). A voice falls on its 1,024 pins, goes down through the stack and comes out below as exact lines, one mark per word. The pale plate is TinyASR, the red body is the program with a course for each of its 8 Blood packages. Pointing at a layer, or at its name in the sentence, lifts it. At rest the pins stand up as the mark. Over them the pointer raises them, a click or a drop of rain is a wave, a drag or the arrow keys turn it, Enter sends a wave. There is no text inside it.
-- "it hears with tinyasr" (`kit/hearing.js`) replays `kit/take.js`, what the engine really wrote while it heard the clip. The needle is the time, the drum stands where the last final sentence ends. The six corrections are in the recording, and the check looks each of them up. Never write a mistake by hand. To record again, push the clip through `tinyasr_session_push` and keep every change of `commit` and `partial`.
-- "it is written in blood" (`kit/holes.js`) shows the 8 packages at their true size, 100 lines to a course, and a cord for everything their `caps` line declares. The check reads both from `packages/`. Write "declares", never "cannot": `host_ffi` calls foreign code, and `lede_app` has no `caps` line, so the page says "not stated".
-- "say it yourself" brings the real TinyASR into the page (`kit/ear.js`, WebAssembly, one worker). The size stands on the button and nothing is fetched before the click; the pins rise as it arrives. From then on the key opens the visitor's microphone, the words are the engine's, and the last line gives the time their own browser needed. Nothing is sent. The microphone is free the moment the key is up, and when the tab is hidden. It knows English, Russian and Ukrainian, and takes the visitor's. The models come from `website/ear/`: run `ear/fetch.sh` once, the Pages workflow does the same. More in `ear/README.md`.
-- A browser that cannot do it, or a page opened as a file, says "use my own voice" instead: the microphone moves the pins and writes nothing. Refused or missing, the clip plays and the page says so.
-- The sentence under the name is the engine's transcript of the clip. Holding the key dictates it again at the real word times. Rain lands on the lines of text and never crosses a letter.
-- The five results under "it knows where it is typing" are real output of `post_process` in `packages/core_context`. If that code changes, run it again on the sentence and update `PLACES`.
-- The one speed on the page comes from the 59.53 s row of `docs/benchmarks/results.json`, and the check compares them. The page says that the recording is a computer voice, and its last question names the weak side: rare names.
-- Framed pieces come without their side notes there (`html.lite`).
-- After a change to the first screen, make the share card again: `node tools/view.mjs landing.html ../../website/og-card.png 1200 630 dark en-US "document.querySelectorAll('.mast,.desk,.words .cap,.lead').forEach(n=>n.style.display='none')" 2600`.
-- Before release: `scripts/set-repo.sh OWNER/NAME` types the public address into `landing.js` (`SITE.repo`), `landing.html`, `website/robots.txt`, `website/sitemap.xml` and the root `README.md`, and builds the site again. Check `SITE.files` at the top of `landing.js` by hand. Until then the download buttons say "not out yet", and `scripts/set-repo.sh --check` stops the Pages and release workflows.
+**Its system is that of blood-lang.org**, measured there on 2026-12-31 and written down in `kit/sheet.css`. Where it differs from the rules above, it wins on this page:
+
+- One grid: a rail of 260 px that says what, a gap of 57.6, a stage of 882 that shows it. Every band is a rail and a stage. Between two bands there is empty space (`--band`) and nothing else: no lines, no cards, no accordions.
+- One text size, 15 to 16 px on a line of 1.65. 13 px only for labels inside pictures, 20 px only for something said or written (`.show`). Headings are 20 px in the condensed cut, in capitals. No Anton, no large numbers.
+- Red is for the name, stamps, links, the tab you are on (a torn stroke) and what is ours or live in a picture. White is what to read first, grey the rest. One button is a stamp: download.
+- Tabs on the left of the stage, one red action on the right, then the caption: grey says what it is, white says what to do.
+
+What it says, in this order: the first screen, `work`, `tinyasr`, `languages`, `quick` (measured), `places`, `blood`, `private`, `beside`, `proof`, `get`. If something is added, something else goes.
+
+- The first line says what it is: a free dictation app for Mac, hold a key and speak. Then two facts lead: it is written in Blood, and it hears with TinyASR, the model Telegram published. Write "published by", never "made by". No Telegram logo, plane or blue, no Blood logo, and the footer says who did not make or endorse it.
+- **Not finished, and it says so.** The first screen says "days old" and leads to `proof`, where a grey dot is a test that passes, a ring is something nobody has tried and a crossed ring is known to fail (`kit/proof.js`, data written by `tools/proof.py` from the tests of the released tag). When somebody has tried a ring, change `tools/proof.py` and the line on the first screen.
+- `work` (`kit/film.js`) is the app itself, filmed once in a virtual Mac, one take for each theme, with a ruler under it: key held, text there. Never cut or speed up a take. The files lie in `website/film/`, `tools/film.sh` makes them and prints the seconds for `kit/film.js`.
+- `beside` compares sizes, prices and accounts with other dictation apps (`kit/beside.js`, facts in `kit/peers.js`, sources in `docs/benchmarks/peers.md`). Only what a maker's own page or file says, with the day. True areas at one scale, in dots of 1 KB on a wide screen. What they do better is always visible. Never speed, memory or mistakes of their apps, never "best", "only" or "faster than", no logos of theirs. Check the facts again before the day on the page gets old.
+- The block (`kit/block.js`): pointing at a layer, or at its name in the sentence, lifts it. The pointer raises pins, a click is a wave, a drag or the arrow keys turn it. There is no text inside it.
+- `tinyasr` (`kit/voice.js`) turns `kit/take.js`, what the engine really wrote while it heard the clip, or the visitor's own voice, as if on a lathe. The six corrections are in the recording, and the check looks each of them up. Never write a mistake by hand.
+- "your voice" brings the real TinyASR into the page (`kit/ear.js`, WebAssembly, one worker). The size stands on the button and nothing is fetched before the click. Nothing is sent. The microphone is free the moment the key is up, and when the tab is hidden. It knows English, Russian and Ukrainian. The models come from `website/ear/`: run `ear/fetch.sh` once, the Pages workflow does the same. More in `ear/README.md`. GitHub Pages carries about 2,760 first tries a month.
+- `languages` (`kit/skyline.js`): a tower is a pack, a floor is about 1 MB.
+- `places` (`kit/place.js`): the five results are real output of `post_process` in `packages/core_context`. If that code changes, run it again on the sentence and update `PLACES`.
+- `blood` (`kit/cords.js`) quotes four packages word for word, with file and line. Cords go from the `caps` line to what it declares. Write "declares" or "names", never "cannot": `host_ffi` calls foreign code, and `lede_app` has no `caps` line.
+- Red in a picture is ours, live, or failing. It never means "fine". A stamp in a sentence is always a link.
+- A tab never moves what stands below its band (from 641 px up). On a touch screen the captions say "tap".
+- For everybody: "hold still" stops all motion, the sheet of paper is remembered, what leaves the Mac is a real table, every tab names what it changes, a finger gets 40 px. A phone offers to send the page to the Mac instead of the file, and shows the head of a Blood function without its body. The `landing-manners` checks hold all of it.
+- `--name` is the red of the name. The stamp has its own (`--stamp`), light enough to read black letters on.
+- Figures come from `docs/benchmarks/results.json`. MB are decimal everywhere.
+
+**Readers without scripts**, which is most fetchers of search engines and language models, get the words from `tools/still/`: plain HTML that `landing.js` removes when it starts, the head with its data for machines, and the comparison in `website/llms.txt`. After any change to the words of the page:
+
+```bash
+node tools/still/make.mjs && python3 tools/still/apply.py && python3 tools/bundle.py   # PLAYWRIGHT=<playwright-core>
+```
+
+The share card is `node tools/card.mjs` (from `tools/card.html`): at one pixel for a kilobyte, its red square is the app, without a language. If the size of the app changes, the square does too.
+
+Another address: `scripts/set-repo.sh OWNER/NAME` types it into every file that needs it and builds the site again. `--check` stops the Pages and release workflows when it is missing.
 
 ### The night machines
 
@@ -84,7 +105,7 @@ grey caption. ▸ white instruction.
 
 ## Checks
 
-`PLAYWRIGHT=<playwright-core> node tools/check.mjs` tries what the pieces do. Name groups to run them side by side: `fits`, `tongue closer`, `listener city machines`, `motion landing`, `alone`. `tools/look.mjs` takes a picture of one whole page in any width, theme and language, `tools/view.mjs` of one screen.
+`PLAYWRIGHT=<playwright-core> node tools/check.mjs` tries what the pieces do. Name groups to run them side by side: `fits`, `tongue closer`, `listener city machines`, `motion landing`, `words`, `alone`, `own` (a real voice through the real engine). One part of the website alone: `landing-block landing-facts landing-voice landing-beside landing-skyline landing-cords landing-proof landing-manners landing-site`. `tools/look.mjs` takes a picture of one whole page in any width, theme and language, `tools/view.mjs` of one screen.
 
 ## The wordmark
 
@@ -104,7 +125,7 @@ Since 2026-12-31 the app is Bloodhush: name, bundle (`app.bloodhush.desktop`), c
 - 75 languages, 94 script and dialect variants, in 38 packs. A pack is 28.73 to 37.89 MiB compressed.
 - Packs: English, Russian and Ukrainian 31.85 MiB; Persian 34.16 MiB; Arabic 29.84 MiB; French and German 30.78 MiB.
 - Core: Silero VAD 1.85 MiB (hears whether someone is speaking), TinyLID 3.70 MiB (hears which of 78 languages), TinyPAR 0.68 MiB (splits paragraphs). Together 6.23 MiB.
-- v1.0.0 as Bloodhush, macOS arm64: binary 4.83 MB, disk image 2.21 MB (2,207,320 bytes, 2.11 MiB, built by GitHub Actions).
+- v1.0.0 as Bloodhush, macOS arm64: binary 4.83 MB, disk image 2.21 MB (2,207,308 bytes, built by GitHub Actions).
 - 73× real time and 125.4 MiB peak memory on an Apple M5 Max, CPU only, 59.53 s synthetic clip, 819.6 ms, 0.67% of words wrong.
 - Technical names, 7.33 s clip: 41.18% of words wrong, 5.88% with the names in the vocabulary.
 - Shortcut: right Option by default on macOS. Under 220 ms is a tap and latches recording on until the next tap. 220 ms or longer is a hold and records until release. Two taps within 320 ms count as a double tap. Escape cancels.

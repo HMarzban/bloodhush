@@ -183,6 +183,7 @@ fn execute_rewrite(
                     return Err(LEDE_ERR_IO);
                 }
             }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => return Err(LEDE_ERR_IO),
         }
     }
@@ -700,7 +701,10 @@ mod tests {
         let mut raw = Vec::new();
         let mut chunk = [0u8; 4096];
         loop {
-            let n = s.read(&mut chunk).unwrap_or(0);
+            let n = match s.read(&mut chunk) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                r => r.unwrap_or(0),
+            };
             if n == 0 {
                 break;
             }

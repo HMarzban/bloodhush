@@ -1,14 +1,11 @@
-//! Linux platform backend (CI-targeted; UNVERIFIED on real Linux hardware until tested on X11/Wayland).
+//! Linux platform backend (tried on Ubuntu 24.04 with X11 and Wayland in a virtual machine, not on a real PC).
 //!
 //! Design:
 //! - Storage: strict XDG Base Directory (`$XDG_DATA_HOME/bloodhush`, `$XDG_CACHE_HOME/bloodhush`).
 //! - Display server awareness: detects `$WAYLAND_DISPLAY` vs `$DISPLAY`.
-//! - Clipboard & paste: uses `wl-copy` on Wayland (returning `LEDE_INJECT_COPIED_WAYLAND` so the UI
-//!   shows a clean paste notice rather than silently failing) and `xclip`/`xsel` + `xdotool`
-//!   (`ctrl+shift+v` for terminals, `ctrl+v` otherwise) on X11 with clipboard restore.
+//! - Clipboard: `wl-copy` on Wayland, `xclip`/`xsel` on X11. The text stays there and the person pastes it.
 //! - Active app: queries X11 `_NET_ACTIVE_WINDOW` via `xprop` when on X11; degrades cleanly on Wayland.
-//! - WebView/Tray/Hotkeys: WebKitGTK + StatusNotifierItem + XInput2/XDG GlobalShortcuts Portal hooks
-//!   (falls back cleanly to `lede_shim_http_start` + browser/CLI toggle when GTK runtime is headless).
+//! - WebView/Tray/Hotkeys: none. The app is a page in the browser (`lede_shim_http_start`), without a global key.
 
 use core::ffi::{c_char, c_void};
 use std::io::Write;
@@ -21,8 +18,7 @@ use std::time::Duration;
 use super::PlatformOps;
 use crate::{
     LEDE_CODESIGN_UNSIGNED, LEDE_ERR_INVALID_ARG, LEDE_ERR_IO, LEDE_ERR_UNSUPPORTED,
-    LEDE_INJECT_CLIPBOARD_ONLY, LEDE_INJECT_COPIED_WAYLAND, LEDE_INJECT_FLAG_KEEP_CLIPBOARD,
-    LEDE_INJECT_FLAG_TERMINAL_SHIFT, LEDE_LOGIN_NOT_REGISTERED, LEDE_OK, LEDE_PERM_NOT_REQUIRED,
+    LEDE_INJECT_CLIPBOARD_ONLY, LEDE_INJECT_COPIED_WAYLAND, LEDE_LOGIN_NOT_REGISTERED, LEDE_OK, LEDE_PERM_NOT_REQUIRED,
     LEDE_PLATFORM_LINUX, LEDE_PLATFORM_LINUX_WAYLAND, push_json_str, write_c_string,
     write_c_string_with_needed,
 };
@@ -54,19 +50,6 @@ fn is_wayland() -> bool {
         || std::env::var("XDG_SESSION_TYPE")
             .ok()
             .is_some_and(|v| v.eq_ignore_ascii_case("wayland"))
-}
-
-fn clipboard_get_x11() -> Option<String> {
-    let out = Command::new("xclip")
-        .args(["-selection", "clipboard", "-o"])
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if out.status.success() {
-        String::from_utf8(out.stdout).ok()
-    } else {
-        None
-    }
 }
 
 fn sanitize_filter_exts(filter_ext: &str) -> Vec<String> {
@@ -258,51 +241,17 @@ impl PlatformOps for LinuxPlatform {
         LEDE_ERR_IO
     }
 
-    fn inject_text(utf8_text: &str, restore_delay_ms: u32, flags: u32) -> i32 {
-        let terminal_shift_paste = (flags & LEDE_INJECT_FLAG_TERMINAL_SHIFT) != 0;
-        let keep_clipboard = (flags & LEDE_INJECT_FLAG_KEEP_CLIPBOARD) != 0;
-        if is_wayland() {
-            if Self::clipboard_set(utf8_text) == LEDE_OK {
-                return LEDE_INJECT_COPIED_WAYLAND;
-            }
-            return LEDE_ERR_IO;
-        }
-
-        let previous = if keep_clipboard {
-            None
-        } else {
-            clipboard_get_x11()
-        };
+    /// Copies and leaves the text on the clipboard. The app lives in a browser page and has no global key here,
+    /// so the browser is in front when a dictation ends: a pressed Ctrl+V would land in it, and restoring the
+    /// old clipboard afterwards would lose the text.
+    fn inject_text(utf8_text: &str, _restore_delay_ms: u32, _flags: u32) -> i32 {
         if Self::clipboard_set(utf8_text) != LEDE_OK {
-            return LEDE_ERR_IO;
-        }
-        let combo = if terminal_shift_paste {
-            "ctrl+shift+v"
+            LEDE_ERR_IO
+        } else if is_wayland() {
+            LEDE_INJECT_COPIED_WAYLAND
         } else {
-            "ctrl+v"
-        };
-        let ok = Command::new("xdotool")
-            .args(["key", "--clearmodifiers", combo])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if !ok {
-            return LEDE_INJECT_CLIPBOARD_ONLY;
+            LEDE_INJECT_CLIPBOARD_ONLY
         }
-
-        if let Some(prev) = previous {
-            let injected = utf8_text.to_owned();
-            let delay = restore_delay_ms.max(120);
-            thread::spawn(move || {
-                thread::sleep(Duration::from_millis(delay as u64));
-                if clipboard_get_x11().as_deref() == Some(injected.as_str()) {
-                    let _ = LinuxPlatform::clipboard_set(&prev);
-                }
-            });
-        }
-        LEDE_OK
     }
 
     fn active_app_json(out: *mut c_char, out_len: usize) -> i32 {
@@ -481,5 +430,92 @@ impl PlatformOps for LinuxPlatform {
 
     fn codesign_status() -> i32 {
         LEDE_CODESIGN_UNSIGNED
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    const LOG: &str = "BLOODHUSH_TEST_LOG";
+
+    /// Runs only as the child of the test below, which gives it a PATH with stand-ins for the clipboard tools.
+    #[test]
+    fn copy_as_child() {
+        if std::env::var_os(LOG).is_some() {
+            assert_eq!(LinuxPlatform::inject_text("my words", 1, 0), LEDE_INJECT_CLIPBOARD_ONLY);
+            thread::sleep(Duration::from_millis(400)); // time for a restore that must not come
+        }
+    }
+
+    #[test]
+    fn the_text_is_copied_once_and_no_key_is_pressed() {
+        let dir = std::env::temp_dir().join(format!("bloodhush-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for tool in ["xclip", "xsel", "xdotool"] {
+            let script = format!("#!/bin/sh\necho \"{tool} $*: $(cat)\" >> \"${LOG}\"\n");
+            std::fs::write(dir.join(tool), script).unwrap();
+            std::fs::set_permissions(dir.join(tool), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let log = dir.join("log");
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "platform::linux::tests::copy_as_child"])
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
+            .env(LOG, &log)
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("XDG_SESSION_TYPE")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(status.success());
+        assert_eq!(calls, "xclip -selection clipboard: my words\n");
+    }
+
+    const DEAF: &str = "BLOODHUSH_TEST_DEAF_CLIPBOARD";
+
+    /// Runs only as the child of the next test: like the app, whose `main` is not Rust's, it starts with the default SIGPIPE.
+    #[test]
+    fn copy_to_a_tool_that_ends_at_once() {
+        let Some(careful) = std::env::var_os(DEAF) else { return };
+        unsafe extern "C" {
+            fn signal(signum: i32, handler: usize) -> usize;
+        }
+        unsafe { signal(13, 0) };
+        if careful == "1" {
+            crate::shim::ignore_sigpipe();
+        }
+        // more than a pipe holds, so the write is sure to meet the closed end
+        assert_ne!(LinuxPlatform::clipboard_set(&"my words ".repeat(40_000)), LEDE_OK);
+    }
+
+    #[test]
+    fn a_clipboard_tool_that_ends_at_once_does_not_end_the_app() {
+        use std::os::unix::process::ExitStatusExt;
+        let dir = std::env::temp_dir().join(format!("bloodhush-deaf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for tool in ["xclip", "xsel"] {
+            std::fs::write(dir.join(tool), "#!/bin/sh\nexit 1\n").unwrap();
+            std::fs::set_permissions(dir.join(tool), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let run = |careful: &str| {
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "platform::linux::tests::copy_to_a_tool_that_ends_at_once"])
+                .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
+                .env(DEAF, careful)
+                .env_remove("WAYLAND_DISPLAY")
+                .env_remove("XDG_SESSION_TYPE")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .status()
+                .unwrap()
+        };
+        let (before, now) = (run("0"), run("1"));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(before.signal(), Some(13), "this is what ended the app");
+        assert!(now.success());
     }
 }

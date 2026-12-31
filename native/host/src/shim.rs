@@ -107,6 +107,8 @@ pub unsafe extern "C" fn lede_internal_push_ipc(
             q.push_back(s.to_owned());
         }
     }
+    // The page's message is no event for the window system: without this it waits for the next key or mouse movement
+    platform::wake_main_loop();
 }
 
 #[unsafe(no_mangle)]
@@ -175,6 +177,18 @@ pub extern "C" fn lede_shim_monotonic_sec() -> f64 {
     monotonic_elapsed_sec()
 }
 
+/// A program that ends before it has read everything, for example a clipboard tool, must not end the app: the write
+/// fails instead. Rust does this for its own programs, but here `main` belongs to Blood.
+#[cfg(unix)]
+pub(crate) fn ignore_sigpipe() {
+    unsafe extern "C" {
+        fn signal(signum: i32, handler: usize) -> usize;
+    }
+    const SIGPIPE: i32 = 13;
+    const SIG_IGN: usize = 1;
+    unsafe { signal(SIGPIPE, SIG_IGN) };
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lede_shim_init(
     app_id: *const c_char,
@@ -185,6 +199,8 @@ pub unsafe extern "C" fn lede_shim_init(
         .unwrap_or("app.bloodhush.desktop")
         .to_owned();
     let ui_dir_s = cstr_to_str(ui_dir).unwrap_or("").to_owned();
+    #[cfg(unix)]
+    ignore_sigpipe();
 
     let queues = Arc::new(ShimQueues {
         ipc_inbox: Arc::new(Mutex::new(VecDeque::new())),
@@ -297,7 +313,12 @@ pub unsafe extern "C" fn lede_shim_app_cache_dir(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lede_shim_perm_status(_ctx: *mut LedeShimCtx, perm_kind: i32) -> i32 {
-    platform::perm_status(perm_kind)
+    let answer = platform::perm_status(perm_kind);
+    #[cfg(target_os = "macos")]
+    if perm_kind == crate::LEDE_PERM_MIC {
+        return crate::audio::mic_permission(answer);
+    }
+    answer
 }
 
 #[unsafe(no_mangle)]
@@ -1742,7 +1763,7 @@ mod tests {
         unsafe {
             for kind in 0..=3 {
                 let st = lede_shim_perm_status(core::ptr::null_mut(), kind);
-                assert!((0..=3).contains(&st), "unexpected perm_status({kind})={st}");
+                assert!((0..=4).contains(&st), "unexpected perm_status({kind})={st}");
             }
             let dir_n = lede_shim_app_data_dir(
                 core::ptr::null_mut(),
@@ -1869,6 +1890,18 @@ mod tests {
             elapsed < Duration::from_millis(500),
             "headless pump_events took {elapsed:?} instead of waking on wake_main_loop()"
         );
+
+        // A request of the page wakes it too
+        let queues = unsafe { (*ctx).queues_raw } as usize;
+        let page = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(30));
+            unsafe { lede_internal_push_ipc(queues as *mut c_void, c"{}".as_ptr(), 2) };
+        });
+        let t0 = std::time::Instant::now();
+        assert_eq!(unsafe { lede_shim_pump_events(ctx, 5000) }, 0);
+        let elapsed = t0.elapsed();
+        page.join().unwrap();
+        assert!(elapsed < Duration::from_millis(500), "a request of the page waited {elapsed:?}");
 
         // 2. On macOS, verify headless CFRunLoop pump executes scheduled RunLoop timers
         //    (the same CFRunLoop kCFRunLoopDefaultMode pump that services dispatch_get_main_queue()).

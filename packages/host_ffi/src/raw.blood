@@ -8,6 +8,8 @@ pub const LEDE_INJECT_CLIPBOARD_ONLY: i32 = 1i32
 pub const LEDE_INJECT_COPIED_ELEVATED: i32 = 2i32
 pub const LEDE_INJECT_COPIED_WAYLAND: i32 = 3i32
 pub const LEDE_INJECT_SECURE_INPUT: i32 = 5i32
+pub const LEDE_INJECT_TRIED: i32 = 6i32
+pub const LEDE_INJECT_OWN_WINDOW: i32 = 7i32
 pub const LEDE_INJECT_FLAG_TERMINAL_SHIFT: u32 = 1u32
 pub const LEDE_INJECT_FLAG_KEEP_CLIPBOARD: u32 = 2u32
 pub const LEDE_ERR_INVALID_ARG: i32 = -1i32
@@ -37,6 +39,7 @@ pub const LEDE_PERM_UNKNOWN: i32 = 0i32
 pub const LEDE_PERM_GRANTED: i32 = 1i32
 pub const LEDE_PERM_DENIED: i32 = 2i32
 pub const LEDE_PERM_NOT_REQUIRED: i32 = 3i32
+pub const LEDE_PERM_CHOSEN_APPS: i32 = 4i32
 
 // ---- WebView targets ----
 pub const LEDE_TARGET_ALL: i32 = 0i32

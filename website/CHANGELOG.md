@@ -2,6 +2,35 @@
 
 ## [Unreleased]
 
+## [1.0.1] - 2027-01-01
+
+The page is built again, on the grid and in the manner of blood-lang.org.
+
+### Added
+- "At work": the app filmed in one take at real speed, dark and light, with a ruler that shows how long the key is held and when the text is there.
+- "Tested, and not yet": every test of 1.0.1, everything nobody has tried and everything known to fail, one mark each. The first screen says "days old" and leads there.
+- A comparison of size, price and account with other dictation apps, from their own pages, with sources and what they do better.
+- Your words turned as a solid while you speak, with the six corrections the engine really made.
+- Four packages of Blood code with cords to what they declare. A tower for every language pack. One sentence in five places.
+- For search engines and language models: all words in plain HTML, structured data, `llms.txt`, `robots.txt`, a sitemap and a share card.
+- "hold still" stops all motion. A phone sends the page to your Mac instead of loading a file it cannot open.
+
+### Changed
+- The first line says what the app is.
+- Text appears after 25 KB instead of 335 KB: the fonts are files of their own.
+- What leaves the Mac is a table, and the steps to open the app name the buttons of macOS.
+
+### Fixed
+- Safari 18 on macOS 15: the tabs of "measured" and "places" are there on every load, and a page loaded again at one of its sections is drawn at once.
+- What "your voice" heard can be scrolled, and shows that there is more above.
+
 ## [1.0.0] - 2026-12-31
 
-The first public release. See the [main changelog](../CHANGELOG.md).
+The first public release. See the [main changelog](../CHANGELOG.md). What this part contains:
+
+- One page, generated from [`design/instruments/`](../design/instruments/README.md).
+- It is about two facts: the app is written in Blood, and it hears with TinyASR.
+- "Say it yourself": TinyASR as WebAssembly writes down your own words in the page. The sound does not leave it. The model (33.7 MiB) is loaded only after a click.
+- Pictures you can touch: the red block, a recorded run of the engine, and the eight packages at their true size.
+- Sample sentences follow the language of your browser, and you can choose another.
+- Download links for Mac and Linux. The page says that Windows is not ready.

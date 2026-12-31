@@ -390,7 +390,7 @@
     gap: 2px;
     max-block-size: calc(100vh - 230px);
     min-block-size: 200px;
-    overflow-y: auto;
+    overflow: hidden auto;
   }
   .history-row {
     display: flex;
@@ -402,6 +402,7 @@
     text-align: start;
     transition: background-color var(--dur-tactile) ease;
   }
+  .history-row > * { max-inline-size: 100%; } /* the WebKit of macOS 15 lets a long line run out of the button */
   .history-row:hover { background: var(--bg-hover); }
   .history-row[aria-selected="true"] { background: var(--bg-active); }
   .history-row:focus-visible { outline-offset: -2px; }
@@ -561,6 +562,9 @@
     position: relative;
     display: grid;
     place-items: center;
+    /* a grid in a button's flex column is not stretched by the WebKit of macOS 15 */
+    align-self: stretch;
+    inline-size: 100%;
     block-size: 88px;
     overflow: hidden;
     border-radius: 6px;
@@ -782,15 +786,27 @@
   /* --- Settings: permissions --- */
   .perm-helper {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     justify-content: space-between;
     flex-wrap: wrap;
-    gap: 6px 12px;
-    padding: 8px 10px;
+    gap: 8px 12px;
+    padding: 9px 10px;
     border-radius: var(--radius-sm);
     background: var(--bg-subtle);
     color: var(--ink-body);
     font-size: var(--text-xs);
+  }
+  .perm-helper-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    flex: 1 1 240px;
+    min-inline-size: 0;
+  }
+  .perm-helper-sub {
+    color: var(--ink-secondary);
+    font-size: var(--text-2xs);
+    line-height: 1.45;
   }
   .perm-listening {
     display: inline-flex;
@@ -1049,6 +1065,7 @@
     min-block-size: calc(44px * var(--density-scale));
     padding: calc(11px * var(--density-scale)) 16px;
   }
+  .pack-error { color: var(--color-danger-ink); }
   .pack-row > :first-child {
     flex: 1;
     min-inline-size: 0;

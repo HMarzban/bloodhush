@@ -75,12 +75,12 @@
     };
 
     const heard = (json) => {
-      const final = []; let guess = null;
+      const final = [], began = []; let guess = null, open = [];
       for (const e of JSON.parse(json)) {
-        if (e.type === "commit") for (const w of e.words) { final.push(w.text); run.text += (run.text && !w.join ? " " : "") + w.text; }
-        if (e.type === "partial") guess = [...e.open, ...e.tail].map((w) => w.text);
+        if (e.type === "commit") for (const w of e.words) { final.push(w.text); began.push(w.start * 1000); run.text += (run.text && !w.join ? " " : "") + w.text; }
+        if (e.type === "partial") { const all = [...e.open, ...e.tail]; guess = all.map((w) => w.text); open = all.map((w) => w.start * 1000); }
       }
-      if (final.length || guess) postMessage({ id: run.id, final, guess: guess || [] });
+      if (final.length || guess) postMessage({ id: run.id, final, guess: guess || [], began, open });
     };
     const timed = (f) => { const t = performance.now(), p = f(); run.busy += performance.now() - t; heard(read(p)); };
     const push = (pcm) => {
@@ -185,7 +185,7 @@
       if (data.ready) { URL.revokeObjectURL(src); return ready(engine); }
       const r = waiting.get(data.id); if (!r) return;
       if (data.fed) r.fed.shift().ok();
-      if (data.final) { r.final.push(...data.final); r.on({ final: r.final.slice(), guess: data.guess }); }
+      if (data.final) { r.final.push(...data.final); (r.began ||= []).push(...data.began); r.on({ final: r.final.slice(), guess: data.guess, times: [...r.began, ...data.open] }); }
       if (data.stats) { engine.stats = data.stats; waiting.delete(r.id); shut(r); r.ok(data.text); }
     };
     worker.postMessage({ load: { base: home, pack, vad: VAD, lang } });

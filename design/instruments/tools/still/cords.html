@@ -1,0 +1,86 @@
+<div data-still>
+<h3>files</h3>
+<p>saves your settings. store declares files. nothing else.</p>
+<pre class="code"><code>// packages/core_store/package.blood
+Package {
+    name: "core_store"
+    caps: [.Fs]
+    ..
+}
+
+// packages/core_store/src/store.blood:105
+pub fn atomic_write_text(dest_path: str, content: str) needs { std.sys.Fs } fails { StoreError } {
+    ..
+    let tmp_path = "${dest_path}.tmp"
+    std.sys.Fs.write(tmp_path, std.bytes.of_str(content)) catch {
+        e =&gt; fail map_io_err(tmp_path, e)
+    }
+    std.sys.Fs.rename(tmp_path, dest_path) catch {
+        e =&gt; fail map_io_err(dest_path, e)
+    }
+}</code></pre>
+<h3>clock</h3>
+<p>times how long your text takes to land. core declares files and the clock. this function needs both.</p>
+<pre class="code"><code>// packages/lede_core/package.blood
+Package {
+    name: "lede_core"
+    caps: [.Fs, .Clock]
+    ..
+}
+
+// packages/lede_core/src/controller.blood:1744
+priv fn finalize_dictation_commit(
+    mut ctrl: LedeController,
+    move payload: CommitPayload,
+    now_ms: u64,
+) -&gt; str needs { std.sys.Fs, std.sys.Clock, DesktopHost } {
+    ..
+    let now_ns = std.sys.Clock.now()
+    let commit_latency_ms = if now_ns &gt;= payload.commit_started_ns {
+        (now_ns - payload.commit_started_ns) / 1_000_000u64
+    } else {
+        0u64
+    }
+    ..
+}</code></pre>
+<h3>check</h3>
+<p>refuses a damaged language file. it needs nothing. models declares nothing. it only gets the bytes.</p>
+<pre class="code"><code>// packages/core_models/package.blood
+Package {
+    name: "core_models"
+    caps: []
+    ..
+}
+
+// packages/core_models/src/catalog.blood:777
+pub fn verify_sha256(gz_bytes: [u8], expected_hex: str) fails { ModelError } {
+    if gz_bytes.len == 0u64 {
+        fail ModelError.EmptyPayload
+    }
+    let expected = std.text.ascii_lower_str(expected_hex.trim())
+    let actual = sha256_hex(gz_bytes)
+    if actual != expected {
+        fail ModelError.ModelCorrupt { expected_sha256: expected, actual_sha256: actual }
+    }
+}</code></pre>
+<h3>full stop</h3>
+<p>drops the full stop in the code editor. it needs nothing. context declares nothing. text goes in, text comes out.</p>
+<pre class="code"><code>// packages/core_context/package.blood
+Package {
+    name: "core_context"
+    caps: []
+    ..
+}
+
+// packages/core_context/src/context.blood:803
+priv fn strip_trailing_single_period(text: str) -&gt; str {
+    let trimmed = text.trim()
+    let n = trimmed.len()
+    if n == 0u64 { return trimmed }
+    if trimmed.ends_with(".") &amp;&amp; !trimmed.ends_with("..") {
+        return trimmed[0u64..n - 1u64].trim()
+    }
+    trimmed
+}</code></pre>
+<p>14,593 lines of Blood. microphone, windows and download are 11,554 more in Rust and Objective-C.</p>
+</div>

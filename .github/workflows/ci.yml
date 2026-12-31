@@ -41,7 +41,7 @@ jobs:
             node --check "$f"
           done
           python3 design/instruments/tools/bundle.py
-          git diff --exit-code -- website/index.html
+          git diff --exit-code -- website/index.html website/fonts
 
       - name: Verify static C ABI contract
         run: python3 scripts/verify-abi.py
@@ -212,6 +212,9 @@ jobs:
             echo "Unexpected GTK/WebKit dependency found in out/bloodhush" >&2
             exit 1
           fi
+
+      - name: Open the app twice, ask it as another user, quit it
+        run: bash tests/linux/check.sh out/bloodhush
 
       - name: Verify --doctor --plain is 7-bit ASCII and read-only
         run: |

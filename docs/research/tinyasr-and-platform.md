@@ -1,5 +1,7 @@
 # TinyASR Engine, WhisperAI-Class Feature Parity & Cross-Platform Shim Specification
 
+> **History.** Written before 1.0.0 and not kept up to date. [What is current](../README.md).
+
 > **Document Status:** Authoritative Wave 0 Engineering Spec
 > **Verified Upstream Source:** `github.com/dkaraush/tinyasr` (`main` @ commit `c2e03f26442ab2e4b9e14c3919a85eede2f86d84`, 2026-12-29, Apache-2.0)
 > **Model Registry:** `https://huggingface.co/TelegramMessenger/TinyASR` (Apache-2.0; Silero VAD MIT)

@@ -352,6 +352,7 @@ fn run_download_job(
                 total_written += n as u64;
                 job.bytes_downloaded.store(total_written, Ordering::Release);
             }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => {
                 drop(file);
                 let _ = fs::remove_file(&part_path);

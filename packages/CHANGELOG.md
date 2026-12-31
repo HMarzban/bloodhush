@@ -2,6 +2,40 @@
 
 ## [Unreleased]
 
+## [1.0.1] - 2027-01-01
+
+### Fixed
+
+- `core_store`: a history that could not be read at the start is not written over in that session, so deleting one text can no longer take the others with it. A text that cannot be deleted stays in the list.
+- `core_store`: `delete_term` and `delete_snippet` remove `settings.json.corrupt*`, which still held them.
+- `core_store`: `delete_transcript` also removes the safety copies `history.ndjson.corrupt*`. Before, a deleted text stayed readable there.
+- `lede_core`: a dictation without words is not stored and says "No words were heard". `dictation.final` carries `durationMs`, so that the page need not guess the length.
+- `lede_core`: a note keeps the floating display open for 6 seconds instead of 1.2.
+- `lede_core`: when a dictation starts while the finished card is still up, that card is hidden first, so that the new one does not jump sideways.
+- `lede_core`: in the Menu Bar style a notice puts the error sign into the menu bar, because no display can show it.
+- `lede_core`, `host_ffi`: a permission that arrives while the key is held no longer starts the key listener anew before the dictation ends, and starting it again keeps the held modifiers. Before, letting go was missed and the recording went on.
+- `core_protocol`: `PermissionState.ChosenApps`; the snapshot says whether a text was ever pasted (`hasPasted`), so that the page can tell "lost" from "never given".
+- `host_ffi`: notices for a text that waits on the clipboard say what to press and where to change it.
+- `lede_app`: `--doctor` says whose permissions it shows.
+- `lede_core`: `permissions.refresh` looks at the permissions right away, and opening System Settings starts the quick checks again.
+- `lede_core`: Paste Last says when the text could only be copied.
+- `lede_app`: opening Bloodhush while it runs in the browser opens its page again. Before, nothing happened, and after closing the page the app could not be reached. The page keeps its address over a restart when the port is free (`ui.port` in the data folder).
+- `lede_core`: `app.quit` ends the app. Every way to quit ends a running dictation first and saves it, without waiting for the rewriting model and without pasting. When it cannot be saved, the app stays open, and a Quit that comes two seconds or more after the last one ends it. The first Quit during the transcription of a recording is refused too. `app.quit` answers with the reason; for Quit from the menu bar or the keyboard the page gets `app.quit_refused`.
+- `lede_core`: with a full disk, a finished download stayed at "Verifying..." for ever. Now it ends with "The disk is full" and can be tried again. This was wrong on the Mac too.
+- `lede_core`: a dictation or a recording that could not be written to History says "Not saved to History". Before, the page listed it, and it was gone after a restart.
+- `core_store`: `history.ndjson` and `settings.json` with a cut letter, zero bytes or a cut line no longer stop the start. Of the history only the unreadable part is skipped, also when 1.0.0 wrote a good record behind a cut one, and a new record always gets its own line. The damaged file stays beside the new one as `.corrupt`, once.
+- `core_store`: a record cut off by a full disk is taken out of `history.ndjson` again. Before, the next record was lost with it.
+- `core_protocol`: the snapshot says whether keys work in other apps (`globalShortcuts`; true on the Mac only). `--doctor` no longer calls the Wayland shortcut portal available.
+- `host_ffi`: when the text could not be copied, the notice says so and names the missing tool (`xclip` or `wl-clipboard`). Before, it said "Copied to clipboard". Notices on Linux no longer ask for a macOS permission.
+
 ## [1.0.0] - 2026-12-31
 
-The first public release. See the [main changelog](../CHANGELOG.md).
+The first public release. See the [main changelog](../CHANGELOG.md). What this part contains:
+
+- Eight packages in Blood 0.0.28, without `std.Unsafe`: protocol, shortcuts, text cleanup, model catalog, storage, control, native bindings, and the app itself. 114 tests, also run with ASan.
+- `core_shortcuts`: hold, tap, double tap and chords, with a check for keys the system already uses.
+- `core_context`: six profiles, dictionary, snippets, and export to text, Markdown, SRT, VTT and JSON.
+- `core_models`: 41 model files with their SHA-256 values. A file is checked before it is unpacked.
+- `lede_core`: one JSON-RPC controller for the window, the floating display and the tests.
+- `lede_app`: only one copy of the app runs at a time. `--doctor` reads and never writes. Data of the former name, Lede, moves along on the first real start.
+- A failed download names its cause instead of an error number.

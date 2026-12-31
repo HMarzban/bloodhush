@@ -1,5 +1,7 @@
 # Blood Design System Extraction & TinyASR v10 UI Alignment Spec
 
+> **History.** Written before 1.0.0 and not kept up to date. [What is current](../README.md).
+
 > **Source Verified Live:** `https://blood-lang.org/` (`assets/Home.9035b995e687.css`, 192,451 bytes; inspected 2026-12-30)
 > **Purpose:** Adopt Blood's authentic visual language ("Printed Monospace Sheet / Redacted Dossier") across our desktop dictation studio (`ui/`), while keeping app **name, logo, and banner strictly modular** for final user sign-off and exposing **100% of TinyASR v10's 75 languages, script/dialect variants, and inference controls**.
 

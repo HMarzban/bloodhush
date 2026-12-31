@@ -80,7 +80,24 @@ pub unsafe extern "C" fn lede_internal_push_audio_16k(
     }
     let proc = &mut *(user_ctx as *mut CaptureProcessor);
     let slice = core::slice::from_raw_parts(samples, count);
+    if !MIC_HEARD.load(Ordering::Relaxed) && slice.iter().any(|&s| s != 0.0) {
+        MIC_HEARD.store(true, Ordering::Relaxed);
+    }
     proc.process_16k_slice(slice, crate::shim::monotonic_elapsed_ms());
+}
+
+/// Without permission macOS delivers only zeros, so one other sample proves it.
+#[cfg(target_os = "macos")]
+static MIC_HEARD: AtomicBool = AtomicBool::new(false);
+
+/// When macOS asks for the microphone during a dictation, its answer for this process stays "not asked yet" until the
+/// next start (27.3), although sound arrives. The sound decides then.
+#[cfg(target_os = "macos")]
+pub fn mic_permission(answer: i32) -> i32 {
+    if answer == crate::LEDE_PERM_UNKNOWN && MIC_HEARD.load(Ordering::Relaxed) {
+        return crate::LEDE_PERM_GRANTED;
+    }
+    answer
 }
 
 /* ---- Pure-Rust Microphone Descriptor & Ranking Policy ---- */
@@ -1263,11 +1280,27 @@ mod tests {
                 0,
                 (&mut proc as *mut CaptureProcessor).cast(),
             );
+            // Zeros are what an app without permission gets
+            let mut other = CaptureProcessor::new(
+                Arc::new(SpscRing::new()),
+                Arc::new(AtomicLevels::new()),
+                Arc::new(CaptureHealth::new()),
+                16_000,
+                1,
+            );
+            lede_internal_push_audio_16k(
+                [0.0f32; 512].as_ptr(),
+                512,
+                (&mut other as *mut CaptureProcessor).cast(),
+            );
+            assert_eq!(mic_permission(crate::LEDE_PERM_UNKNOWN), crate::LEDE_PERM_UNKNOWN);
             lede_internal_push_audio_16k(
                 tone.as_ptr(),
                 tone.len(),
                 (&mut proc as *mut CaptureProcessor).cast(),
             );
+            assert_eq!(mic_permission(crate::LEDE_PERM_UNKNOWN), crate::LEDE_PERM_GRANTED);
+            assert_eq!(mic_permission(crate::LEDE_PERM_DENIED), crate::LEDE_PERM_DENIED);
         }
         #[cfg(not(target_os = "macos"))]
         proc.process_16k_slice(&tone, 1_032);

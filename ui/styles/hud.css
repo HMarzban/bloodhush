@@ -19,6 +19,10 @@
     align-items: flex-start;
     padding-block-start: 0;
   }
+  body.hud-window[data-hud-preset="kinetic-orb"] {
+    align-items: flex-end;
+    justify-content: flex-end;
+  }
 
   .hud-surface {
     background: var(--hud-bg-opaque);
@@ -53,15 +57,34 @@
     font-family: var(--font-mono, "SF Mono", ui-monospace, Menlo, monospace);
     font-variant-numeric: tabular-nums lining-nums;
   }
-  /* The overlay window leaves a 12px margin around the HUD: keep shadows inside it so they never cut off square */
+  /* The overlay window leaves a 12px margin around the HUD: keep shadows inside it so they never cut off square.
+     Also decouple --hud-avail from the current NSPanel width so dynamic drawers/notices measure their true
+     intrinsic width and trigger a clean horizontal resize instead of clamping into a skinny vertical column. */
   body.hud-window .hud-root {
+    --hud-avail: 560px;
     --hud-drop: 0 2px 10px rgba(0, 0, 0, 0.32);
     --hud-shadow: 0 2px 10px rgba(0, 0, 0, 0.32), var(--specular-strong);
   }
+  body.hud-window .hud-root:not([data-preset="notch-island"]) {
+    flex-shrink: 0;
+    inline-size: max-content;
+    max-inline-size: none;
+  }
+  body.hud-window .hud-root[data-preset="caption-bar"] { --hud-avail: 740px; }
+  body.hud-window .hud-root[data-preset="studio-dock"] { --hud-avail: 496px; }
+  body.hud-window .hud-root[data-preset="kinetic-orb"] {
+    --hud-avail: 468px;
+    flex-direction: column-reverse;
+    align-items: flex-end;
+  }
+  /* The window is fixed to the right edge of the screen in every language: the orb must stay there too */
+  [dir="rtl"] body.hud-window[data-hud-preset="kinetic-orb"] { justify-content: flex-start; }
+  [dir="rtl"] body.hud-window .hud-root[data-preset="kinetic-orb"] { align-items: flex-start; }
+  [dir="rtl"] body.hud-window .hud-root[data-preset="kinetic-orb"] .hud-preset-orb-wrap { flex-direction: row; }
 
-  /* Resolve widths against the Studio live stage when there is one; hud.html has no container, so cqi = viewport */
+  /* Resolve widths against the Studio live stage when there is one (preview only) */
   @supports (inline-size: 1cqi) {
-    .hud-root { --hud-avail: 100cqi; }
+    .hud-root[data-preview="true"] { --hud-avail: 100cqi; }
   }
 
   /* Theme palettes. Kept above the Custom HUD block: both have the same specificity, so its accent and blur still win. */
@@ -524,18 +547,21 @@
     from { inline-size: 340px; }
   }
 
-  /* Dormant: a 204 x 34 capsule that drops open on hover or focus */
+  /* Dormant: a 204 x 34 capsule that drops open under the pointer or on keyboard focus. The display never is the key window,
+     so WebKit does not follow the pointer there and :hover sticks after a click: presets.js sets data-notch-hover instead.
+     No shadow at rest, the window is as small as the shape and would cut it off. */
   .hud-preset-notch[data-notch-state="dormant"] {
     inline-size: 204px;
     min-block-size: 34px;
     padding-block: 6px;
     padding-inline: 14px;
     border-radius: 0 0 15px 15px;
-    transition: inline-size 340ms var(--hud-spring);
+    box-shadow: none;
+    transition: inline-size 340ms var(--hud-spring), box-shadow 180ms ease;
   }
-  .hud-preset-notch[data-notch-state="dormant"]:hover,
-  .hud-preset-notch[data-notch-state="dormant"]:focus-within {
+  :is([data-notch-hover] .hud-preset-notch, [data-preview] .hud-preset-notch:hover, .hud-preset-notch:has(:focus-visible))[data-notch-state="dormant"] {
     inline-size: 236px;
+    box-shadow: var(--hud-drop);
   }
   .hud-notch-dormant-row {
     display: flex;
@@ -560,17 +586,28 @@
     opacity: 0;
     transition: grid-template-rows 340ms var(--hud-spring), opacity 180ms ease;
   }
-  .hud-preset-notch:hover .hud-notch-reveal,
-  .hud-preset-notch:focus-within .hud-notch-reveal {
+  :is([data-notch-hover] .hud-preset-notch, [data-preview] .hud-preset-notch:hover, .hud-preset-notch:has(:focus-visible)) .hud-notch-reveal {
     grid-template-rows: 1fr;
     opacity: 1;
   }
   .hud-notch-reveal-inner {
     display: flex;
+    align-items: center;
     justify-content: center;
+    gap: 4px;
     min-block-size: 0;
     min-inline-size: 0;
     overflow: hidden;
+  }
+  .hud-notch-hide-btn {
+    inline-size: 22px;
+    block-size: 22px;
+    background: var(--bg-hover);
+    color: var(--ink-secondary);
+  }
+  .hud-notch-hide-btn:hover {
+    background: var(--bg-active);
+    color: var(--ink-primary);
   }
   .hud-notch-quick-pill {
     display: inline-flex;
@@ -775,6 +812,17 @@
     align-items: center;
     gap: 10px;
     max-inline-size: calc(var(--hud-avail) - 24px);
+    padding-block-end: 6px;
+  }
+  body.hud-window .hud-root[data-preset="kinetic-orb"] .hud-preset-orb-wrap {
+    flex-direction: row-reverse;
+  }
+  .hud-orb-shell {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
   }
   .hud-preset-orb {
     position: relative;
@@ -792,6 +840,40 @@
   button.hud-preset-orb { padding: 0; color: inherit; font: inherit; }
   .hud-preset-orb:hover {
     transform: scale(1.02);
+  }
+  .hud-orb-close {
+    position: absolute;
+    inset-block-start: -2px;
+    inset-inline-end: -2px;
+    z-index: 4;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 20px;
+    block-size: 20px;
+    padding: 0;
+    border-radius: 50%;
+    background: var(--hud-bg-opaque);
+    border: 1px solid var(--hud-border);
+    color: var(--ink-secondary);
+    box-shadow: var(--hud-drop);
+    cursor: pointer;
+    opacity: 0;
+    transform: scale(0.86);
+    transition:
+      opacity var(--dur-fast) ease,
+      transform var(--dur-tactile) var(--ease-out-expo),
+      background-color var(--dur-tactile) ease,
+      color var(--dur-tactile) ease;
+  }
+  .hud-orb-shell:hover .hud-orb-close,
+  .hud-orb-shell:focus-within .hud-orb-close {
+    opacity: 1;
+    transform: scale(1);
+  }
+  .hud-orb-close:hover {
+    background: var(--bg-active);
+    color: var(--ink-primary);
   }
   .hud-orb-canvas {
     position: absolute;
@@ -819,6 +901,8 @@
   .hud-orb-lang {
     position: absolute;
     inset-block-end: -5px;
+    inset-inline-start: 50%;
+    transform: translateX(-50%);
     z-index: 3;
     padding-block: 1px;
     padding-inline: 7px;
@@ -832,6 +916,17 @@
     direction: ltr;
     unicode-bidi: isolate;
   }
+  [dir="rtl"] .hud-orb-lang {
+    transform: translateX(50%);
+  }
+  button.hud-orb-lang {
+    cursor: pointer;
+    transition: background-color var(--dur-tactile) ease, color var(--dur-tactile) ease;
+  }
+  button.hud-orb-lang:hover {
+    background: var(--bg-active);
+    color: var(--ink-primary);
+  }
   .hud-orb-drawer {
     border-radius: 14px;
     border: 1px solid var(--hud-border);
@@ -841,21 +936,11 @@
     flex-direction: column;
     gap: 5px;
     min-inline-size: 0;
-    max-inline-size: min(360px, calc(var(--hud-avail) - 120px));
-    opacity: 0;
-    transform: translateX(-6px) scale(0.97);
-    pointer-events: none;
+    max-inline-size: min(350px, calc(var(--hud-avail) - 116px));
     transition: opacity var(--dur-fast) ease, transform var(--dur-morph) var(--ease-out-expo);
   }
-  [dir="rtl"] .hud-orb-drawer {
-    transform: translateX(6px) scale(0.97);
-  }
-  .hud-preset-orb-wrap:hover .hud-orb-drawer,
-  .hud-preset-orb-wrap:focus-within .hud-orb-drawer,
-  .hud-preset-orb-wrap .hud-orb-drawer.is-open {
-    opacity: 1;
-    transform: none;
-    pointer-events: auto;
+  .hud-orb-drawer:not(.is-open) {
+    display: none;
   }
   .hud-orb-drawer-row {
     display: flex;
@@ -1004,7 +1089,10 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    max-inline-size: min(520px, calc(var(--hud-avail) - 24px));
+    box-sizing: border-box;
+    inline-size: max-content;
+    max-inline-size: min(468px, calc(var(--hud-avail) - 24px));
+    min-inline-size: 0;
     padding-block: 6px;
     padding-inline: 12px 7px;
     border-radius: 12px;
@@ -1014,8 +1102,16 @@
     font-size: var(--text-xs);
     line-height: 1.4;
     box-shadow: var(--hud-shadow);
+    overflow: hidden;
+  }
+  .hud-notice-banner > .ui-prose,
+  .hud-error-banner > .ui-prose {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
   }
   .hud-notice-banner > svg { color: var(--color-warning-ink); flex-shrink: 0; }
+  .hud-error-banner > svg { color: var(--color-danger-ink); flex-shrink: 0; }
   .hud-root[data-preset="notch-island"] .hud-notice-banner {
     max-inline-size: min(536px, calc(var(--hud-avail) - 24px));
     padding-block: 4px;
@@ -1029,7 +1125,6 @@
     white-space: nowrap;
   }
   .hud-error-banner { border-color: var(--color-accent-rule); }
-  .hud-error-banner > svg { color: var(--color-danger-ink); }
   .hud-error-cta {
     display: inline-flex;
     align-items: center;

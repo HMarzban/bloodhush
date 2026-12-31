@@ -1,5 +1,7 @@
 # Blood Language Feasibility & Architecture Specification
 
+> **History.** Written before 1.0.0 and not kept up to date. [What is current](../README.md).
+
 **Status:** Empirically Verified (`blood 0.0.28`, `#43475fb3`, store vintage `#b6a0044a`)  
 **Upstream Source:** [blood-lang.org](https://blood-lang.org) · [github.com/anomalyco/blood](https://github.com/anomalyco/blood) (MIT, 25.5k stars, active pre-alpha; `v0.0.28` published `2026-12-30T09:29:24Z`)  
 **Host Probe Environment:** macOS 27.3.1 (`Darwin arm64`, Apple Silicon), Apple Clang 21.0.0, Xcode CLT, `rustc 1.101.0`

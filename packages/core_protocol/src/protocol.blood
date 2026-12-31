@@ -165,6 +165,11 @@ pub fn is_loopback_http_url(url: str) -> bool {
     true
 }
 
+/// Only the Mac has a listener for keys so far (`hotkey_start` in `native/host/src/platform/`).
+pub fn has_global_shortcuts(platform: Platform) -> bool {
+    platform is Platform.Macos
+}
+
 /// Canonical supported audio/media file extensions (without leading dots) for each platform.
 /// Mirrors `SUPPORTED_MEDIA_EXTENSIONS` in `native/host/src/media.rs`.
 pub fn supported_media_extensions_for_platform(platform: Platform) -> Vec<str> {
@@ -467,6 +472,8 @@ pub struct VoiceSnippet {
 @derive(std.Json, Eq, Copy, Show)
 pub enum PermissionState {
     @std.Json(rename_all: "snake_case") Granted
+    /// macOS 27.3 "Choose Apps": pasting works in the apps on its list, and the app cannot read which ones those are.
+    ChosenApps
     Denied
     NotDetermined
     NotRequired
@@ -568,6 +575,10 @@ pub struct AppStateSnapshot {
     pub audio: AudioSnapshot = AudioSnapshot {}
     pub supported_media_extensions: Vec<str> = []
     pub native_earcons: bool = false
+    /// Whether a key works while another app is in front. Without it, dictation starts with the button.
+    pub global_shortcuts: bool = false
+    /// Whether a text was ever pasted. Without the permission now, macOS took it back, as it does after an update.
+    pub has_pasted: bool = false
 }
 
 pub fn AppStateSnapshot.initial(platform: Platform) -> AppStateSnapshot {
@@ -598,7 +609,7 @@ pub fn AppStateSnapshot.initial(platform: Platform) -> AppStateSnapshot {
             accessibility: PermissionState.NotRequired
             input_monitoring: PermissionState.NotRequired
             system_audio: PermissionState.Available
-            wayland_global_shortcuts: PermissionState.Available
+            wayland_global_shortcuts: PermissionState.NotApplicable
         }
     }
     AppStateSnapshot {
@@ -606,6 +617,7 @@ pub fn AppStateSnapshot.initial(platform: Platform) -> AppStateSnapshot {
         permissions: perms
         supported_media_extensions: supported_media_extensions_for_platform(platform)
         native_earcons: platform is Platform.Macos
+        global_shortcuts: has_global_shortcuts(platform)
     }
 }
 

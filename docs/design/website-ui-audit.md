@@ -1,5 +1,7 @@
 # Website Visual & UX Audit (`website/`)
 
+> **History.** Written before 1.0.0 and not kept up to date. [What is current](../README.md).
+
 - **Date:** 2026-12-30
 - **Scope:** Full-page headless Chrome audit of `website/` (`index.html`, `styles.css`, `brand.js`, `data.js`, `app.js`) across Desktop `1440×900` (Dark + Light, Hero + Sections `01`–`07`) and Mobile `390×844` (Dark + Light).
 - **Benchmark:** Blood-ecosystem launch sites (`blood-lang.org`, `blouncher.vlad.wf`, `bloodytorch.github.io`, `hemoglobin.io`, `bloodparse.dev`, `heves.si/mri`) + WCAG 2.2 AA (`>= 4.5:1` body/UI text, `>= 3.0:1` large text/graphics).

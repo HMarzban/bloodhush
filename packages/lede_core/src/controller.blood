@@ -48,6 +48,7 @@ pub struct DictationFinalEvent {
     pub rtl: bool
     pub word_count: u64
     pub injected: bool
+    pub duration_ms: u64
     pub commit_latency_ms: u64 = 0u64
     pub words: Vec<core_protocol.WordTimestamp> = []
     @std.Json(omit_empty: true) pub notice: Option<str> = .None
@@ -94,6 +95,12 @@ pub struct HudVisibilityEvent {
     pub preset: core_protocol.HudPreset
 }
 
+/// Quit came from the menu bar or the keyboard and was refused, so no answer goes to a page.
+@derive(std.Json, Eq, Show)
+pub struct QuitRefusedEvent {
+    pub message: str
+}
+
 @derive(std.Json, Eq, Show)
 pub struct RewriteConfigChangedEvent {
     @std.Json(rename_all: "camelCase") pub rewrite_config: core_protocol.RewriteConfig
@@ -106,6 +113,8 @@ pub struct ModelDownloadProgressEvent {
     pub downloaded_bytes: u64
     pub total_bytes: u64
     pub speed_bps: u64
+    /// Why it stopped, in words a person can act on; only with `ModelStatus.Error`.
+    pub error: Option<str> = .None
 }
 
 @derive(std.Json, Eq, Show)
@@ -181,6 +190,8 @@ pub const PRELOAD_LATEST_MS: u64 = 1_500u64
 /// Longest main-loop sleep while the preload is still outstanding.
 pub const PRELOAD_POLL_MS: u32 = 50u32
 pub const HUD_COMMIT_HIDE_DELAY_MS: u64 = 1_200u64
+/// With a sentence to read below it
+pub const HUD_NOTICE_HIDE_DELAY_MS: u64 = 6_000u64
 pub const HUD_ANCHOR_BOTTOM_CENTER: i32 = 0i32
 pub const HUD_ANCHOR_MACBOOK_NOTCH: i32 = 1i32
 pub const HUD_ANCHOR_BOTTOM_END: i32 = 2i32
@@ -450,12 +461,19 @@ pub struct LedeController {
     pub store: core_store.LocalStore
     pub fsm: core_shortcuts.ShortcutFsm
     pub permissions: core_protocol.PermissionsSnapshot
+    priv has_pasted: bool = false
     pub dictation: core_protocol.DictationSnapshot
     pub models: core_protocol.ModelsSnapshot
     pub audio: core_protocol.AudioSnapshot
     pub clipboard_only_notice: Option<str> = .None
     pub meeting_mode: bool = false
     pub hud_visible: bool = false
+    /// Set by `app.quit`; the app's main loop ends when it sees it.
+    pub quit_requested: bool = false
+    /// Why the last Quit was refused, for the person who asked.
+    pub quit_refusal: str = ""
+    priv quit_refused_ms: Option<u64> = .None
+    priv quit_told_files: bool = false
     priv active_asr_handle: Option<u64> = .None
     priv active_source: str = "mic"
     priv session_start_ms: u64 = 0u64
@@ -494,6 +512,8 @@ pub struct LedeController {
     priv dictation_start_app_id: str = ""
     priv pending_rewrite: Option<PendingRewrite> = .None
     priv perm_unchanged_polls: u32 = 0u32
+    /// A permission came for the key listener while a dictation was running: it is started anew afterwards.
+    priv rearm_keys: bool = false
     priv last_commit_latency_ms: u64 = 0u64
     priv hydrated: bool = false
 }
@@ -724,8 +744,16 @@ pub fn LedeController.open() -> LedeController needs { std.sys.Fs, DesktopHost }
     let platform = DesktopHost.platform()
     let data_dir = DesktopHost.app_data_dir()
     let store = core_store.LocalStore.open(data_dir, platform)?
+    // On a full disk the app starts all the same, says so, and tries again next time
+    let last_error: Option<core_protocol.DictationError> = .None
     if core_store.migrate_settings(mut store.settings, platform, DesktopHost.has_altgr_layout()) {
-        store.save_settings()?
+        store.save_settings() catch {
+            core_store.StoreError.Io { .. }
+            | core_store.StoreError.CorruptData { .. }
+            | core_store.StoreError.NotFound { .. } => last_error = .Some(core_protocol.DictationError {
+                code: "SETTINGS_NOT_SAVED", message: "Settings not saved: the disk may be full."
+            })
+        }
     }
     let fsm = core_shortcuts.ShortcutFsm.new(store.settings.shortcuts.clone())
     let _ = DesktopHost.register_hotkeys(store.settings.shortcuts.view_of())
@@ -734,6 +762,7 @@ pub fn LedeController.open() -> LedeController needs { std.sys.Fs, DesktopHost }
 
     let dictation = core_protocol.DictationSnapshot {
         active_lang_setting: store.settings.active_lang_setting.clone()
+        last_error: move last_error
     }
 
     let audio = core_protocol.AudioSnapshot {
@@ -763,7 +792,10 @@ pub fn LedeController.open() -> LedeController needs { std.sys.Fs, DesktopHost }
         language_options: core_models.all_language_options()
     }
     let tr_ids: Vec<str> = []
-    for r in ctrl.store.history { tr_ids.push(r.id.clone()) }
+    for r in ctrl.store.history {
+        tr_ids.push(r.id.clone())
+        if r.injected { ctrl.has_pasted = true }
+    }
     let item_ids: Vec<str> = []
     for t in ctrl.store.settings.dictionary { item_ids.push(t.id.clone()) }
     for sn in ctrl.store.settings.snippets { item_ids.push(sn.id.clone()) }
@@ -849,7 +881,7 @@ pub fn LedeController.preload_models(mut ctrl: LedeController) needs { AsrEngine
 /// - `100` for short UI/shortcut debounces (post-commit HUD hide or active key session)
 /// - `30000` when fully idle (or bounded by the next permission backoff poll if unresolved)
 pub fn LedeController.next_poll_timeout_ms(ctrl: LedeController, now_ms: u64) -> u32 {
-    if ctrl.dictating || ctrl.pending_rewrite is .Some(_) || ctrl.dictation.mic_connecting || ctrl.fsm.capturing {
+    if ctrl.dictating || ctrl.pending_rewrite is .Some(_) || ctrl.dictation.mic_connecting || ctrl.fsm.capturing || ctrl.rearm_keys {
         return 16u32
     }
     if ctrl.file_jobs.len() > 0u64 || ctrl.active_downloads.len() > 0u64 {
@@ -874,6 +906,58 @@ pub fn LedeController.next_poll_timeout_ms(ctrl: LedeController, now_ms: u64) ->
         return std.num.min(due - now_ms, 30_000u64).to_u32()
     }
     30_000u32
+}
+
+/// Every way to quit goes through here. A running dictation ends as with Stop and is saved to History first; a text
+/// that waits for the rewriting model is saved as it was spoken, so quitting never waits for a model or the network.
+/// False when the text could not be saved, or once while a recording is transcribed: the app stays open, `quit_refusal`
+/// says why, and a Quit two seconds later ends it.
+pub fn LedeController.request_quit(
+    mut ctrl: LedeController,
+    now_ms: u64,
+) -> bool needs { std.sys.Fs, std.sys.Clock, DesktopHost, AsrEngine } {
+    // A double click and a held Cmd+Q are one Quit: the answer stays no until nobody asked for two seconds
+    if ctrl.quit_refused_ms is .Some(t) && now_ms < t + QUIT_AGAIN_MS {
+        ctrl.quit_refused_ms = .Some(now_ms)
+        return false
+    }
+    let recording = for job in ctrl.file_jobs { if !job.cancelled { break true } } else { false }
+    if recording && !ctrl.quit_told_files {
+        ctrl.quit_told_files = true
+        return refuse_quit(mut ctrl, "a recording is still being transcribed. Quit again to stop it.", now_ms)
+    }
+    let unsaved = ctrl.dictating || ctrl.pending_rewrite is .Some(_)
+    ctrl.quit_requested = true
+    if !unsaved { return true }
+    ctrl.dictation.last_error = .None
+    if ctrl.dictating {
+        let _ = stop_dictation_internal(mut ctrl, true, false, now_ms)
+    }
+    if std.mem.replace(mut ctrl.pending_rewrite, .None) is .Some(pending) {
+        commit_pending_rewrite(mut ctrl, pending, move pending.cleaned_fallback.clone(), now_ms)
+    }
+    if ctrl.dictation.last_error is .None { return true }
+    refuse_quit(mut ctrl, "the last dictation is not saved. Copy its text, then quit again.", now_ms)
+}
+
+const QUIT_AGAIN_MS: u64 = 2_000u64
+
+priv fn refuse_quit(mut ctrl: LedeController, why: str, now_ms: u64) -> bool {
+    ctrl.quit_requested = false
+    ctrl.quit_refusal = why.clone()
+    ctrl.quit_refused_ms = .Some(now_ms)
+    false
+}
+
+/// Quit from the menu bar, the keyboard or the system. The page did not ask, so it is told when the answer is no.
+/// True when the refusal is new: then the window has to come to the front.
+pub fn LedeController.quit_from_system(mut ctrl: LedeController, now_ms: u64) -> bool needs {
+    std.sys.Fs, std.sys.Clock, DesktopHost, AsrEngine
+} {
+    let again = ctrl.quit_refused_ms is .Some(t) && now_ms < t + QUIT_AGAIN_MS
+    if ctrl.request_quit(now_ms) || again { return false }
+    emit_notif<QuitRefusedEvent>("app.quit_refused", QuitRefusedEvent { message: ctrl.quit_refusal.clone() })
+    true
 }
 
 /// Clean deterministic controller shutdown: stops audio, cancels active sessions/rewrites/downloads/files,
@@ -928,6 +1012,8 @@ pub fn LedeController.snapshot(ctrl: LedeController) -> core_protocol.AppStateSn
         audio: ctrl.audio.clone()
         supported_media_extensions: core_protocol.supported_media_extensions_for_platform(ctrl.platform)
         native_earcons: ctrl.platform is core_protocol.Platform.Macos
+        global_shortcuts: core_protocol.has_global_shortcuts(ctrl.platform)
+        has_pasted: ctrl.has_pasted
     }
 }
 
@@ -1008,16 +1094,30 @@ priv fn recheck_permissions_now(mut ctrl: LedeController) needs { DesktopHost } 
     if next == ctrl.permissions {
         return
     }
-    let ax_newly_granted = !(ctrl.permissions.accessibility is core_protocol.PermissionState.Granted)
-        && (next.accessibility is core_protocol.PermissionState.Granted)
-    let im_newly_granted = !(ctrl.permissions.input_monitoring is core_protocol.PermissionState.Granted)
-        && (next.input_monitoring is core_protocol.PermissionState.Granted)
+    take_permissions(mut ctrl, next)
+}
+
+/// Tells the page, and starts the listener for the keys anew when a permission it can use has come.
+priv fn take_permissions(mut ctrl: LedeController, next: core_protocol.PermissionsSnapshot) needs { DesktopHost } {
+    let before = ctrl.permissions
     ctrl.permissions = next
     ctrl.perm_unchanged_polls = 0u32
-    emit_notif<core_protocol.PermissionsSnapshot>("permissions.changed", ctrl.permissions)
-    if ax_newly_granted || im_newly_granted {
-        let _ = DesktopHost.register_hotkeys(ctrl.store.settings.shortcuts.view_of())
+    emit_notif<core_protocol.PermissionsSnapshot>("permissions.changed", next)
+    if !perm_is_resolved(before.accessibility) && perm_is_resolved(next.accessibility)
+        || !perm_is_resolved(before.input_monitoring) && perm_is_resolved(next.input_monitoring) {
+        ctrl.rearm_keys = true
+        rearm_keys_when_free(mut ctrl)
     }
+}
+
+/// A new listener does not know which keys are held. Started in the middle of a dictation, it would miss that the
+/// key is let go, and the recording would go on.
+priv fn rearm_keys_when_free(mut ctrl: LedeController) needs { DesktopHost } {
+    if !ctrl.rearm_keys || ctrl.dictating || ctrl.dictation.mic_connecting {
+        return
+    }
+    ctrl.rearm_keys = false
+    let _ = DesktopHost.register_hotkeys(ctrl.store.settings.shortcuts.view_of())
 }
 
 priv fn emit_dictation_error(
@@ -1355,6 +1455,7 @@ priv fn enqueue_file_paths(
         let jid = "job-${ctrl.next_job_seq}"
         ctrl.next_job_seq += 1u64
         ids.push(jid.clone())
+        ctrl.quit_told_files = false
         ctrl.file_jobs.push(QueuedFileJob {
             job_id: jid
             path: path.clone()
@@ -1570,6 +1671,11 @@ priv fn start_dictation_internal(
 
     DesktopHost.set_tray_status(if is_meeting { TrayStatus.Meeting } else { TrayStatus.Listening })
     maybe_play_earcon(ctrl, EARCON_START)
+    // The card of the dictation before is still up. It goes first: a card that is on the screen jumps sideways when it gets
+    // its new size, one that comes up waits until the page is drawn.
+    if ctrl.hud_hide_at_ms != 0u64 && ctrl.hud_visible {
+        DesktopHost.set_hud_visible(false)
+    }
     ctrl.hud_hide_at_ms = 0u64
     if !(ctrl.store.settings.ui.preset is core_protocol.HudPreset.Stealth) {
         if !ctrl.hud_visible {
@@ -1629,13 +1735,35 @@ priv struct CommitPayload {
     focus_drifted: bool
 }
 
+const NOT_SAVED: str = "Not saved to History: the disk may be full."
+
+priv fn not_saved_error() -> core_protocol.DictationError {
+    core_protocol.DictationError { code: "STORE_WRITE_FAILED", message: NOT_SAVED }
+}
+
 priv fn finalize_dictation_commit(
     mut ctrl: LedeController,
     move payload: CommitPayload,
     now_ms: u64,
 ) -> str needs { std.sys.Fs, std.sys.Clock, DesktopHost } {
     let to_inject = if payload.send_return && payload.cleaned != "" { "${payload.cleaned}\n" } else { payload.cleaned.clone() }
-    let inject_res = if to_inject == "" {
+    let silent = payload.raw_text == "" && payload.cleaned == ""
+    let inject_res = if ctrl.quit_requested {
+        // The app is closing: nothing is pressed or copied any more
+        InjectOutcome {
+            injected: false
+            clipboard_only: false
+            kind: core_protocol.InjectionOutcomeKind.Skipped
+            notice: if payload.cleaned != "" { .Some("Saved to History before quitting") } else { .None }
+        }
+    } else if silent {
+        InjectOutcome {
+            injected: false
+            clipboard_only: false
+            kind: core_protocol.InjectionOutcomeKind.Skipped
+            notice: .Some("No words were heard")
+        }
+    } else if to_inject == "" {
         InjectOutcome { injected: false, clipboard_only: false, kind: core_protocol.InjectionOutcomeKind.Skipped, notice: .None }
     } else if payload.focus_drifted {
         if payload.prof.injection_mode is core_protocol.InjectionMode.None {
@@ -1676,8 +1804,9 @@ priv fn finalize_dictation_commit(
         recheck_permissions_now(mut ctrl)
     }
 
+    if inject_res.injected { ctrl.has_pasted = true }
+
     let tr_id = "tr-${ctrl.next_transcript_seq}"
-    ctrl.next_transcript_seq += 1u64
     let wc = core_context.count_words(payload.cleaned)
 
     let rec = core_protocol.TranscriptRecord {
@@ -1696,16 +1825,17 @@ priv fn finalize_dictation_commit(
         segments: segments_from_words(payload.final_words.view_of(), payload.cleaned, payload.elapsed)
         words: payload.final_words.clone()
     }
-    try {
+    // A dictation without a word is not an entry of History
+    let saved = silent || try {
         ctrl.store.append_transcript(move rec)?
+        ctrl.next_transcript_seq += 1u64
+        true
     } catch {
-        e => {
-            ctrl.dictation.last_error = .Some(core_protocol.DictationError {
-                code: "STORE_WRITE_FAILED"
-                message: "$e"
-            })
-        }
+        core_store.StoreError.Io { .. }
+        | core_store.StoreError.CorruptData { .. }
+        | core_store.StoreError.NotFound { .. } => false
     }
+    if !saved { ctrl.dictation.last_error = .Some(not_saved_error()) }
 
     let now_ns = std.sys.Clock.now()
     let commit_latency_ms = if now_ns >= payload.commit_started_ns {
@@ -1737,27 +1867,45 @@ priv fn finalize_dictation_commit(
     } else {
         inject_res.notice.clone()
     }
+    if !saved && payload.cleaned != "" {
+        ctrl.clipboard_only_notice = .Some(if inject_res.injected {
+            NOT_SAVED
+        } else if inject_res.clipboard_only {
+            "$NOT_SAVED The text is on the clipboard."
+        } else {
+            "$NOT_SAVED Copy the text now."
+        })
+    }
+    // Without an id the page does not list it in History
+    let saved_id = if saved && !silent { tr_id } else { "" }
 
     clear_utterance_pin(mut ctrl)
-    DesktopHost.set_tray_status(TrayStatus.Idle)
+    // Menu Bar style has no display for the notice, and the window may be closed: the mark in the menu bar gets a "!"
+    let only_tray = ctrl.store.settings.ui.preset is core_protocol.HudPreset.Stealth
+    DesktopHost.set_tray_status(if only_tray && ctrl.clipboard_only_notice is .Some(_) { TrayStatus.Error } else { TrayStatus.Idle })
     maybe_play_earcon(ctrl, EARCON_COMMIT)
     if ctrl.hud_visible && ctrl.hud_auto_shown {
-        ctrl.hud_hide_at_ms = now_ms + HUD_COMMIT_HIDE_DELAY_MS
+        ctrl.hud_hide_at_ms = now_ms + if ctrl.clipboard_only_notice is .Some(_) {
+            HUD_NOTICE_HIDE_DELAY_MS
+        } else {
+            HUD_COMMIT_HIDE_DELAY_MS
+        }
     }
     emit_notif<DictationFinalEvent>("dictation.final", DictationFinalEvent {
         session_id: move payload.sid
-        transcript_id: tr_id.clone()
+        transcript_id: saved_id.clone()
         raw_text: move payload.raw_text
         cleaned_text: move payload.cleaned
         lang: move payload.lang
         rtl: payload.rtl
         word_count: wc
         injected: inject_res.injected
+        duration_ms: payload.elapsed
         commit_latency_ms
         words: move payload.final_words
         notice: ctrl.clipboard_only_notice.clone()
     })
-    tr_id
+    saved_id
 }
 
 priv fn stop_dictation_internal(
@@ -1915,7 +2063,7 @@ priv fn stop_dictation_internal(
     }
     let rtl = core_models.is_rtl_language(lang)
 
-    let should_rewrite = ctrl.store.settings.rewrite_config.enabled || ctrl.rewrite_next_utterance
+    let should_rewrite = !ctrl.quit_requested && (ctrl.store.settings.rewrite_config.enabled || ctrl.rewrite_next_utterance)
     ctrl.rewrite_next_utterance = false
     if should_rewrite && cleaned != "" {
         let rc = ctrl.store.settings.rewrite_config.clone()
@@ -2200,7 +2348,9 @@ priv fn dispatch_rpc(
             let raw_w = (j_u64(params, "width") ?? 368u64).to_u32()
             let raw_h = (j_u64(params, "height") ?? 48u64).to_u32()
             let w = std.num.clamp(raw_w, 100u32, 1200u32)
-            let h = std.num.clamp(raw_h, 48u32, 600u32)
+            // The resting notch is lower than any other display, and must not take clicks beside its shape
+            let min_h = if active_preset is core_protocol.HudPreset.NotchIsland { 24u32 } else { 48u32 }
+            let h = std.num.clamp(raw_h, min_h, 600u32)
             DesktopHost.set_hud_geometry(HudGeometry { width: w, height: h })
             core_protocol.RpcResponse.ok(move id, j_ok_val())
         }
@@ -2392,6 +2542,14 @@ priv fn dispatch_rpc(
             core_protocol.RpcResponse.ok(move id, j_ok_val())
         }
 
+        "app.quit" => {
+            if ctrl.request_quit(now_ms) {
+                core_protocol.RpcResponse.ok(move id, j_ok_val())
+            } else {
+                core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, ctrl.quit_refusal.clone())
+            }
+        }
+
         "window.action" => {
             let action = j_str(params, "action") ?? ""
             if action != "drag" && action != "zoom" && action != "minimize" && action != "close" {
@@ -2424,7 +2582,7 @@ priv fn dispatch_rpc(
             let tr_id = stop_dictation_internal(mut ctrl, commit, send_ret, now_ms)
             let ob = new_obj()
             if tr_id is .Some(tid) {
-                ob.push("transcriptId", std.json.Value.Str { value: tid })
+                if tid != "" { ob.push("transcriptId", std.json.Value.Str { value: tid }) }
                 ob.push("commitLatencyMs", std.json.Value.from_u64(ctrl.last_commit_latency_ms))
             }
             ob.push("ok", std.json.Value.Bool { value: true })
@@ -2955,7 +3113,13 @@ priv fn dispatch_rpc(
         "history.delete" => {
             let tid = j_str(params, "id") ?? ""
             let deleted = ctrl.store.delete_transcript(tid) catch {
-                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+                core_store.StoreError.Io { .. }
+                | core_store.StoreError.CorruptData { .. }
+                | core_store.StoreError.NotFound { .. } => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, if ctrl.store.history_unreadable {
+                    "Not deleted. History could not be read when Bloodhush started: quit it, open it again and try once more."
+                } else {
+                    "Not deleted. The disk is full or History cannot be written. Free some space and try again."
+                })
             }
             let ob = new_obj()
             ob.push("deleted", std.json.Value.Bool { value: deleted })
@@ -3090,17 +3254,9 @@ priv fn dispatch_rpc(
 
         "permissions.request" => {
             let kind = j_str(params, "kind") ?? ""
-            let prev = ctrl.permissions
             let status = DesktopHost.request_permission(kind)
-            ctrl.permissions = DesktopHost.permissions_status()
-            emit_notif<core_protocol.PermissionsSnapshot>("permissions.changed", ctrl.permissions)
-            let ax_new = !(prev.accessibility is core_protocol.PermissionState.Granted)
-                && (ctrl.permissions.accessibility is core_protocol.PermissionState.Granted)
-            let im_new = !(prev.input_monitoring is core_protocol.PermissionState.Granted)
-                && (ctrl.permissions.input_monitoring is core_protocol.PermissionState.Granted)
-            if ax_new || im_new {
-                let _ = DesktopHost.register_hotkeys(ctrl.store.settings.shortcuts.view_of())
-            }
+            ctrl.last_perm_poll_ms = 0u64
+            take_permissions(mut ctrl, DesktopHost.permissions_status())
             let sv = core_protocol.to_json_value<core_protocol.PermissionState>(status) catch {
                 std.json.Bad { .. } => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "encode failed")
             }
@@ -3111,10 +3267,22 @@ priv fn dispatch_rpc(
 
         "permissions.openSettings" => {
             let kind = j_str(params, "kind") ?? ""
+            ctrl.perm_unchanged_polls = 0u32
+            ctrl.last_perm_poll_ms = 0u64
             let ok = DesktopHost.open_permission_settings(kind)
             let ob = new_obj()
             ob.push("ok", std.json.Value.Bool { value: ok })
             core_protocol.RpcResponse.ok(move id, ob.finish())
+        }
+
+        "permissions.refresh" => {
+            recheck_permissions_now(mut ctrl)
+            ctrl.perm_unchanged_polls = 0u32
+            ctrl.last_perm_poll_ms = 0u64
+            let val = core_protocol.to_json_value<core_protocol.PermissionsSnapshot>(ctrl.permissions) catch {
+                std.json.Bad { .. } => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "permissions encode failed")
+            }
+            core_protocol.RpcResponse.ok(move id, move val)
         }
 
         "audio.selectMic" => {
@@ -3244,6 +3412,7 @@ pub fn LedeController.tick(
 ) needs { std.sys.Fs, std.sys.Clock, DesktopHost, AsrEngine } {
     ctrl.hydrate()
     tick_permissions(mut ctrl, now_ms)
+    rearm_keys_when_free(mut ctrl)
     tick_hud_auto_hide(mut ctrl, now_ms)
     tick_active_app(mut ctrl, now_ms)
     tick_key_events(mut ctrl, now_ms)
@@ -3256,7 +3425,9 @@ pub fn LedeController.tick(
 }
 
 priv fn perm_is_resolved(p: core_protocol.PermissionState) -> bool {
-    p is core_protocol.PermissionState.Granted || p is core_protocol.PermissionState.NotRequired
+    p is core_protocol.PermissionState.Granted
+        || p is core_protocol.PermissionState.ChosenApps
+        || p is core_protocol.PermissionState.NotRequired
 }
 
 priv fn perm_poll_interval_ms(unchanged_polls: u32) -> u64 {
@@ -3291,16 +3462,7 @@ priv fn tick_permissions(mut ctrl: LedeController, now_ms: u64) needs { DesktopH
         }
         return
     }
-    let ax_newly_granted = !(ctrl.permissions.accessibility is core_protocol.PermissionState.Granted)
-        && (next.accessibility is core_protocol.PermissionState.Granted)
-    let im_newly_granted = !(ctrl.permissions.input_monitoring is core_protocol.PermissionState.Granted)
-        && (next.input_monitoring is core_protocol.PermissionState.Granted)
-    ctrl.permissions = next
-    ctrl.perm_unchanged_polls = 0u32
-    emit_notif<core_protocol.PermissionsSnapshot>("permissions.changed", ctrl.permissions)
-    if ax_newly_granted || im_newly_granted {
-        let _ = DesktopHost.register_hotkeys(ctrl.store.settings.shortcuts.view_of())
-    }
+    take_permissions(mut ctrl, next)
 }
 
 priv fn tick_pending_rewrite(
@@ -3316,50 +3478,38 @@ priv fn tick_pending_rewrite(
         .Ok(.Some(rewritten_raw)) => {
             let trimmed = rewritten_raw.trim()
             let final_text = if trimmed != "" { trimmed } else { pending.cleaned_fallback.clone() }
-            let cur_fg = DesktopHost.active_app(true)
-            let focus_drifted = (pending.origin_app_id != "" || cur_fg.app_id != "")
-                && cur_fg.app_id != pending.origin_app_id
-            let _ = finalize_dictation_commit(
-                mut ctrl,
-                move CommitPayload {
-                    sid: pending.session_id
-                    raw_text: pending.raw_text
-                    cleaned: final_text
-                    lang: pending.lang
-                    rtl: pending.rtl
-                    prof: pending.profile
-                    final_words: pending.final_words
-                    elapsed: pending.elapsed_ms
-                    commit_started_ns: pending.commit_started_ns
-                    send_return: pending.send_return
-                    focus_drifted
-                },
-                now_ms,
-            )
+            commit_pending_rewrite(mut ctrl, pending, move final_text, now_ms)
         }
-        .Err(_) => {
-            let cur_fg = DesktopHost.active_app(true)
-            let focus_drifted = (pending.origin_app_id != "" || cur_fg.app_id != "")
-                && cur_fg.app_id != pending.origin_app_id
-            let _ = finalize_dictation_commit(
-                mut ctrl,
-                move CommitPayload {
-                    sid: pending.session_id
-                    raw_text: pending.raw_text
-                    cleaned: pending.cleaned_fallback
-                    lang: pending.lang
-                    rtl: pending.rtl
-                    prof: pending.profile
-                    final_words: pending.final_words
-                    elapsed: pending.elapsed_ms
-                    commit_started_ns: pending.commit_started_ns
-                    send_return: pending.send_return
-                    focus_drifted
-                },
-                now_ms,
-            )
-        }
+        .Err(_) => commit_pending_rewrite(mut ctrl, pending, move pending.cleaned_fallback.clone(), now_ms)
     }
+}
+
+priv fn commit_pending_rewrite(
+    mut ctrl: LedeController,
+    pending: PendingRewrite,
+    move cleaned: str,
+    now_ms: u64,
+) needs { std.sys.Fs, std.sys.Clock, DesktopHost } {
+    let cur_fg = DesktopHost.active_app(true)
+    let focus_drifted = (pending.origin_app_id != "" || cur_fg.app_id != "")
+        && cur_fg.app_id != pending.origin_app_id
+    let _ = finalize_dictation_commit(
+        mut ctrl,
+        move CommitPayload {
+            sid: pending.session_id.clone()
+            raw_text: pending.raw_text.clone()
+            cleaned
+            lang: pending.lang.clone()
+            rtl: pending.rtl
+            prof: pending.profile.clone()
+            final_words: pending.final_words.clone()
+            elapsed: pending.elapsed_ms
+            commit_started_ns: pending.commit_started_ns
+            send_return: pending.send_return
+            focus_drifted
+        },
+        now_ms,
+    )
 }
 
 priv fn tick_hud_auto_hide(mut ctrl: LedeController, now_ms: u64) needs { DesktopHost } {
@@ -3450,7 +3600,20 @@ priv fn handle_hotkey_action(
             if ctrl.store.history.len() > 0u64 {
                 let last = ctrl.store.history[0u64].cleaned_text.clone()
                 if last != "" {
-                    let _ = DesktopHost.inject_text(last, core_protocol.InjectionMode.ClipboardPaste, ctrl.store.settings.ui.clipboard_restore_ms, ctrl.store.settings.ui.keep_on_clipboard)
+                    let pasted = DesktopHost.inject_text(last, core_protocol.InjectionMode.ClipboardPaste, ctrl.store.settings.ui.clipboard_restore_ms, ctrl.store.settings.ui.keep_on_clipboard)
+                    if !pasted.injected && (pasted.clipboard_only || pasted.notice is .Some(_)) {
+                        ctrl.clipboard_only_notice = match pasted.notice {
+                            .Some(n) => .Some(n.clone())
+                            .None => .Some("Copied to clipboard — press Paste to insert")
+                        }
+                        emit_notif<DictationStateEvent>("dictation.state", DictationStateEvent {
+                            phase: ctrl.dictation.phase
+                            session_id: ctrl.dictation.session_id.clone()
+                            elapsed_ms: ctrl.dictation.elapsed_ms
+                            error: ctrl.dictation.last_error.clone()
+                            clipboard_only_notice: ctrl.clipboard_only_notice.clone()
+                        })
+                    }
                 }
             }
         }
@@ -3617,6 +3780,65 @@ priv fn tick_audio_and_asr(
     }
 }
 
+/// A download ended without a model: every way it can end must tell the page, or it shows "Verifying..." forever.
+priv fn fail_download(mut ctrl: LedeController, item: ActiveDownload, code: str, message: str, downloaded_bytes: u64) needs { DesktopHost } {
+    update_pack_status(mut ctrl, item.pack_id, core_protocol.ModelStatus.Error, 0.0f32, 0u64, false)
+    ctrl.dictation.last_error = .Some(core_protocol.DictationError {
+        code: code.clone()
+        message: message.clone()
+        action: .Some("retry_download")
+    })
+    emit_notif<ModelDownloadProgressEvent>("model.download_progress", ModelDownloadProgressEvent {
+        pack_id: item.pack_id.clone()
+        status: core_protocol.ModelStatus.Error
+        downloaded_bytes
+        total_bytes: item.catalog_size_bytes
+        speed_bps: 0u64
+        error: .Some(message.clone())
+    })
+}
+
+/// What a person can do when a checked model could not be written. A full disk is `ENOSPC` (28) or, on
+/// Windows, `ERROR_DISK_FULL` (112).
+pub fn model_write_error_text(kind: std.sys.IoKind) -> str {
+    match kind {
+        std.sys.IoKind.Other { code: 28i32 } | std.sys.IoKind.Other { code: 112i32 } => "The disk is full. Free some space and try again."
+        _ => "The language could not be saved. Check the free space and the rights of the data folder, then try again."
+    }
+}
+
+/// Write a checked and unpacked model into the models folder and report how that went.
+priv fn install_download(mut ctrl: LedeController, item: ActiveDownload, move unpacked: Vec<u8>, total: u64) needs { std.sys.Fs, DesktopHost, AsrEngine } {
+    let mdir = models_dir_of(ctrl.store.data_dir)
+    let dest = std.path.join(mdir, item.unpacked_filename)
+    let tmp = "${dest}.tmp"
+    try {
+        std.sys.Fs.make_dir_all(mdir)?
+        std.sys.Fs.write(tmp, unpacked)?
+        std.sys.Fs.rename(tmp, dest)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            fail_download(mut ctrl, item, "MODEL_WRITE_FAILED", model_write_error_text(kind), total)
+            return
+        }
+    }
+    update_pack_status(mut ctrl, item.pack_id, core_protocol.ModelStatus.Installed, 1.0f32, 0u64, true)
+    if item.pack_id == "tinylid" || item.pack_id == "silero_vad" { try_load_lid(mut ctrl) }
+    emit_notif<ModelDownloadProgressEvent>("model.download_progress", ModelDownloadProgressEvent {
+        pack_id: item.pack_id.clone()
+        status: core_protocol.ModelStatus.Installed
+        downloaded_bytes: total
+        total_bytes: total
+        speed_bps: 0u64
+    })
+    let failed_before = match ctrl.dictation.last_error {
+        .Some(err) => err.action == .Some("retry_download")
+        .None => false
+    }
+    if failed_before { ctrl.dictation.last_error = .None }
+    clear_stale_error_if_idle(mut ctrl)
+}
+
 priv fn tick_downloads(mut ctrl: LedeController, now_ms: u64) needs { std.sys.Fs, DesktopHost, AsrEngine } {
     if ctrl.active_downloads.len() == 0u64 { return }
     let remaining: Vec<ActiveDownload> = []
@@ -3629,35 +3851,13 @@ priv fn tick_downloads(mut ctrl: LedeController, now_ms: u64) needs { std.sys.Fs
         let item = dl.clone()
         let poll = DesktopHost.https_download_poll(item.job_id) catch {
             e => {
-                update_pack_status(mut ctrl, item.pack_id, core_protocol.ModelStatus.Error, 0.0f32, 0u64, false)
-                ctrl.dictation.last_error = .Some(core_protocol.DictationError {
-                    code: "DOWNLOAD_FAILED"
-                    message: "$e"
-                })
-                emit_notif<ModelDownloadProgressEvent>("model.download_progress", ModelDownloadProgressEvent {
-                    pack_id: item.pack_id.clone()
-                    status: core_protocol.ModelStatus.Error
-                    downloaded_bytes: 0u64
-                    total_bytes: item.catalog_size_bytes
-                    speed_bps: 0u64
-                })
+                fail_download(mut ctrl, item, "DOWNLOAD_FAILED", "$e", 0u64)
                 continue
             }
         }
         let total = if poll.total_bytes > 0u64 { poll.total_bytes } else { item.catalog_size_bytes }
         if poll.failed {
-            update_pack_status(mut ctrl, item.pack_id, core_protocol.ModelStatus.Error, 0.0f32, 0u64, false)
-            ctrl.dictation.last_error = .Some(core_protocol.DictationError {
-                code: "DOWNLOAD_FAILED"
-                message: poll.error ?? "download failed"
-            })
-            emit_notif<ModelDownloadProgressEvent>("model.download_progress", ModelDownloadProgressEvent {
-                pack_id: item.pack_id.clone()
-                status: core_protocol.ModelStatus.Error
-                downloaded_bytes: poll.downloaded_bytes
-                total_bytes: total
-                speed_bps: 0u64
-            })
+            fail_download(mut ctrl, item, "DOWNLOAD_FAILED", poll.error ?? "The download could not be finished. Try again.", poll.downloaded_bytes)
             continue
         }
         if !poll.done {
@@ -3717,49 +3917,13 @@ priv fn tick_downloads(mut ctrl: LedeController, now_ms: u64) needs { std.sys.Fs
             item.expected_sha256,
             core_models.DEFAULT_MAX_MODEL_UNPACK_BYTES,
         ) catch {
-            me => {
-                update_pack_status(mut ctrl, item.pack_id, core_protocol.ModelStatus.Error, 0.0f32, 0u64, false)
-                ctrl.dictation.last_error = .Some(core_protocol.DictationError {
-                    code: "MODEL_CORRUPT"
-                    message: "$me"
-                    action: .Some("retry_download")
-                })
-                emit_notif<ModelDownloadProgressEvent>("model.download_progress", ModelDownloadProgressEvent {
-                    pack_id: item.pack_id.clone()
-                    status: core_protocol.ModelStatus.Error
-                    downloaded_bytes: total
-                    total_bytes: total
-                    speed_bps: 0u64
-                })
+            core_models.ModelError.ModelCorrupt { .. } | core_models.ModelError.GzipFailed { .. } | core_models.ModelError.EmptyPayload | core_models.ModelError.UnknownModel { .. } => {
+                fail_download(mut ctrl, item, "MODEL_CORRUPT", "The downloaded file was damaged and was deleted. Try again.", total)
                 continue
             }
         }
 
-        let mdir = models_dir_of(ctrl.store.data_dir)
-        let write_ok = try {
-            std.sys.Fs.make_dir_all(mdir)?
-            let dest = std.path.join(mdir, item.unpacked_filename)
-            let tmp = "${dest}.tmp"
-            std.sys.Fs.write(tmp, unpacked)?
-            std.sys.Fs.rename(tmp, dest)?
-            true
-        } catch {
-            std.sys.IoError { .. } => false
-        }
-        if write_ok {
-            update_pack_status(mut ctrl, item.pack_id, core_protocol.ModelStatus.Installed, 1.0f32, 0u64, true)
-            if item.pack_id == "tinylid" || item.pack_id == "silero_vad" { try_load_lid(mut ctrl) }
-            emit_notif<ModelDownloadProgressEvent>("model.download_progress", ModelDownloadProgressEvent {
-                pack_id: item.pack_id.clone()
-                status: core_protocol.ModelStatus.Installed
-                downloaded_bytes: total
-                total_bytes: total
-                speed_bps: 0u64
-            })
-            clear_stale_error_if_idle(mut ctrl)
-        } else {
-            update_pack_status(mut ctrl, item.pack_id, core_protocol.ModelStatus.Error, 0.0f32, 0u64, false)
-        }
+        install_download(mut ctrl, item, move unpacked, total)
     }
     ctrl.active_downloads = move remaining
 
@@ -3950,18 +4114,21 @@ priv fn finish_file_job(
         segments: segments_from_words(job.words.view_of(), cleaned, duration_ms)
         words: job.words.clone()
     }
-    try {
+    let saved = try {
         ctrl.store.append_transcript(move rec)?
+        true
     } catch {
-        e => {
-            ctrl.dictation.last_error = .Some(core_protocol.DictationError {
-                code: "STORE_WRITE_FAILED"
-                message: "$e"
-            })
-        }
+        core_store.StoreError.Io { .. }
+        | core_store.StoreError.CorruptData { .. }
+        | core_store.StoreError.NotFound { .. } => false
     }
+    if !saved { ctrl.dictation.last_error = .Some(not_saved_error()) }
     let done_job = job.clone()
     done_job.detected_lang = .Some(lang)
-    emit_file_progress(done_job, "done", 1.0f32, now_ms, .None, .Some(tr_id))
+    if saved {
+        emit_file_progress(done_job, "done", 1.0f32, now_ms, .None, .Some(tr_id))
+    } else {
+        emit_file_progress(done_job, "error", 1.0f32, now_ms, .Some(NOT_SAVED), .None)
+    }
     DesktopHost.cleanup_upload(job.path)
 }

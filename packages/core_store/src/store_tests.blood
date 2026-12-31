@@ -411,7 +411,7 @@ test "O(1) append_transcript and load_history_fs descending sort across 2000 rec
         assert last_line.contains("\"id\":\"rec-1997\"")
 
         // Reload via load_history_fs and verify strictly descending order by created_at_ms.
-        let report = load_history_fs(dir)?
+        let report = load_history_fs(dir)
         assert report.corrupt_lines_skipped == 0u64
         assert report.records.len() == 2000u64
         // Max timestamp is 1000 + 1997 * 10 = 20970 (rec-1997), min is 100 (legacy-lo).
@@ -475,4 +475,227 @@ test "migrate_settings upgrades 0.1.0 fixture idempotently while preserving cust
     // Existing non-empty profile list preserved (not overwritten).
     assert win_settings.profiles.len() == 1u64
     assert !migrate_settings(mut win_settings, core_protocol.Platform.Windows, true)
+}
+
+/// A disk that fills up in the middle of an append: half of the bytes arrive. Everything else goes on to the real one.
+layer FullDisk: std.sys.Fs needs { std.sys.Fs } {
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        std.sys.Fs.write_all(fd, bytes[0u64..bytes.len / 2u64])?
+        fail std.sys.IoError { kind: std.sys.IoKind.Other { code: 28i32 }, path: "" }
+    }
+    fn read(path: str) -> std.Vec<u8> fails { std.sys.IoError } { std.sys.Fs.read(path)? }
+    fn read_into(path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError } { std.sys.Fs.read_into(path, mut into)? }
+    fn read_text(path: str) -> str fails { std.sys.IoError, std.Malformed } { std.sys.Fs.read_text(path)? }
+    fn write(path: str, bytes: std.Vec<u8>) fails { std.sys.IoError } { std.sys.Fs.write(path, bytes)? }
+    fn list(dir: str) -> std.Vec<std.sys.DirEntry> fails { std.sys.IoError } { std.sys.Fs.list(dir)? }
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } { std.sys.Fs.stat(path)? }
+    fn stat_fd(fd: std.os.Fd) -> std.sys.Stat fails { std.sys.IoError } { std.sys.Fs.stat_fd(fd)? }
+    fn remove(path: str) fails { std.sys.IoError } { std.sys.Fs.remove(path)? }
+    fn rename(src: str, to: str) fails { std.sys.IoError } { std.sys.Fs.rename(src, to)? }
+    fn create_dir_mode(path: str, mode: u32) fails { std.sys.IoError } { std.sys.Fs.create_dir_mode(path, mode)? }
+    fn read_link(path: str) -> str fails { std.sys.IoError } { std.sys.Fs.read_link(path)? }
+    fn resolve(path: str) -> str fails { std.sys.IoError } { std.sys.Fs.resolve(path)? }
+    fn exists(path: str) -> bool fails { std.sys.IoError } { std.sys.Fs.exists(path)? }
+    fn make_dir_all(path: str) fails { std.sys.IoError } { std.sys.Fs.make_dir_all(path)? }
+    fn remove_tree(path: str) fails { std.sys.IoError } { std.sys.Fs.remove_tree(path)? }
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } { std.sys.Fs.open(path, how)? }
+    fn read_some(fd: std.os.Fd, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { std.sys.Fs.read_some(fd, mut into)? }
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } { std.sys.Fs.sync(fd, how)? }
+    fn lock(fd: std.os.Fd, how: std.os.FlockMode) fails { std.sys.IoError } { std.sys.Fs.lock(fd, how)? }
+    fn size(fd: std.os.Fd) -> u64 fails { std.sys.IoError } { std.sys.Fs.size(fd)? }
+    fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { std.sys.Fs.read_at(fd, at, len, mut into)? }
+    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } { std.sys.Fs.write_at(fd, at, bytes)? }
+    fn truncate(fd: std.os.Fd, len: u64) fails { std.sys.IoError } { std.sys.Fs.truncate(fd, len)? }
+    fn temp_seed(leaf: str) -> (i32, u64) { std.sys.Fs.temp_seed(leaf) }
+    fn copy_file_with(src: str, to: str, opts: std.sys.CopyOptions) -> u64 fails { std.sys.IoError } { std.sys.Fs.copy_file_with(src, to, opts)? }
+    fn native_fd(fd: std.os.Fd) -> std.Option<std.sys.NativeFileFd> { let _ = fd
+        .None }
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } { std.sys.Fs.close(move fd)? }
+    fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, mode: u32) -> std.os.Fd fails { std.sys.IoError } { std.sys.Fs.open_mode_os(path, how, mode)? }
+    fn read_into_os(path: std.path.OsPath, mut into: std.bytes.Bytes) fails { std.sys.IoError } { std.sys.Fs.read_into_os(path, mut into)? }
+    fn write_os(path: std.path.OsPath, bytes: std.Vec<u8>) fails { std.sys.IoError } { std.sys.Fs.write_os(path, bytes)? }
+    fn stat_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } { std.sys.Fs.stat_os(path)? }
+    fn stat_follow_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } { std.sys.Fs.stat_follow_os(path)? }
+    fn exists_os(path: std.path.OsPath) -> bool fails { std.sys.IoError } { std.sys.Fs.exists_os(path)? }
+    fn remove_os(path: std.path.OsPath) fails { std.sys.IoError } { std.sys.Fs.remove_os(path)? }
+    fn rename_os(src: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } { std.sys.Fs.rename_os(src, to)? }
+    fn link_os(src: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } { std.sys.Fs.link_os(src, to)? }
+    fn create_dir_mode_os(path: std.path.OsPath, mode: u32) fails { std.sys.IoError } { std.sys.Fs.create_dir_mode_os(path, mode)? }
+    fn sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError } { std.sys.Fs.sync_dir_os(dir)? }
+    fn mmap_ro_os(path: std.path.OsPath) -> std.ReadMap fails { std.sys.IoError } { std.sys.Fs.mmap_ro_os(path)? }
+    fn mmap_ro_fd(fd: std.os.Fd) -> std.ReadMap fails { std.sys.IoError } { std.sys.Fs.mmap_ro_fd(fd)? }
+    fn mmap_shm_ro_fd(fd: std.os.Fd) -> std.SharedReadMap fails { std.sys.IoError } { std.sys.Fs.mmap_shm_ro_fd(fd)? }
+}
+
+test "A record cut off by a full disk is taken out again, so the next one is not lost with it" {
+    provide { std.sys.MemFs } {
+        let dir = "/full"
+        std.sys.Fs.make_dir_all(dir)?
+        append_history_line_fs(dir, sample_rec("tr-1", 1000u64, "mic", "fa", "chat", "یک", "یک", false))?
+        let path = std.path.join(dir, HISTORY_FILENAME)
+        let before = std.sys.Fs.read(path)?
+        provide { FullDisk } {
+            let failed = try { append_history_line_fs(dir, sample_rec("tr-2", 2000u64, "mic", "fa", "chat", "دو", "دو", false))?; false } catch { StoreError.Io { .. } => true, StoreError.CorruptData { .. } | StoreError.NotFound { .. } => false }
+            assert failed
+        }
+        assert std.sys.Fs.read(path)? == before
+        append_history_line_fs(dir, sample_rec("tr-3", 3000u64, "mic", "fa", "chat", "سه", "سه", false))?
+        assert ids_after_open(dir)? == ["tr-3", "tr-1"]
+    }
+}
+
+/// Two lines as version 1.0.0 wrote them.
+const LINE_FA: str = "{\"id\":\"tr-1\",\"createdAtMs\":1000,\"durationMs\":2100,\"source\":\"mic\",\"lang\":\"fa\",\"rtl\":true,\"profileId\":\"chat\",\"rawText\":\"می\u{200C}روم\",\"cleanedText\":\"می\u{200C}روم.\",\"wordCount\":1,\"starred\":false,\"injected\":true,\"segments\":[{\"startMs\":0,\"endMs\":2100,\"text\":\"می\u{200C}روم.\"}],\"words\":[]}"
+const LINE_EN: str = "{\"id\":\"tr-2\",\"createdAtMs\":2000,\"durationMs\":2100,\"source\":\"file\",\"lang\":\"en\",\"rtl\":false,\"profileId\":\"chat\",\"rawText\":\"she said \\\"hi\\\"\",\"cleanedText\":\"She said \\\"hi\\\".\",\"wordCount\":3,\"starred\":true,\"injected\":true,\"segments\":[{\"startMs\":0,\"endMs\":2100,\"text\":\"She said \\\"hi\\\".\"}],\"words\":[]}"
+
+priv fn ids_after_open(dir: str) -> Vec<str> needs { std.sys.Fs } fails { StoreError } {
+    let ids: Vec<str> = []
+    for rec in LocalStore.open(dir, core_protocol.Platform.Macos)?.history { ids.push(rec.id.clone()) }
+    ids
+}
+
+priv fn joined(parts: [Vec<u8>]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for part in parts { for b in part { out.push(b) } }
+    out
+}
+
+/// The first bytes of `line`, up to `extra` bytes into the first place where `letter` stands.
+priv fn cut(line: str, letter: str, extra: u64) -> Vec<u8> fails { std.NotFound } {
+    std.bytes.of_str(line).slice(0u64, line.find(letter)? + extra)
+}
+
+test "A damaged history never stops the start, keeps every readable record, and takes the next one" {
+    let nl = std.bytes.of_str("\n")
+    let en = std.bytes.of_str(LINE_EN)
+    let fa = std.bytes.of_str(LINE_FA)
+    let zeros = Vec.filled<u8>(600u64, 0u8)
+    let none: Vec<str> = []
+    let en_only: Vec<str> = ["tr-2"]
+    let both: Vec<str> = ["tr-2", "tr-1"]
+    let cases: Vec<(str, Vec<u8>, Vec<str>, bool)> = [
+        ("empty file", [], none.clone(), false),
+        ("file of 1.0.0", joined([fa.clone(), nl.clone(), en.clone(), nl.clone()]), both.clone(), false),
+        ("last line without its end", joined([fa.clone(), nl.clone(), en.clone()]), both.clone(), false),
+        ("cut in a two-byte letter", joined([en.clone(), nl.clone(), cut(LINE_FA, "م", 1u64)?]), en_only.clone(), true),
+        ("cut in a three-byte letter, first byte", joined([en.clone(), nl.clone(), cut(LINE_FA, "\u{200C}", 1u64)?]), en_only.clone(), true),
+        ("cut in a three-byte letter, second byte", joined([en.clone(), nl.clone(), cut(LINE_FA, "\u{200C}", 2u64)?]), en_only.clone(), true),
+        ("cut in a line", joined([en.clone(), nl.clone(), cut(LINE_FA, "rawText", 3u64)?]), en_only.clone(), true),
+        ("only a cut letter", cut(LINE_FA, "م", 1u64)?, none.clone(), true),
+        ("a record of 1.0.0 behind a cut one", joined([cut(LINE_EN, "rawText", 3u64)?, fa.clone(), nl.clone(), en.clone(), nl.clone()]), both.clone(), true),
+        ("a record of 1.0.0 behind a cut letter", joined([cut(LINE_FA, "م", 1u64)?, en.clone(), nl.clone(), fa.clone(), nl.clone()]), both.clone(), true),
+        ("zero bytes between two lines", joined([fa.clone(), nl.clone(), zeros.clone(), nl.clone(), en.clone(), nl.clone()]), both.clone(), true),
+        ("zero bytes before a record", joined([fa.clone(), nl.clone(), zeros.clone(), en.clone(), nl.clone()]), both.clone(), true),
+        ("zero bytes behind a record", joined([fa.clone(), nl.clone(), en.clone(), zeros.clone()]), both.clone(), true),
+    ]
+    for (name, bytes, ids, damaged) in cases {
+        provide { std.sys.MemFs } {
+            let dir = "/damaged"
+            std.sys.Fs.make_dir_all(dir)?
+            let path = std.path.join(dir, HISTORY_FILENAME)
+            let copy = "${path}${CORRUPT_BACKUP_SUFFIX}"
+            std.sys.Fs.write(path, bytes)?
+            std.test.assert_eq("$name: start", ids_after_open(dir)?, ids)
+            std.test.assert_eq("$name: doctor", LocalStore.open_readonly(dir, core_protocol.Platform.Macos).history_count, ids.len())
+
+            // The next dictation is there after a restart, and nothing was thrown away yet
+            let store = LocalStore.open(dir, core_protocol.Platform.Macos)?
+            store.append_transcript(sample_rec("tr-9", 9000u64, "mic", "fa", "chat", "سلام", "سلام", false))?
+            let after: Vec<str> = ["tr-9"]
+            for id in ids { after.push(id.clone()) }
+            std.test.assert_eq("$name: next dictation", ids_after_open(dir)?, after)
+            assert !std.sys.Fs.exists(copy)?
+
+            // A star writes the file anew: the damaged bytes are kept once, not at every start
+            let on_disk = std.sys.Fs.read(path)?
+            for _ in 0u64..3u64 {
+                let again = LocalStore.open(dir, core_protocol.Platform.Macos)?
+                let _ = again.toggle_star("tr-9")?
+                let _ = again.toggle_star("tr-9")?
+            }
+            std.test.assert_eq("$name: after a star", ids_after_open(dir)?, after)
+            std.test.assert_eq("$name: copy", std.sys.Fs.exists(copy)?, damaged)
+            if damaged { assert std.sys.Fs.read(copy)? == on_disk }
+            assert !std.sys.Fs.exists("${copy}-2")?
+
+            // A deleted text is not kept in a copy either. The copy of the settings has no texts and stays.
+            std.sys.Fs.write("${copy}-2", bytes)?
+            let settings_copy = std.path.join(dir, "settings.json.corrupt")
+            std.sys.Fs.write(settings_copy, bytes)?
+            let last = LocalStore.open(dir, core_protocol.Platform.Macos)?
+            assert !last.delete_transcript("no such id")?
+            assert std.sys.Fs.exists("${copy}-2")?
+            assert last.delete_transcript("tr-9")?
+            assert !std.sys.Fs.exists(copy)? && !std.sys.Fs.exists("${copy}-2")?
+            assert std.sys.Fs.exists(settings_copy)?
+            std.test.assert_eq("$name: after a deletion", ids_after_open(dir)?, ids)
+        }
+    }
+}
+
+test "Damaged settings never stop the start: a cut letter costs only itself, and the damaged file is kept" {
+    let good = PersistedSettings.defaults(core_protocol.Platform.Macos)
+    good.active_lang_setting = "fa"
+    good.dictionary = [core_protocol.DictionaryTerm { id: "d-1", spoken: "بلادهاش", replacement: "Bloodhush" }]
+    let text = std.json.encode<PersistedSettings>(good)
+    let half_letter = std.bytes.of_str(text)
+    half_letter[text.find("هاش")?] = 0xFFu8
+    let cases: Vec<(str, Vec<u8>, str)> = [
+        ("a broken letter", half_letter, "fa"),
+        ("cut in a letter", cut(text, "هاش", 1u64)?, "auto"),
+        ("empty", [], "auto"),
+        ("zero bytes", Vec.filled<u8>(300u64, 0u8), "auto"),
+    ]
+    for (name, bytes, lang) in cases {
+        provide { std.sys.MemFs } {
+            let dir = "/settings"
+            std.sys.Fs.make_dir_all(dir)?
+            let path = std.path.join(dir, SETTINGS_FILENAME)
+            std.sys.Fs.write(path, bytes)?
+            for _ in 0u64..3u64 {
+                let store = LocalStore.open(dir, core_protocol.Platform.Macos)?
+                std.test.assert_eq("$name: language", store.settings.active_lang_setting, lang)
+                std.test.assert_eq("$name: dictionary", store.settings.dictionary.len(), if lang == "fa" { 1u64 } else { 0u64 })
+            }
+            assert std.sys.Fs.read("${path}${CORRUPT_BACKUP_SUFFIX}")? == bytes
+            assert !std.sys.Fs.exists("${path}${CORRUPT_BACKUP_SUFFIX}-2")?
+        }
+    }
+}
+
+priv fn numbered(n: u64) -> core_protocol.TranscriptRecord {
+    sample_rec("tr-$n", n, "dictation", "en", "chat", "text $n", "text $n", false)
+}
+
+test "A history that cannot be read at the start is never written over" {
+    provide { std.sys.MemFs } {
+        let dir = "/unreadable"
+        let path = std.path.join(dir, HISTORY_FILENAME)
+        let first = std.json.encode<core_protocol.TranscriptRecord>(numbered(1u64))
+        let second = std.json.encode<core_protocol.TranscriptRecord>(numbered(2u64))
+        let old = std.bytes.of_str("$first\n$second\n")
+        // A folder in its place stands for any read error that is gone a moment later
+        std.sys.Fs.make_dir_all(path)?
+        let store = LocalStore.open(dir, core_protocol.Platform.Macos)?
+        std.sys.Fs.remove_tree(path)?
+        std.sys.Fs.write(path, old)?
+        store.append_transcript(numbered(3u64))?
+        assert (try store.delete_transcript("tr-3")).is_err()
+        std.test.assert_eq("still in the list", store.history.len(), 1u64)
+        std.test.assert_eq("all three are in the file", ids_after_open(dir)?.len(), 3u64)
+    }
+}
+
+test "Deleting a term or a snippet removes the copy of damaged settings" {
+    provide { std.sys.MemFs } {
+        let dir = "/copies"
+        let store = LocalStore.open(dir, core_protocol.Platform.Macos)?
+        let copy = std.path.join(dir, "${SETTINGS_FILENAME}${CORRUPT_BACKUP_SUFFIX}")
+        store.upsert_term(core_protocol.DictionaryTerm { id: "d-1", spoken: "a", replacement: "b" })?
+        std.sys.Fs.write(copy, std.bytes.of_str("old"))?
+        assert !store.delete_term("no such id")?
+        assert std.sys.Fs.exists(copy)?
+        assert store.delete_term("d-1")?
+        assert !std.sys.Fs.exists(copy)?
+    }
 }

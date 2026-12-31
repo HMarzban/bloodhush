@@ -7,8 +7,8 @@
 import { BRAND } from "./brand.js";
 import { icon } from "./icons.js";
 import { SpectrumRenderer } from "./spectrum.js";
-import { store, formatTimer, getActiveProfile, resolveCustomHudAccent, CUSTOM_BASE_TO_PRESET } from "./store.js";
-import { rpc, mutate } from "./ipc.js";
+import { store, formatTimer, getActiveProfile, resolveCustomHudAccent, CUSTOM_BASE_TO_PRESET, keyWorks } from "./store.js";
+import { rpc, mutate, dismissClipboardNotice, isNotSaved, OFFLINE_MESSAGE } from "./ipc.js";
 import { renderLanguagePanel, wireLanguagePickers, escapeHtml, liveText, setDictationLanguage } from "./asr-controls.js";
 import { formatBindingLabel } from "./shortcuts.js";
 
@@ -26,14 +26,26 @@ export function mountHud(container, { isPreview = false } = {}) {
   let geomRaf = 0;
   let geomInfo = null;
   let resizeTimer = 0;
+  let windowSize = "";
+  // The notch at rest: since when nothing but the closed shape is seen, and whether the pointer is on it
+  let restingSince = 0;
+  let restTimer = 0;
+  let notchHover = false;
   let profileMenuOpen = false;
   const langUi = { langOpen: null, langQuery: "" };
   let orbExpanded = false;
   let notchTrayExpanded = true;
   let prevNotchState = null;
+  let notchDoneAt = 0;
+  let notchFoldTimer = 0;
+  let foldedTimer = 0;
   let prevDrawerOpen = false;
   let clipboardOnly = false;
+  let notCopied = false;
+  let notSaved = false;
   let dictationBusy = false;
+  let noticeTimer = 0;
+  let lastAutoDismissNotice = null;
 
   const PRESET_MIN_GEOM = {
     "notch-island": [560, 180],
@@ -55,10 +67,25 @@ export function mountHud(container, { isPreview = false } = {}) {
       if (preset === "stealth") return;
       const isNotch = preset === "notch-island";
       const rect = el.getBoundingClientRect();
-      if (!isNotch && (rect.width < 40 || rect.height < 20)) return;
+      const natW = Math.max(Math.ceil(rect.width), Math.ceil(el.scrollWidth));
+      const natH = Math.max(Math.ceil(rect.height), Math.ceil(el.scrollHeight));
+      if (!isNotch && (natW < 40 || natH < 20)) return;
       const [minW, minH] = PRESET_MIN_GEOM[preset] || [368, 64];
-      const width = isNotch ? 560 : Math.max(minW, Math.ceil(rect.width + 24));
-      const height = isNotch ? 180 : Math.max(minH, Math.ceil(rect.height + 24));
+      let width = isNotch ? 560 : Math.min(1000, Math.max(minW, natW + 24));
+      let height = isNotch ? 180 : Math.min(560, Math.max(minH, natH + 24));
+      // The window takes every click in its frame. A resting notch is always there, so its window is no larger than its shape
+      const shape = isNotch && geomInfo.resting && !notchHover && el.querySelector(".hud-notch-assembly");
+      clearTimeout(restTimer);
+      if (shape) {
+        restingSince ||= performance.now();
+        const left = restingSince + 600 - performance.now(); // it is still folding
+        if (left > 0) restTimer = setTimeout(syncGeometry, Math.ceil(left));
+        else {
+          const box = shape.getBoundingClientRect();
+          width = Math.min(560, 2 * Math.ceil(box.width / 2 + 1));
+          height = Math.min(180, Math.max(24, Math.ceil(box.bottom + 1)));
+        }
+      } else restingSince = 0;
       const key = `${width}x${height}|${preset}|${interactive}`;
       if (key === lastGeomKey) return;
       lastGeomKey = key;
@@ -66,15 +93,48 @@ export function mountHud(container, { isPreview = false } = {}) {
     });
   }
 
-  /** The backend can also resize the overlay on its own (ui.showHud): once it settles, claim our size again. */
+  /** The backend can also resize the overlay on its own (ui.showHud): once it settles, claim our size again.
+      The page of the notch keeps its size while its window changes, so there the app tells the size of the window. */
   function onWindowResize() {
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => {
-      if (lastGeomKey?.startsWith(`${window.innerWidth}x${window.innerHeight}|`)) return;
+      const size = geomInfo?.preset === "notch-island" && windowSize ? windowSize : `${window.innerWidth}x${window.innerHeight}`;
+      if (lastGeomKey?.startsWith(`${size}|`)) return;
       lastGeomKey = null;
       syncGeometry();
     }, 240);
   }
+
+  /** The overlay asks this before it shows itself: two frames after the new state is drawn at its new size, eight at most. */
+  if (!isPreview) window.__HUD_SETTLED__ = async () => {
+    lastGeomKey = null;
+    for (let i = 0, still = 0; i < 8 && still < 2; i += 1) {
+      syncGeometry();
+      await new Promise(requestAnimationFrame);
+      still = i > 1 && lastGeomKey?.startsWith(`${window.innerWidth}x${window.innerHeight}|`) ? still + 1 : 0;
+    }
+  };
+
+  if (!isPreview) window.__HUD_SIZED__ = (width, height) => {
+    windowSize = `${width}x${height}`;
+    if (geomInfo?.preset === "notch-island") onWindowResize();
+  };
+
+  /** Is the pointer on the notch? The Mac app says it itself (__HUD_POINTER__, -1 when it left), a browser by its events. */
+  let appPointer = false;
+  let lastPointer = [-1, -1];
+  function pointerAt(x, y) {
+    lastPointer = [x, y];
+    const box = container.querySelector(".hud-notch-assembly")?.getBoundingClientRect();
+    const on = Boolean(box) && x >= box.left && x <= box.right && y >= 0 && y <= box.bottom;
+    if (on === notchHover) return;
+    notchHover = on;
+    document.documentElement.toggleAttribute("data-notch-hover", on);
+    if (geomInfo?.resting) syncGeometry();
+  }
+  if (!isPreview) window.__HUD_POINTER__ = (x, y) => { appPointer = true; pointerAt(x, y); };
+  const onNotchPointer = (ev) => { if (!appPointer) pointerAt(ev.type === "pointerleave" ? -1 : ev.clientX, ev.clientY); };
+  if (!isPreview) for (const type of ["pointerover", "pointermove", "pointerleave"]) document.documentElement.addEventListener(type, onNotchPointer);
 
   /** Repaint only what a streaming partial can change. The canvas and every control keep their identity. */
   function patchLive(root, { transcript, transcriptDir, wordCount, eouProb, timerStr, announcement, langCode, langTitle, micConnecting }) {
@@ -91,7 +151,7 @@ export function mountHud(container, { isPreview = false } = {}) {
     setText(root.querySelector(".hud-dock-wordcount"), `${wordCount} words`);
 
     const phaseEl = root.querySelector(".hud-caption-phase");
-    if (phaseEl) setText(phaseEl, phaseLabel(root.dataset.phase || "idle", micConnecting));
+    if (phaseEl) setText(phaseEl, notSaved ? "Not saved" : phaseLabel(root.dataset.phase || "idle", micConnecting));
 
     if (langCode) {
       root.querySelectorAll(".hud-chip-lang").forEach((el) => {
@@ -131,6 +191,22 @@ export function mountHud(container, { isPreview = false } = {}) {
     if (!isPreview) setText(root.querySelector(":scope > .sr-only"), announcement);
   }
 
+  /** The notch never leaves the screen, so a finished text folds away by itself: after as long as the other displays
+      stay up. An open menu holds it, and "Not saved" stays until somebody closes it. */
+  function notchHasFolded(phase, isNotch, notice) {
+    clearTimeout(notchFoldTimer);
+    if (isPreview || !isNotch || phase !== "committed") {
+      notchDoneAt = 0;
+      return false;
+    }
+    notchDoneAt ||= performance.now();
+    if (isNotSaved(notice) || profileMenuOpen || langUi.langOpen === "hud") return false;
+    const left = notchDoneAt + (notice ? 6000 : 1200) - performance.now();
+    if (left <= 0) return true;
+    notchFoldTimer = setTimeout(() => render(store.getState()), Math.ceil(left));
+    return false;
+  }
+
   function render(state) {
     const { ui, dictation, profiles, customHud } = state;
     const isCustom = Boolean(customHud?.enabled);
@@ -140,10 +216,12 @@ export function mountHud(container, { isPreview = false } = {}) {
       : (ui.preset || "glass-pill");
     const effectiveTheme = store.resolveEffectiveTheme();
     const profile = getActiveProfile(state);
-    const phase = isPreview && PREVIEW_SAMPLE_PHASES.has(dictation.phase) ? "listening_speech" : dictation.phase;
+    const offline = !isPreview && state.connectionMode === "offline";
+    const phase = offline ? "error"
+      : isPreview && PREVIEW_SAMPLE_PHASES.has(dictation.phase) ? "listening_speech" : dictation.phase;
     // The Style preview shows the design, never the real session's error or clipboard notice
-    const visibleError = isPreview ? null : dictation.lastError;
-    const visibleNotice = isPreview ? null : dictation.clipboardOnlyNotice;
+    const visibleError = isPreview ? null : offline ? OFFLINE_MESSAGE : dictation.lastError;
+    let visibleNotice = isPreview ? null : dictation.clipboardOnlyNotice;
     const langCode = (dictation.detectedLang || "en").toUpperCase();
     const langTitle = typeof dictation.detectedLangConfidence === "number"
       ? `Language: ${langCode} (${Math.round(dictation.detectedLangConfidence * 100)}%)`
@@ -152,8 +230,8 @@ export function mountHud(container, { isPreview = false } = {}) {
     // Two-pass TinyASR streaming display: crisp beam-refined openText + volatile tailText
     const live = liveText(dictation);
     const isSample = isPreview && !live.full && isListeningPhase(phase);
-    const openText = isSample ? "Voice dictation ready" : live.body;
-    const tailText = isSample ? "listening…" : live.tail;
+    const openText = isSample ? "This is how your words" : live.body;
+    const tailText = isSample ? "will look" : live.tail;
     const eouProb = typeof dictation.eouProb === "number" ? dictation.eouProb : (isPreview ? 0.88 : null);
     const mods = isCustom
       ? customCfg.modules
@@ -163,7 +241,7 @@ export function mountHud(container, { isPreview = false } = {}) {
     const timerStr = formatTimer(isPreview && dictation.elapsedMs === 0 ? 4000 : dictation.elapsedMs);
     const wordCount = [openText, tailText].filter(Boolean).join(" ").trim().split(/\s+/).filter(Boolean).length;
     const primaryShortcut = state.shortcuts?.[0];
-    const shortcutLabel = primaryShortcut?.keys?.length
+    const shortcutLabel = !keyWorks(state) ? "" : primaryShortcut?.keys?.length
       ? formatBindingLabel(primaryShortcut.keys, primaryShortcut.mode || "hybrid", state.platform)
       : "Right ⌥";
 
@@ -181,7 +259,8 @@ export function mountHud(container, { isPreview = false } = {}) {
     }
 
     const isNotch = preset === "notch-island";
-    const notchState = notchStateFor(phase);
+    const notchState = notchHasFolded(phase, isNotch, visibleNotice) ? "dormant" : notchStateFor(phase);
+    if (notchState === "dormant" && phase === "committed") visibleNotice = null;
     if (isNotch && notchState === "dormant") {
       profileMenuOpen = false;
       langUi.langOpen = null;
@@ -199,13 +278,20 @@ export function mountHud(container, { isPreview = false } = {}) {
       else if (notchState === "committed") notchAnim = "pasted";
       else if (notchState === "dormant" && prevNotchState !== null) notchAnim = "settle";
     }
+    // The shape shrinks under a pointer that does not move, so ask again once it has folded
+    if (isNotch && notchState === "dormant" && prevNotchState !== null && prevNotchState !== "dormant") {
+      clearTimeout(foldedTimer);
+      foldedTimer = setTimeout(() => pointerAt(...lastPointer), 350);
+    }
     prevNotchState = isNotch ? notchState : null;
     prevDrawerOpen = notchDrawerOpen;
     const hasText = Boolean(openText || tailText);
     // Without auto-paste the text only reached the clipboard; remember that even after the notice is dismissed
     const isSecureInputNotice = Boolean(visibleNotice && /secure\s*input/i.test(visibleNotice));
     clipboardOnly = !isPreview && notchState === "committed" && (clipboardOnly || Boolean(visibleNotice));
-    const notchCommittedLabel = isSecureInputNotice ? "Secure Input · Copied" : (clipboardOnly ? "Copied" : "Pasted");
+    notCopied = clipboardOnly && (visibleNotice ? !/copied|clipboard/i.test(visibleNotice) : notCopied);
+    notSaved = clipboardOnly && (visibleNotice ? isNotSaved(visibleNotice) : notSaved);
+    const notchCommittedLabel = isSecureInputNotice ? "Secure Input · Copied" : notSaved ? "Not saved" : notCopied ? "In History" : (clipboardOnly ? "Copied" : "Pasted");
     const notchAbsorbsNotice = isNotch && notchState === "committed" && hasText && isSecureInputNotice && notchDrawerOpen;
     const micConnecting = !isPreview && Boolean(dictation.micConnecting);
     const uiDir = ui.uiDirection === "rtl" ? "rtl" : "ltr";
@@ -214,7 +300,7 @@ export function mountHud(container, { isPreview = false } = {}) {
     const transcript = hasText
       ? renderTwoPassText(openText, tailText, phase === "committed" ? null : eouProb)
       : `<span class="hud-placeholder ltr-isolate">${placeholderText(phase, micConnecting)}</span>`;
-    const announcement = isPreview ? "" : statusAnnouncement(phase, dictation);
+    const announcement = isPreview ? "" : statusAnnouncement(phase, dictation, visibleError, notSaved);
     const customWaveform = customCfg?.waveform || "bars";
 
     // Everything that shapes the DOM. Words, end-of-turn value, elapsed time, active language badge and
@@ -231,7 +317,7 @@ export function mountHud(container, { isPreview = false } = {}) {
       visibleError ? resolveHudError(visibleError) : "", visibleNotice || "",
       uiDir,
       Boolean(mods.eou && typeof eouProb === "number" && (!isNotch || notchState === "listening")),
-      Boolean(isNotch && notchState === "committed" && hasText), clipboardOnly, isSecureInputNotice,
+      Boolean(isNotch && notchState === "committed" && hasText), clipboardOnly, notCopied, notSaved, isSecureInputNotice,
     ]);
 
     // Starting dictation or switching preset resets the overlay window to a default size on the backend's side,
@@ -241,9 +327,28 @@ export function mountHud(container, { isPreview = false } = {}) {
       geomEpoch = epoch;
       lastGeomKey = null;
     }
+    // Auto-dismiss lingering clipboard notices after 15s (manual X or Escape always dismisses immediately).
+    // "Not saved" stays: the text is nowhere else. In the Menu Bar style it stays too: the "!" up there sends people to it.
+    if (!isPreview) {
+      if (visibleNotice && preset !== "stealth" && !isNotSaved(visibleNotice) && visibleNotice !== lastAutoDismissNotice) {
+        clearTimeout(noticeTimer);
+        lastAutoDismissNotice = visibleNotice;
+        noticeTimer = setTimeout(() => {
+          noticeTimer = 0;
+          lastAutoDismissNotice = null;
+          dismissClipboardNotice({ fromDisplay: true });
+        }, 15000);
+      } else if ((!visibleNotice || isNotSaved(visibleNotice)) && lastAutoDismissNotice !== null) {
+        clearTimeout(noticeTimer);
+        noticeTimer = 0;
+        lastAutoDismissNotice = null;
+      }
+    }
+    const isAccessibilityNotice = Boolean(visibleNotice && /accessibility|settings/i.test(visibleNotice));
     const geometry = {
       preset,
-      interactive: phase !== "idle" || preset === "studio-dock" || isNotch || profileMenuOpen || Boolean(langUi.langOpen) || Boolean(visibleError),
+      resting: isNotch && notchState === "dormant" && !visibleError && !visibleNotice,
+      interactive: phase !== "idle" || preset === "studio-dock" || preset === "kinetic-orb" || isNotch || profileMenuOpen || Boolean(langUi.langOpen) || Boolean(visibleError) || Boolean(visibleNotice),
     };
 
     const existingRoot = container.querySelector(".hud-root");
@@ -274,7 +379,7 @@ export function mountHud(container, { isPreview = false } = {}) {
           showPreview, timerStr, isPreview, orbExpanded,
           mods, isCustom, customWaveform,
           earconsEnabled: ui.earconsEnabled, wordCount, shortcutLabel,
-          notchState, notchAnim, notchDrawerOpen, notchDrawerAnim, clipboardOnly, notchCommittedLabel,
+          notchState, notchAnim, notchDrawerOpen, notchDrawerAnim, clipboardOnly, notSaved, notchCommittedLabel,
           micConnecting, lastError: visibleError,
         })}
         ${profileMenuOpen ? renderProfilePopover(profiles, profile.id) : ""}
@@ -284,7 +389,12 @@ export function mountHud(container, { isPreview = false } = {}) {
           <div class="hud-notice-banner" role="status" aria-live="polite">
             ${icon("clipboard", { size: 14 })}
             <span class="ui-prose">${escapeHtml(visibleNotice)}</span>
-            <button type="button" class="hud-action-btn" data-hud-action="dismiss-notice" aria-label="Dismiss clipboard notice">
+            ${!isNotch && isAccessibilityNotice ? `
+              <button type="button" class="hud-error-cta" data-hud-action="notice-open-accessibility" aria-label="Open Accessibility settings">
+                ${icon("settings", { size: 12 })} Settings
+              </button>
+            ` : ""}
+            <button type="button" class="hud-action-btn" data-hud-action="dismiss-notice" aria-label="Dismiss clipboard notice" title="Dismiss">
               ${icon("x", { size: 13 })}
             </button>
           </div>
@@ -333,14 +443,32 @@ export function mountHud(container, { isPreview = false } = {}) {
     });
 
     container.querySelector('[data-hud-action="cancel"]')?.addEventListener("click", () => {
+      if (isPreview) return;
       const ph = store.getState().dictation.phase;
       if (ph === "error") {
         store.update((s) => {
           s.dictation.lastError = null;
           s.dictation.phase = "idle";
         });
+        rpc("dictation.stop", { commit: false }).catch(() => {});
+        return;
       }
-      rpc("dictation.stop", { commit: false }).catch(() => {});
+      if (isActiveDictationPhase(ph)) {
+        rpc("dictation.stop", { commit: false }).catch(() => {});
+        return;
+      }
+      // Idle / committed / cancelled: X hides the floating HUD and clears lingering notices.
+      dismissClipboardNotice({ fromDisplay: true });
+      store.update((s) => { s.hudVisible = false; });
+      rpc("ui.showHud", { visible: false }).catch(() => {});
+    });
+
+    container.querySelector('[data-hud-action="hide-hud"]')?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (isPreview) return;
+      dismissClipboardNotice({ fromDisplay: true });
+      store.update((s) => { s.hudVisible = false; });
+      rpc("ui.showHud", { visible: false }).catch(() => {});
     });
 
     container.querySelector('[data-hud-action="commit"]')?.addEventListener("click", () => {
@@ -364,11 +492,22 @@ export function mountHud(container, { isPreview = false } = {}) {
     });
 
     container.querySelector('[data-hud-action="open-studio"]')?.addEventListener("click", () => {
-      rpc("ui.openStudio", { route: "/capture" });
+      rpc("ui.openStudio", { route: "/capture" }).catch(() => {});
     });
 
     container.querySelector('[data-hud-action="dismiss-notice"]')?.addEventListener("click", () => {
-      store.update((s) => { s.dictation.clipboardOnlyNotice = null; });
+      clearTimeout(noticeTimer);
+      noticeTimer = 0;
+      lastAutoDismissNotice = null;
+      dismissClipboardNotice({ fromDisplay: true });
+    });
+
+    container.querySelector('[data-hud-action="notice-open-accessibility"]')?.addEventListener("click", () => {
+      clearTimeout(noticeTimer);
+      noticeTimer = 0;
+      lastAutoDismissNotice = null;
+      dismissClipboardNotice({ fromDisplay: true });
+      rpc("permissions.openSettings", { kind: "accessibility" }).catch(() => {});
     });
 
     container.querySelector('[data-hud-action="dismiss-error"]')?.addEventListener("click", () => {
@@ -417,11 +556,24 @@ export function mountHud(container, { isPreview = false } = {}) {
   }
   function onEscapeKey(ev) {
     if (ev.key !== "Escape") return;
-    if (!profileMenuOpen && !langUi.langOpen) return;
-    profileMenuOpen = false;
-    langUi.langOpen = null;
-    langUi.langQuery = "";
-    render(store.getState());
+    if (profileMenuOpen || langUi.langOpen) {
+      profileMenuOpen = false;
+      langUi.langOpen = null;
+      langUi.langQuery = "";
+      render(store.getState());
+      return;
+    }
+    if (!isPreview) {
+      const st = store.getState();
+      if (st.dictation.clipboardOnlyNotice) {
+        dismissClipboardNotice({ fromDisplay: true });
+      } else if (st.dictation.lastError) {
+        store.update((s) => {
+          s.dictation.lastError = null;
+          if (s.dictation.phase === "error") s.dictation.phase = "idle";
+        });
+      }
+    }
   }
   document.addEventListener("pointerdown", onOutsidePointerDown, true);
   document.addEventListener("keydown", onEscapeKey);
@@ -451,6 +603,11 @@ export function mountHud(container, { isPreview = false } = {}) {
     if (previewTimer) clearInterval(previewTimer);
     window.removeEventListener("resize", onWindowResize);
     clearTimeout(resizeTimer);
+    clearTimeout(noticeTimer);
+    clearTimeout(notchFoldTimer);
+    clearTimeout(foldedTimer);
+    clearTimeout(restTimer);
+    for (const type of ["pointerover", "pointermove", "pointerleave"]) document.documentElement.removeEventListener(type, onNotchPointer);
     cancelAnimationFrame(geomRaf);
     spectrum?.destroy();
   };
@@ -467,6 +624,10 @@ function scrollDockToEnd(el) {
 
 function isListeningPhase(phase) {
   return phase === "listening_speech" || phase === "listening_silence" || phase === "arming";
+}
+
+function isActiveDictationPhase(phase) {
+  return isListeningPhase(phase) || phase === "processing" || phase === "cleaning";
 }
 
 function notchStateFor(phase) {
@@ -520,7 +681,7 @@ function renderPresetMarkup({
   preset, phase, profile, langCode, langTitle, hasText, transcript, transcriptDir, eouProb,
   showPreview, timerStr, isPreview, orbExpanded,
   mods, isCustom, customWaveform, earconsEnabled, wordCount, shortcutLabel,
-  notchState, notchAnim, notchDrawerOpen, notchDrawerAnim, clipboardOnly, notchCommittedLabel,
+  notchState, notchAnim, notchDrawerOpen, notchDrawerAnim, clipboardOnly, notSaved, notchCommittedLabel,
   micConnecting, lastError,
 }) {
   const wfMode = isCustom ? customWaveform : (preset === "kinetic-orb" ? "orb" : "bars");
@@ -542,12 +703,15 @@ function renderPresetMarkup({
   const timerChip = mods.timer ? `<span class="hud-timer" data-live-timer>${timerStr}</span>` : "";
 
   // The notch shows errors in its own drawer, so dismiss and retry stay reachable there with Actions turned off
+  const cancelLabel = phase === "error"
+    ? "Dismiss error"
+    : (isActiveDictationPhase(phase) ? "Cancel dictation" : "Hide floating HUD");
   const controls = mods.actions || (preset === "notch-island" && phase === "error") ? `
     <div class="row" style="gap:4px">
-      <button type="button" class="hud-action-btn" data-hud-action="cancel" aria-label="${phase === "error" ? "Dismiss error" : "Cancel dictation"}">
+      <button type="button" class="hud-action-btn" data-hud-action="cancel" aria-label="${cancelLabel}" title="${cancelLabel}">
         ${icon("x", { size: 14 })}
       </button>
-      <button type="button" class="hud-action-btn commit" data-hud-action="commit" aria-label="${isInactivePhase ? (phase === "error" ? "Retry dictation" : "Start dictation") : "Commit transcript"}">
+      <button type="button" class="hud-action-btn commit" data-hud-action="commit" aria-label="${isInactivePhase ? (phase === "error" ? "Retry dictation" : "Start dictation") : "Commit transcript"}" title="${isInactivePhase ? (phase === "error" ? "Retry dictation" : "Start dictation") : "Commit transcript"}">
         ${icon(isInactivePhase ? "mic" : "check", { size: 14 })}
       </button>
     </div>
@@ -569,10 +733,15 @@ function renderPresetMarkup({
                 </div>
                 <div class="hud-notch-reveal">
                   <div class="hud-notch-reveal-inner">
-                    <button type="button" class="hud-notch-quick-pill" data-hud-action="commit" aria-label="Start dictation (${escapeHtml(shortcutLabel)})">
+                    <button type="button" class="hud-notch-quick-pill" data-hud-action="commit" aria-label="Start dictation${shortcutLabel ? ` (${escapeHtml(shortcutLabel)})` : ""}">
                       ${icon("mic", { size: 11 })}
-                      <span class="ltr-isolate">Dictate · ${escapeHtml(shortcutLabel)}</span>
+                      <span class="ltr-isolate">Dictate${shortcutLabel ? ` · ${escapeHtml(shortcutLabel)}` : ""}</span>
                     </button>
+                    ${!isPreview ? `
+                      <button type="button" class="hud-action-btn hud-notch-hide-btn" data-hud-action="hide-hud" aria-label="Hide floating HUD" title="Hide floating HUD">
+                        ${icon("x", { size: 11 })}
+                      </button>
+                    ` : ""}
                   </div>
                 </div>
               ` : `
@@ -601,7 +770,7 @@ function renderPresetMarkup({
                         <span class="hud-notch-error-msg ui-prose" role="alert">${escapeHtml(err.message)}</span>
                         ${renderErrorCta(err.action)}
                       ` : `
-                        ${notchState === "committed" && hasText ? `<span class="hud-notch-pasted-badge${clipboardOnly ? " is-clipboard" : ""}" title="${escapeHtml(notchCommittedLabel || (clipboardOnly ? "Copied" : "Pasted"))}">${icon("check", { size: 12 })} <span class="truncate">${escapeHtml(notchCommittedLabel || (clipboardOnly ? "Copied" : "Pasted"))}</span></span>` : ""}
+                        ${notchState === "committed" && hasText ? `<span class="hud-notch-pasted-badge${clipboardOnly ? " is-clipboard" : ""}" title="${escapeHtml(notchCommittedLabel || (clipboardOnly ? "Copied" : "Pasted"))}">${icon(notSaved ? "alert" : "check", { size: 12 })} <span class="truncate">${escapeHtml(notchCommittedLabel || (clipboardOnly ? "Copied" : "Pasted"))}</span></span>` : ""}
                         <div class="hud-preview-line bidi-text" dir="${transcriptDir}">${transcript}</div>
                       `}
                     </div>
@@ -617,15 +786,26 @@ function renderPresetMarkup({
       `;
     }
 
-    case "kinetic-orb":
+    case "kinetic-orb": {
+      const orbOpen = orbExpanded || isPreview || isActiveDictationPhase(phase);
+      const orbLangBadge = mods.lang ? (isPreview
+        ? `<span class="hud-orb-lang" title="${escapeHtml(langTitle)}">${escapeHtml(langCode)}</span>`
+        : `<button type="button" class="hud-orb-lang" data-lang-toggle="hud" aria-haspopup="listbox" title="${escapeHtml(langTitle)} — click to change">${escapeHtml(langCode)}</button>`) : "";
       return `
-        <div class="hud-preset-orb-wrap">
-          <button type="button" class="hud-surface hud-preset-orb hud-custom-target" data-hud-action="orb-toggle" aria-expanded="${orbExpanded}" aria-label="Toggle orb controls">
-            <canvas class="hud-orb-canvas" data-spectrum="${escapeHtml(isCustom && customWaveform === "minimal-dot" ? "minimal-dot" : "orb")}" width="80" height="80"></canvas>
-            <div class="hud-orb-core">${icon(phase === "committed" ? "check" : "mic", { size: 16 })}</div>
-            ${mods.lang ? `<span class="hud-orb-lang" title="${escapeHtml(langTitle)}">${escapeHtml(langCode)}</span>` : ""}
-          </button>
-          <div class="hud-surface hud-orb-drawer hud-custom-target ${(orbExpanded || isPreview || phase === "listening_speech") ? "is-open" : ""}">
+        <div class="hud-preset-orb-wrap${orbOpen ? " is-expanded" : ""}">
+          <div class="hud-orb-shell">
+            <button type="button" class="hud-surface hud-preset-orb hud-custom-target" data-hud-action="orb-toggle" aria-expanded="${orbOpen}" aria-label="${orbOpen ? "Collapse orb controls" : "Expand orb controls"}" title="${orbOpen ? "Collapse controls" : "Expand controls"}">
+              <canvas class="hud-orb-canvas" data-spectrum="${escapeHtml(isCustom && customWaveform === "minimal-dot" ? "minimal-dot" : "orb")}" width="80" height="80"></canvas>
+              <div class="hud-orb-core">${icon(phase !== "committed" ? "mic" : notSaved ? "alert" : "check", { size: 16 })}</div>
+            </button>
+            ${orbLangBadge}
+            ${!isPreview && !orbOpen ? `
+              <button type="button" class="hud-orb-close" data-hud-action="hide-hud" aria-label="Hide floating HUD" title="Hide floating HUD">
+                ${icon("x", { size: 11 })}
+              </button>
+            ` : ""}
+          </div>
+          <div class="hud-surface hud-orb-drawer hud-custom-target ${orbOpen ? "is-open" : ""}">
             <div class="hud-orb-drawer-row">
               ${profileChip}
               ${eouArc}
@@ -638,6 +818,7 @@ function renderPresetMarkup({
           </div>
         </div>
       `;
+    }
 
     case "caption-bar":
       return `
@@ -645,7 +826,7 @@ function renderPresetMarkup({
           <div class="hud-caption-meta">
             <div class="row" style="gap:8px;min-inline-size:0;flex-wrap:wrap">
               <span class="hud-dot"></span>
-              <span class="hud-caption-phase">${phaseLabel(phase, micConnecting)}</span>
+              <span class="hud-caption-phase">${notSaved ? "Not saved" : phaseLabel(phase, micConnecting)}</span>
               ${timerChip}
               ${profileChip}
               ${langChip}
@@ -816,11 +997,12 @@ function phaseLabel(phase, micConnecting = false) {
   }
 }
 
-function statusAnnouncement(phase, dictation) {
+function statusAnnouncement(phase, dictation, error, notSaved) {
   if (dictation?.micConnecting) return "Connecting mic…";
   if (phase === "listening_silence" || phase === "arming") return "Listening";
   if (phase === "processing") return "Transcribing";
+  if (phase === "committed" && notSaved) return "Not saved to History";
   if (phase === "committed") return dictation.finalText ? "Transcript committed" : "Done";
-  if (phase === "error") return `Error: ${resolveHudError(dictation.lastError).message || "Dictation error"}`;
+  if (phase === "error") return `Error: ${resolveHudError(error).message || "Dictation error"}`;
   return "";
 }

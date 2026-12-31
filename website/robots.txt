@@ -1,5 +1,6 @@
+# Crawlers read robots.txt only at the root of a host. While the site lives in a folder of github.io, nobody reads this file.
+# It starts to count the day the site has a domain of its own. Until then nothing is forbidden, because the root has no robots.txt.
 User-agent: *
 Allow: /
 
-# Update origin once final repository / custom domain is published
 Sitemap: https://hmarzban.github.io/bloodhush/sitemap.xml

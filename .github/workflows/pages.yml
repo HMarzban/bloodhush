@@ -33,7 +33,7 @@ jobs:
         run: |
           for f in design/instruments/*.js design/instruments/kit/*.js; do node --check "$f"; done
           python3 design/instruments/tools/bundle.py
-          git diff --exit-code -- website/index.html
+          git diff --exit-code -- website/index.html website/fonts
 
       - name: The public address is filled in
         run: ./scripts/set-repo.sh --check

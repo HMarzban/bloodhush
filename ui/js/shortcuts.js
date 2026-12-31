@@ -152,9 +152,6 @@ export function checkShortcutConflict(keys, mode = "chord", platform = "macos") 
     if (sig === "Meta+Space" || sig === "Alt+F2" || sig === "Alt+Ctrl+KeyT" || sig === "Alt+Space") {
       return { severity: "warning", conflictWith: "Linux Desktop / Terminal Shortcut", reason: "Commonly bound by GNOME, KDE Plasma, or window manager launchers.", suggestedAlternatives: alts };
     }
-    if (platform === "linux_wayland") {
-      return { severity: "clean", reason: "Wayland session: bind via XDG GlobalShortcuts Portal for compositor-managed delivery.", suggestedAlternatives: alts };
-    }
   }
 
   if (sig === "Ctrl+Space") {
@@ -178,7 +175,7 @@ export function platformLabel(platform) {
 /**
  * Mount the interactive Live Smart Shortcut Recorder + Live Hold/Double-Tap Timing Bar + Test Strip.
  */
-export function mountShortcutRecorder(container, binding, { platform, onSave, onBeginCapture, onEndCapture, onWaylandPortal }) {
+export function mountShortcutRecorder(container, binding, { platform, onSave, onBeginCapture, onEndCapture }) {
   const holdThresholdMs = binding.holdThresholdMs || 220;
   const doubleTapMs = binding.doubleTapWindowMs || 320;
   const maxTimingMs = Math.max(400, doubleTapMs + 100);
@@ -322,11 +319,6 @@ export function mountShortcutRecorder(container, binding, { platform, onSave, on
               <button type="button" class="btn btn-sm btn-ghost ltr-isolate" data-role="quick-pick" data-idx="${idx}">${escapeHtml(a.displayLabel)}</button>
             `).join("")}
           </div>
-          ${platform === "linux_wayland" ? `
-            <button type="button" class="btn btn-sm" data-role="wayland-portal">
-              ${icon("external-link", { size: 13 })} Configure via System Portal
-            </button>
-          ` : ""}
         </div>
 
         <div class="shortcut-test-strip ${testing ? "is-armed" : ""}" data-role="test-strip">
@@ -390,10 +382,6 @@ export function mountShortcutRecorder(container, binding, { platform, onSave, on
       draftMode = pick.mode;
       commitDraft();
       render();
-    });
-
-    container.querySelector('[data-role="wayland-portal"]')?.addEventListener("click", () => {
-      onWaylandPortal?.(binding.actionId);
     });
 
     container.querySelector('[data-role="test-toggle"]')?.addEventListener("click", () => {

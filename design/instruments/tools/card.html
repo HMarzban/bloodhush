@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>the share picture</title>
+<!-- The picture is its own ruler: 1200 x 630 are 756,000 pixels, the Mac file is about 2,210 KB, so one solid red square of 47 x 47 is the whole app.
+     tools/card.mjs takes the picture and counts the red pixels. #block is the still block for readers without scripts, #touch the icon for a home screen. -->
+<link rel="stylesheet" href="../kit/ink.css">
+<style>
+body::before{display:none}html,body{overflow:hidden;background:var(--ground)}
+#card{position:relative;width:100vw;height:100vh;color:#fff;font:400 40px/52px var(--mono);font-variant-ligatures:none}
+#field{position:absolute;inset:0}
+#card>div{position:absolute;left:var(--x);white-space:nowrap}
+#name{top:var(--top);--ink:#dc1f3a;--red:var(--w3)}#name svg{display:block;overflow:visible}
+#what{top:calc(var(--top) + 146px)}
+#size{bottom:var(--low);display:flex;align-items:center;gap:26px;font-size:34px;line-height:46px}
+#app{flex:none;background:#dc1f3a}
+body.block{background:none}html:has(.block){background:none}.block #card{display:none}#still{display:none;position:absolute;inset:0;width:100%}.block #still{display:block}
+#touch{display:none;position:absolute;inset:2px}.touch #card{display:none}.touch #touch{display:block}
+</style>
+</head>
+<body>
+<div id="card"><canvas id="field"></canvas>
+  <div id="name"></div>
+  <div id="what">a dictation app for Mac,<br>written in Blood.<br>it hears with TinyASR,<br>the model Telegram published.</div>
+  <div id="size"><span id="app"></span><span>if every pixel here is a kilobyte,<br>this red square is the app.<br>a language is 15 more.</span></div>
+</div>
+<canvas id="still"></canvas>
+<svg id="touch" viewBox="0 0 16 16" width="176" height="176" shape-rendering="crispEdges"></svg>
+<script src="../kit/ink.js"></script>
+<script src="../kit/speech.js"></script>
+<script src="../brand/shapes.js"></script>
+<script src="../kit/word.js"></script>
+<script src="../kit/block.js"></script>
+<script>
+const $ = (id) => document.getElementById(id), { clamp, BAYER } = Ink, KB = 2207; // bytes of the published disk image, in thousands. tools/card.mjs compares it with landing.js
+const W = innerWidth, H = innerHeight;
+if (location.hash === "#block") {
+  document.body.className = "block"; const block = Block(), lines = [[]]; let at = 0; SPEECH.words.forEach((w, i) => { const wide = w.text.length / 38; if (at + wide > 1) { lines.push([]); at = 0; } lines.at(-1).push({ i, at, wide }); at += wide + 1 / 38; });
+  Ink.screen($("still"), { dot: 1, live: false, height: () => H, draw(p) { const size = Math.min(p.w / 51, p.h / 47), floor = p.h - size * 4; block.step(0, 0, { row: null, touch: null, still: true, mark: 1, open: 0.5, sheet: 1 }); block.draw(p, { size, floor, cx: p.w * 0.545, cy: Math.max(size * 19, floor - size * 29), t: 0, still: true, loud: 0, lines }); } });
+} else if (location.hash === "#touch") { document.body.className = "touch"; $("touch").innerHTML = SHAPES.mark.map((d, k) => `<path d="${d}" fill="${k ? "#dc1f3a" : "#f3efea"}"/>`).join(""); }
+else document.fonts.ready.then(() => {
+  const css = $("card").style, x = Math.round((W - 1072) / 2); css.setProperty("--x", x + "px"); css.setProperty("--top", "54px"); css.setProperty("--low", "46px");
+  Word($("name"), { height: 124 }); const side = Math.round(Math.sqrt(KB)); $("app").style.cssText = `width:${side}px;height:${side}px`;
+  // the empty rest: the hatching of the page's bars. it thins out dot by dot toward everything that has to be read
+  const c = $("field"), g = c.getContext("2d"), img = g.createImageData(c.width = W, c.height = H), px = new Uint32Array(img.data.buffer), ink = 0xff5a5552;
+  const boxes = [...document.querySelectorAll("#name svg,#what,#size")].map((n) => n.getBoundingClientRect()).map((b, i, all) => ({ right: b.right, top: i ? b.top : -1e4, bottom: all[i + 1]?.top ?? 1e4 })); // the words own everything to their left
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    if (((x + y) % 10 + 10) % 10 > 1) continue;
+    let d = 1e9; for (const b of boxes) d = Math.min(d, Math.hypot(Math.max(0, x - b.right), Math.max(b.top - y, 0, y - b.bottom)));
+    const k = clamp((d - 24) / 170); if (k * k * (3 - 2 * k) > BAYER[y & 7][(x + (y >> 3)) & 7]) px[y * W + x] = ink;
+  }
+  g.putImageData(img, 0, 0); document.body.dataset.ready = side;
+});
+</script>
+</body>
+</html>

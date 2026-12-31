@@ -71,6 +71,7 @@ pub struct HistoryPage {
 pub struct HistoryLoadReport {
     pub records: Vec<core_protocol.TranscriptRecord> = []
     pub corrupt_lines_skipped: u64 = 0u64
+    pub unreadable: bool = false
 }
 
 /// Strictly read-only inspection result for `LocalStore.open_readonly` (used by `--doctor`).
@@ -117,6 +118,17 @@ pub fn atomic_write_text(dest_path: str, content: str) needs { std.sys.Fs } fail
     }
 }
 
+/// The first free name for the copy of a damaged file: `<path>.corrupt`, then `<path>.corrupt-2` and so on.
+priv fn backup_path(path: str) -> str needs { std.sys.Fs } {
+    let name = "${path}${CORRUPT_BACKUP_SUFFIX}"
+    let n: u64 = 2u64
+    while std.sys.Fs.exists(name) ?? false {
+        name = "${path}${CORRUPT_BACKUP_SUFFIX}-$n"
+        n += 1u64
+    }
+    name
+}
+
 priv fn read_text_if_exists(path: str) -> Option<str> needs { std.sys.Fs } fails { StoreError } {
     let present = std.sys.Fs.exists(path) catch {
         e => fail map_io_err(path, e)
@@ -144,28 +156,29 @@ pub fn load_settings_strict(
     parsed
 }
 
-/// Load `settings.json` with corruption recovery: if malformed, moves the broken file to
-/// `settings.json.corrupt` and returns clean defaults (plus `recovered = true`).
+/// Load `settings.json` and never let a damaged one stop the app. The damaged file moves to `settings.json.corrupt`.
+/// With a letter cut in two everything else is kept; when nothing can be read, the result is clean defaults.
+/// The second value says that the file was damaged.
 pub fn load_settings_or_recover(
     data_dir: str,
     platform: core_protocol.Platform,
 ) -> (PersistedSettings, bool) needs { std.sys.Fs } fails { StoreError } {
+    if (try load_settings_strict(data_dir, platform)).ok() is .Some(settings) { return (settings, false) }
     let path = std.path.join(data_dir, SETTINGS_FILENAME)
-    let .Some(raw) = read_text_if_exists(path)? else {
-        return (PersistedSettings.defaults(platform), false)
+    let raw: Vec<u8> = std.sys.Fs.read(path) ?? []
+    let backup = backup_path(path)
+    std.sys.Fs.rename(path, backup) catch {
+        e => fail map_io_err(backup, e)
     }
-    try {
-        let parsed = std.json.decode<PersistedSettings>(raw)?
-        (parsed, false)
-    } catch {
-        std.json.Bad { .. } => {
-            let backup = "${path}${CORRUPT_BACKUP_SUFFIX}"
-            std.sys.Fs.rename(path, backup) catch {
-                e => fail map_io_err(backup, e)
-            }
-            (PersistedSettings.defaults(platform), true)
-        }
+    let readable = try std.json.decode<PersistedSettings>(std.text.from_utf8_lossy(raw.view_of()))
+    let .Ok(settings) = move readable else {
+        return (PersistedSettings.defaults(platform), true)
     }
+    save_settings_fs(data_dir, settings) catch {
+        // No room for the repaired file: leave the damaged one, which can be read again at the next start
+        e => std.sys.Fs.rename(backup, path) catch { _ => fail e }
+    }
+    (move settings, true)
 }
 
 pub fn save_settings_fs(data_dir: str, settings: PersistedSettings) needs { std.sys.Fs } fails { StoreError } {
@@ -174,29 +187,71 @@ pub fn save_settings_fs(data_dir: str, settings: PersistedSettings) needs { std.
     atomic_write_text(path, encoded)?
 }
 
-/// Load `history.ndjson`, parsing one `TranscriptRecord` per non-empty line and sorting
-/// newest-first by `created_at_ms` (compatible with both 0.1.0 newest-first rewrites and
-/// 1.0.0 O(1) chronological appends).
-/// Malformed lines are skipped and counted in `corrupt_lines_skipped` so one damaged record
-/// never wipes the user's dictation history.
-pub fn load_history_fs(data_dir: str) -> HistoryLoadReport needs { std.sys.Fs } fails { StoreError } {
-    let path = std.path.join(data_dir, HISTORY_FILENAME)
-    let .Some(raw) = read_text_if_exists(path)? else {
-        return HistoryLoadReport {}
+priv fn decode_record(bytes: Vec<u8>) -> Option<core_protocol.TranscriptRecord> {
+    let text = std.text.from_utf8(bytes) catch { std.Malformed { .. } => return .None }
+    match try std.json.decode<core_protocol.TranscriptRecord>(text) {
+        .Ok(rec) => .Some(move rec)
+        .Err(_) => .None
     }
+}
+
+/// How every record begins. In the text of a record the quotes are escaped, so this never starts inside one.
+const RECORD_START: str = "{\"id\":"
+
+/// One record per line. The file is taken apart as bytes, because a full disk or a power cut can end it inside a letter
+/// or leave zero bytes. Of a damaged line only the unreadable part is skipped: a record that 1.0.0 wrote right behind
+/// a cut one is still found.
+priv fn parse_history(raw: Vec<u8>) -> HistoryLoadReport {
     let records: Vec<core_protocol.TranscriptRecord> = []
     let corrupt: u64 = 0u64
-    for line in raw.lines() {
-        let trimmed = line.trim()
-        if trimmed == "" { continue }
-        try {
-            let rec = std.json.decode<core_protocol.TranscriptRecord>(trimmed)?
-            records.push(move rec)
-        } catch {
-            std.json.Bad { .. } => { corrupt += 1u64 }
+    let mark = std.bytes.of_str(RECORD_START)
+    let at: u64 = 0u64
+    while at < raw.len() {
+        let end = at
+        let blank = true
+        while end < raw.len() && raw[end] != 10u8 {
+            if raw[end] != 32u8 && raw[end] != 9u8 && raw[end] != 13u8 { blank = false }
+            end += 1u64
         }
+        if !blank {
+            match decode_record(raw.slice(at, end)) {
+                .Some(rec) => records.push(move rec)
+                .None => {
+                    corrupt += 1u64
+                    let from = at
+                    while from + mark.len() <= end {
+                        if raw[from] == mark[0u64] && raw.slice(from, from + mark.len()) == mark {
+                            // Zero bytes may follow a whole record
+                            let stop = end
+                            while stop > from && raw[stop - 1u64] == 0u8 { stop -= 1u64 }
+                            if decode_record(raw.slice(from, stop)) is .Some(rec) {
+                                records.push(move rec)
+                                break
+                            }
+                        }
+                        from += 1u64
+                    }
+                }
+            }
+        }
+        at = end + 1u64
     }
-    records.sort_by { a, b =>
+    HistoryLoadReport { records, corrupt_lines_skipped: corrupt }
+}
+
+/// Load `history.ndjson` and sort newest-first by `created_at_ms` (compatible with both 0.1.0 newest-first rewrites
+/// and 1.0.0 O(1) chronological appends). Damage never stops the app: what cannot be read is skipped and counted in
+/// `corrupt_lines_skipped`, and `LocalStore.save_history` keeps a copy before it is written over.
+pub fn load_history_fs(data_dir: str) -> HistoryLoadReport needs { std.sys.Fs } {
+    let path = std.path.join(data_dir, HISTORY_FILENAME)
+    if !(std.sys.Fs.exists(path) ?? true) {
+        return HistoryLoadReport {}
+    }
+    let raw = std.sys.Fs.read(path) catch {
+        std.sys.IoError { .. } => return HistoryLoadReport { corrupt_lines_skipped: 1u64, unreadable: true }
+    }
+    let report = parse_history(raw)
+    report.records.sort_by { a, b =>
         if a.created_at_ms > b.created_at_ms {
             Ordering.Less
         } else if a.created_at_ms < b.created_at_ms {
@@ -205,7 +260,17 @@ pub fn load_history_fs(data_dir: str) -> HistoryLoadReport needs { std.sys.Fs } 
             Ordering.Equal
         }
     }
-    HistoryLoadReport { records, corrupt_lines_skipped: corrupt }
+    report
+}
+
+/// False when the file ends inside a line, as 1.0.0 left it on a full disk. The next record would become part of it.
+priv fn ends_with_whole_line(path: str, size: u64) -> bool needs { std.sys.Fs } {
+    if size == 0u64 { return true }
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read) catch { std.sys.IoError { .. } => return false }
+    defer std.sys.Fs.close_quiet(move fd)
+    let last = std.bytes.Bytes.new()
+    let n = std.sys.Fs.read_at(fd, size - 1u64, 1u64, mut last) ?? 0u64
+    n == 1u64 && last.byte(0u64) == 10u8
 }
 
 /// Append a single `TranscriptRecord` JSON line to `history.ndjson` in O(1) via `OpenHow.Append`.
@@ -229,8 +294,14 @@ pub fn append_history_line_fs(
         }
     }
     defer std.sys.Fs.close_quiet(move fd)
+    let before = std.sys.Fs.size(fd) catch { e => fail map_io_err(path, e) }
+    if !ends_with_whole_line(path, before) { line = "\n$line" }
     std.sys.Fs.write_all(fd, std.bytes.of_str(line).view_of()) catch {
-        e => fail map_io_err(path, e)
+        e => {
+            // A full disk takes the first part of the line. Left there, it would swallow the next record.
+            std.sys.Fs.truncate(fd, before) catch { cut => fail map_io_err(path, cut) }
+            fail map_io_err(path, e)
+        }
     }
 }
 
@@ -255,7 +326,7 @@ pub layer StoreService.FsLayer: StoreService needs { std.sys.Fs } {
         save_settings_fs(data_dir, settings)?
     }
     fn load_history(data_dir: str) -> HistoryLoadReport fails { StoreError } {
-        load_history_fs(data_dir)?
+        load_history_fs(data_dir)
     }
     fn save_history(data_dir: str, records: [core_protocol.TranscriptRecord]) fails { StoreError } {
         save_history_fs(data_dir, records)?
@@ -272,6 +343,8 @@ pub struct LocalStore {
     pub history: Vec<core_protocol.TranscriptRecord>
     pub settings_recovered: bool = false
     pub corrupt_history_lines: u64 = 0u64
+    /// The file was there but could not be read, so `history` does not know what is in it
+    pub history_unreadable: bool = false
 }
 
 /// Inspect `data_dir` strictly read-only: ZERO `make_dir_all`, ZERO `.corrupt` rename,
@@ -335,29 +408,14 @@ pub fn LocalStore.open_readonly(
     if hist_present {
         status.history_exists = true
         try {
-            let raw = std.sys.Fs.read_text(hist_path)?
-            let valid_count: u64 = 0u64
-            let corrupt_count: u64 = 0u64
-            for line in raw.lines() {
-                let trimmed = line.trim()
-                if trimmed == "" { continue }
-                try {
-                    let _ = std.json.decode<core_protocol.TranscriptRecord>(trimmed)?
-                    valid_count += 1u64
-                } catch {
-                    std.json.Bad { .. } => { corrupt_count += 1u64 }
-                }
-            }
-            status.history_count = valid_count
-            status.corrupt_history_lines = corrupt_count
+            let report = parse_history(std.sys.Fs.read(hist_path)?)
+            status.history_count = report.records.len()
+            status.corrupt_history_lines = report.corrupt_lines_skipped
         } catch {
             std.sys.IoError { kind, .. } => {
                 if status.io_error is .None {
                     status.io_error = .Some("$kind")
                 }
-            }
-            std.Malformed { .. } => {
-                status.corrupt_history_lines = 1u64
             }
         }
     }
@@ -375,13 +433,14 @@ pub fn LocalStore.open(
         e => fail map_io_err(data_dir, e)
     }
     let (settings, recovered) = load_settings_or_recover(data_dir, platform)?
-    let hist = load_history_fs(data_dir)?
+    let hist = load_history_fs(data_dir)
     LocalStore {
         data_dir: data_dir.clone()
         settings: move settings
         history: move hist.records
         settings_recovered: recovered
         corrupt_history_lines: hist.corrupt_lines_skipped
+        history_unreadable: hist.unreadable
     }
 }
 
@@ -389,8 +448,41 @@ pub fn LocalStore.save_settings(store: LocalStore) needs { std.sys.Fs } fails { 
     save_settings_fs(store.data_dir, store.settings)?
 }
 
-pub fn LocalStore.save_history(store: LocalStore) needs { std.sys.Fs } fails { StoreError } {
-    save_history_fs(store.data_dir, store.history.view_of())?
+/// The copies made of a damaged file. They hold everything that was in it.
+priv fn remove_copies(data_dir: str, filename: str) needs { std.sys.Fs } fails { StoreError } {
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(data_dir) catch { e => fail map_io_err(data_dir, e) }
+    for entry in entries {
+        if entry.name.starts_with("${filename}${CORRUPT_BACKUP_SUFFIX}") {
+            let path = std.path.join(data_dir, entry.name)
+            std.sys.Fs.remove(path) catch { e => fail map_io_err(path, e) }
+        }
+    }
+}
+
+/// Writes the whole history anew. What `open` could not read would be gone with that, so the damaged file is copied to
+/// `history.ndjson.corrupt` first; without the copy nothing is written over. A history that could not be read at all is
+/// left alone until the next start: new texts are still added behind it, but nothing is taken out.
+pub fn LocalStore.save_history(mut store: LocalStore) needs { std.sys.Fs } fails { StoreError } {
+    if store.history_unreadable {
+        fail StoreError.Io { path: std.path.join(store.data_dir, HISTORY_FILENAME), message: "the history could not be read when Bloodhush started. Quit it, open it again and try once more" }
+    }
+    if store.corrupt_history_lines == 0u64 {
+        save_history_fs(store.data_dir, store.history.view_of())?
+        return
+    }
+    let path = std.path.join(store.data_dir, HISTORY_FILENAME)
+    let backup = backup_path(path)
+    try {
+        let raw = std.sys.Fs.read(path) catch { e => fail map_io_err(path, e) }
+        std.sys.Fs.write(backup, raw) catch { e => fail map_io_err(backup, e) }
+        save_history_fs(store.data_dir, store.history.view_of())?
+    } catch {
+        e => {
+            std.sys.Fs.remove(backup) catch { _ => fail e }
+            fail e
+        }
+    }
+    store.corrupt_history_lines = 0u64
 }
 
 pub fn LocalStore.set_ui_preferences(
@@ -528,6 +620,7 @@ pub fn LocalStore.delete_term(
     store.settings.dictionary.retain { t => t.id != id }
     if store.settings.dictionary.len() < before {
         store.save_settings()?
+        remove_copies(store.data_dir, SETTINGS_FILENAME)?
         return true
     }
     false
@@ -559,6 +652,7 @@ pub fn LocalStore.delete_snippet(
     store.settings.snippets.retain { s => s.id != id }
     if store.settings.snippets.len() < before {
         store.save_settings()?
+        remove_copies(store.data_dir, SETTINGS_FILENAME)?
         return true
     }
     false
@@ -608,17 +702,23 @@ pub fn LocalStore.toggle_star(
     fail StoreError.NotFound { id: id.clone() }
 }
 
+/// Who deletes a text wants it gone, so the copies of a damaged history go with it.
 pub fn LocalStore.delete_transcript(
     mut store: LocalStore,
     id: str,
 ) -> bool needs { std.sys.Fs } fails { StoreError } {
-    let before = store.history.len()
+    if !store.history.any({ r => r.id == id }) { return false }
+    let before = store.history.clone()
     store.history.retain { r => r.id != id }
-    if store.history.len() < before {
-        store.save_history()?
-        return true
+    store.save_history() catch {
+        e => {
+            // Still in the file, so still in the list
+            store.history = move before
+            fail e
+        }
     }
-    false
+    remove_copies(store.data_dir, HISTORY_FILENAME)?
+    true
 }
 
 pub fn LocalStore.export_transcript_text(

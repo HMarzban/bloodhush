@@ -216,12 +216,23 @@ export function renderWordChips(words, { id = "word-timestamps", limit = 400 } =
   `;
 }
 
+/** Copy from the page, and say "copied" only when it was. Resolves to whether it was. */
+export async function copyText(text, done = "Copied") {
+  try {
+    await navigator.clipboard.writeText(text);
+    store.pushToast(done, "success");
+    return true;
+  } catch {
+    store.pushToast("Could not copy. Select the text and copy it by hand.", "error");
+    return false;
+  }
+}
+
 export function wireWordChips(root) {
   root.querySelectorAll("[data-copy-word]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const val = btn.dataset.copyWord || "";
-      navigator.clipboard?.writeText(val).catch(() => {});
-      store.pushToast(`Copied ${val}`, "info");
+      copyText(val, `Copied ${val}`);
     });
   });
 }

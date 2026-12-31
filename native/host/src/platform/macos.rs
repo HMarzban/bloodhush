@@ -302,3 +302,15 @@ impl PlatformOps for MacosPlatform {
         unsafe { lede_macos_codesign_status() }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    /// After a first yes `CGPreflightPostEventAccess` keeps saying yes on macOS 15 to 27.2, even when the user takes the
+    /// permission away. The paste then went nowhere and the text was lost. Only `AXIsProcessTrusted` may decide.
+    #[test]
+    fn nobody_asks_the_post_event_check() {
+        let calls = [include_str!("../../objc/macos_ui.m"), include_str!("../../objc/macos_paste.m"), include_str!("../../objc/macos_audio.m")]
+            .map(|source| source.matches("CGPreflightPostEventAccess()").count());
+        assert_eq!(calls, [0, 0, 0]);
+    }
+}

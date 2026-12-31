@@ -2,6 +2,45 @@
 
 ## [Unreleased]
 
+## [1.0.1] - 2027-01-01
+
+### Fixed
+
+- The text of a finished recording is in History at once (`file.job_progress` with `done` loads the list again).
+- When the app has quit or died, a page left open in the browser says "Bloodhush does not answer" and offers Retry. Before, it switched to a demo and wrote made-up dictations.
+- One lost request no longer makes the page believe that the app is gone. After Retry the page takes the state from the app: it shows Stop while a dictation runs, and the text of one that ended meanwhile.
+- Many open tabs no longer block each other. Only the tab used last gets the events of the app; the others say so. When you come back to one, it shows a running dictation with Stop and the end of one it was showing; a dictation made elsewhere from start to end is in History. The click that brings a window back counts, also on Stop. Before, the seventh tab did not load and Stop did not reach the app.
+- When the app refuses the event stream once, the page asks again after three seconds. Before, it got no events until it was loaded again.
+- Nothing made up is shown before the app answers either. The guide has no pretend dictation any more: its Test button appears once a language is installed.
+- Working on the page without the app: serve `ui/` with a plain file server and add `?sample` to the address. The page then says that its texts are made up. A page served by the app cannot get there.
+- In the browser there is a Quit button. Closing the page leaves the app running. After Quit the page still shows the text of a dictation that was running.
+- A recording that failed shows the reason in its row. Error messages at the edge stay for 8 seconds instead of 3, and a Quit refused from the menu bar says why.
+- A notice also appears when the text was pasted, for example "Not saved to History". That one has no 15-second timer, closing it on a floating display leaves it in the main window, and the displays show "Not saved" instead of "In History", "Done" or a check mark.
+- "Copied" appears only when something was copied. That goes for the Copy buttons too.
+- A download that fails says why, in the list and in the guide, next to Retry.
+- Linux: the page no longer promises a key, a shortcut portal or floating displays, and says to press Dictate. The guide starts with the language and asks for no macOS permission. Settings hides what does nothing there: permissions, restoring the clipboard, Launch at Login.
+- `tests/ui/check.mjs` tries this in a real browser.
+- Dynamic Notch: a finished text folds away after 1.2 seconds, one that waits on the clipboard after 6. "Not saved" stays.
+- The × hides a floating display that is idle. The Kinetic Orb and the closed Dynamic Notch have a × too.
+- Notices no longer cover the Kinetic Orb. They go away by themselves after 15 seconds. With a language written from the right, the Orb stays in its corner.
+- The permissions page updates when you come back from System Settings. "Chosen Apps" stands for "Choose Apps" of macOS 27.3, with a sentence on what it means.
+- The Dictate page has one line when the key or the pasting cannot work, with the button Show How. The key is shown only when it works.
+- The steps for a permission say where the page is, what it is called on macOS 27.3, and what to do after an update.
+- The guide ends with "Almost Ready" when Input Monitoring is missing, and closing it with × counts: it does not come back at the next start.
+- History shows the length the app measured, not one the page guessed.
+- "Bloodhush did not answer in time. Try again." replaces a raw "JSON-RPC timeout".
+- macOS 15: the six previews on the Style page fill their cards. Its WebKit does not stretch a grid inside a button.
+- `hud.html` tells the overlay when its new state is drawn (`window.__HUD_SETTLED__`).
+- macOS 15: a long line in History ends in dots.
+- The list in History never scrolls sideways when scroll bars are always shown.
+
 ## [1.0.0] - 2026-12-31
 
-The first public release. See the [main changelog](../CHANGELOG.md).
+The first public release. See the [main changelog](../CHANGELOG.md). What this part contains:
+
+- Plain HTML, CSS and JavaScript without a build step. Nothing is loaded from the internet.
+- Five sections: Dictate, History, Languages, Style, Settings. A guide through permissions and the first language.
+- Six floating displays: Dynamic Notch, Floating Pill, Kinetic Orb, Caption Bar, Mini-Studio Dock, Menu Bar. You can also make your own and share it as JSON.
+- Six themes: System, Light, Dark, OLED, Blood, Cyberpunk.
+- Live text changes in place, without flicker. Right-to-left languages are laid out from the right.
+- The name in the sidebar is drawn in torn capitals.

@@ -1,5 +1,7 @@
 # GitHub Pages Inspiration: five Blood ecosystem sites
 
+> **History.** Written before 1.0.0 and not kept up to date. [What is current](../README.md).
+
 > Inspected live on 2026-12-30 (HTML, linked CSS/JS bundles, meta/OG tags) alongside [`blood-design-system.md`](blood-design-system.md).
 > `heves.si/mri` is a client-rendered Vite SPA, so its copy was read from `<title>`, OG tags, `BloodKit-*.css` and the `mri-*.js` bundle.
 > Output: the zero-build site in [`website/`](../../website/) (`index.html`, `styles.css`, `brand.js`, `data.js`, `app.js`).

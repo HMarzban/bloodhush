@@ -1,0 +1,10 @@
+/* words for readers without scripts. landing.js takes them away when the live pieces come */
+[data-still] table{width:100%;border-collapse:collapse;color:var(--dim)}[data-still] table+table{margin-top:var(--g3)}
+[data-still] :is(th,td){padding:0 28px 14px 0;font-weight:400;text-align:start;vertical-align:top;text-wrap:pretty}[data-still] :is(th,td):last-child{padding-inline-end:0}
+[data-still] :is(caption,h3){margin:0;padding:0 0 14px;font:inherit;text-align:start;color:var(--white)}[data-still] thead th{color:var(--dark)}[data-still] tbody th{color:var(--white)}
+[data-still] .bars th:first-child{width:17.4em}[data-still] .bars :is(th,td):last-child{width:7em;text-align:end;color:var(--white)}[data-still] .meter{display:block;margin-top:5px}
+[data-still] ul{margin:0;padding:0;list-style:none;display:grid;gap:8px}[data-still] .row{display:flex;flex-wrap:wrap;gap:8px 26px}[data-still] s{color:var(--kick)}
+[data-still]>*+:is(p,h3){margin-top:var(--g3)}[data-still]>h3+*{margin-top:0}[data-still] pre.code{margin-block:14px 0;white-space:pre-wrap}[data-still] .offer-note{margin-top:12px}
+#top .install>[data-still]{margin-top:46px}/* room for what the scripts bring, so that nothing jumps */
+@media(max-width:640px){[data-still] :is(th,td){padding-inline-end:14px}[data-still] .bars th:first-child{width:auto}[data-still] .bars :is(th,td):nth-child(2){width:24%}[data-still] .bars thead th:nth-child(2){font-size:0}}
+[data-still] .wide :is(th,td){padding-inline-end:18px}@media(max-width:980px){[data-still] .wide{display:block;overflow-x:auto}[data-still] .wide :is(th,td){min-width:8.5em}}

@@ -11,21 +11,32 @@
  *   2. HTTP JSON-RPC + SSE (`POST /rpc` + `GET /events` served by `--ui-server`):
  *      - Connects SSE `/events` BEFORE issuing initial RPC
  *      - Supports BOTH synchronous HTTP 200 JSON-RPC responses AND async HTTP 202 + SSE responses!
- *   3. Standalone Interactive Demo Engine (`file://` or disconnected) with BroadcastChannel("bloodhush-sync").
+ *   3. Sample engine for working on ui/ without the app: only when the address says `?sample` and no app
+ *      answers there (see initIpc). A page that loses the app goes "offline"; it never invents text.
  */
 
 import { store, formatTimer, joinTinyAsrWords, CORE_MODELS } from "./store.js";
 import { checkShortcutConflict } from "./shortcuts.js";
 import { playEarcon } from "./earcons.js";
+import { BRAND } from "./brand.js";
 
 const isListeningPhase = (ph) => ph === "listening_speech" || ph === "listening_silence" || ph === "arming";
+const isBusyPhase = (ph) => isListeningPhase(ph) || ph === "cleaning";
 
 const PENDING = new Map();
 // Per-window unique string ids so Studio and HUD (sharing one /rpc server and SSE stream) never collide.
 const CLIENT_ID = `${/hud(\.html)?$/.test(window.location?.pathname || "") ? "hud" : "studio"}-${Math.random().toString(36).slice(2, 6)}`;
+const PAGE_KIND = CLIENT_ID.split("-")[0];
 let nextRpcId = 1;
-let transportMode = "demo";
+let transportMode = "offline";
 let eventSource = null;
+/** When this page took the event stream (see connectSse). */
+let streamSince = 0;
+/** A dictation was running when this page last heard from the app. */
+let lostDictation = false;
+/** The pointer is down on the page, and `comeBack` waits for its release. */
+let pressed = false;
+let wantsBack = false;
 let syncChannel = null;
 let demoSimTimer = null;
 let demoClockTimer = null;
@@ -103,7 +114,8 @@ export function dispatchNotification(method, params) {
       const prevPhase = store.getState().dictation.phase;
       store.update((s) => {
         if (params.sessionId && params.sessionId !== s.dictation.sessionId) {
-          // New session: never show or append to the previous session's words
+          // New session: never show or append to the previous session's words, nor its notice
+          s.dictation.clipboardOnlyNotice = null;
           s.dictation.words = [];
           s.dictation.openText = "";
           s.dictation.tailText = "";
@@ -168,22 +180,23 @@ export function dispatchNotification(method, params) {
         s.dictation.tailText = "";
         const joinedFromWords = Array.isArray(params.words) && params.words.length ? joinTinyAsrWords(params.words) : "";
         const text = params.cleanedText || params.rawText || joinedFromWords || "";
+        // The app measures the length; an older clock tick of this page is only a stand-in for it
+        const durationMs = params.durationMs ?? s.dictation.elapsedMs ?? 0;
+        s.dictation.elapsedMs = durationMs;
+        if (params.injected) s.hasPasted = true;
         s.dictation.finalText = text;
         if (Array.isArray(params.words)) s.dictation.words = params.words;
         if (params.lang) s.dictation.detectedLang = params.lang;
         if (typeof params.rtl === "boolean") s.dictation.detectedLangRtl = params.rtl;
-        if (params.injected === false) {
-          s.dictation.clipboardOnlyNotice = params.notice || "Copied to clipboard — press Paste to insert";
-        } else {
-          s.dictation.clipboardOnlyNotice = null;
-        }
+        // Without a notice nothing was copied either: Paste Mode is off
+        s.dictation.clipboardOnlyNotice = params.notice || (params.injected === false && text ? "Not pasted: Paste Mode is off for this profile" : null);
         if (params.transcriptId && text) {
           const exists = s.history.some((h) => h.id === params.transcriptId);
           if (!exists) {
             s.history.unshift({
               id: params.transcriptId,
               createdAtMs: Date.now(),
-              durationMs: Math.max(500, s.dictation.elapsedMs || 2500),
+              durationMs,
               source: s.dictation.meetingMode ? "meeting" : "mic",
               profileId: s.dictation.pinnedProfileId || s.dictation.activeProfileId,
               lang: params.lang || s.dictation.detectedLang || "en",
@@ -192,7 +205,7 @@ export function dispatchNotification(method, params) {
               starred: false,
               rawText: params.rawText || text,
               cleanedText: text,
-              segments: [{ startMs: 0, endMs: Math.max(1000, s.dictation.elapsedMs || 2500), text }],
+              segments: [{ startMs: 0, endMs: durationMs, text }],
               words: Array.isArray(params.words) ? params.words : [],
             });
           }
@@ -273,6 +286,10 @@ export function dispatchNotification(method, params) {
       store.applyCustomHudSync(params);
       break;
 
+    case "app.quit_refused":
+      store.pushToast(`Quit failed: ${params.message}`, "error");
+      break;
+
     case "rewrite.config_changed":
       if (params.rewriteConfig && typeof params.rewriteConfig === "object") {
         store.update((s) => Object.assign(s.rewriteConfig, params.rewriteConfig));
@@ -285,7 +302,12 @@ export function dispatchNotification(method, params) {
 
     case "model.download_progress": {
       let newlyInstalledLabel = null;
+      let failedLabel = null;
       store.update((s) => {
+        s.models.errors = { ...s.models.errors, [params.packId]: params.status === "error" ? params.error || DOWNLOAD_FAILED : "" };
+        if (params.status === "error") {
+          failedLabel = CORE_MODELS.find((c) => c.id === params.packId)?.name || s.models.packs.find((p) => p.id === params.packId)?.nameEn || params.packId;
+        }
         const coreKey = CORE_MODEL_KEYS[params.packId];
         if (coreKey) {
           const prevCore = s.models.core[coreKey];
@@ -312,6 +334,7 @@ export function dispatchNotification(method, params) {
         }
         recalcModelUsage(s);
       });
+      if (failedLabel) store.pushToast(`${failedLabel}: ${params.error || DOWNLOAD_FAILED}`, "error");
       if (newlyInstalledLabel) {
         store.pushToast(`${newlyInstalledLabel} is ready for offline dictation.`, "success");
       }
@@ -328,6 +351,10 @@ export function dispatchNotification(method, params) {
         }
         Object.assign(job, params, { id: params.jobId });
       });
+      // The app has put the text into History; this page has not seen it yet
+      if (params.status === "done" && isLiveBackend()) {
+        rpc("state.getSnapshot").then((snap) => store.mergeSnapshot(snap, { skipDictation: true })).catch(() => { /* the next change brings it */ });
+      }
       break;
 
     case "permissions.changed":
@@ -339,6 +366,7 @@ export function dispatchNotification(method, params) {
   }
 }
 
+export const DOWNLOAD_FAILED = "The download could not be finished. Try again.";
 const CORE_MODEL_KEYS = { silero_vad: "sileroVad", tinylid: "tinyLid", tinypar: "tinyPar" };
 
 function recalcModelUsage(s) {
@@ -360,11 +388,13 @@ function recalcModelUsage(s) {
   s.models.activeRamBytes = pinnedCount * 46 * 1024 * 1024;
 }
 
+const NO_ANSWER = `${BRAND.name} did not answer in time. Try again.`;
+
 function awaitPending(id, timeoutMs = 15000) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       PENDING.delete(id);
-      reject(new Error(`JSON-RPC timeout for request #${id}`));
+      reject(Object.assign(new Error(NO_ANSWER), { noFallback: true, timedOut: true }));
     }, timeoutMs);
     PENDING.set(id, { resolve, reject, timer });
   });
@@ -386,12 +416,15 @@ export async function rpc(method, params = {}) {
     pendingPromise.catch(() => {}); // avoid unhandled rejection when the 200 path wins
     let res = null;
     let json = null;
+    const isSnapshot = method === "state.getSnapshot";
+    const send = () => fetch("/rpc", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(req),
+    });
     try {
-      res = await fetch("/rpc", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(req),
-      });
+      // Only the snapshot changes nothing, so only it may be sent twice
+      res = await (isSnapshot ? send().catch(send) : send());
       if (res.status !== 202) {
         if (!res.ok) {
           // 4xx/5xx is a server answer, not a transport failure: surface it and stay in http mode.
@@ -405,12 +438,14 @@ export async function rpc(method, params = {}) {
       }
     } catch (err) {
       cleanupPending(id);
-      if (err && (err.noFallback || /^JSON-RPC timeout/.test(err.message || ""))) throw err;
-      // Network-level transport failure: fall back to the interactive demo engine
-      transportMode = "demo";
-      closeSse();
-      store.update((s) => { s.connectionMode = "demo"; });
-      return handleDemoRpc(method, params);
+      if (err && err.noFallback) throw err;
+      if (isSnapshot) {
+        goOffline();
+        throw new Error(OFFLINE_MESSAGE);
+      }
+      // One lost request does not mean that the app is gone: it may be in the middle of a dictation. Ask it.
+      await catchUp();
+      throw new Error("The answer got lost. Try again.");
     }
     if (res.status === 202) {
       // Async 202 Accepted: response arrives via SSE /events matching req.id (outside fetch catch so RPC errors never drop to demo)
@@ -421,7 +456,87 @@ export async function rpc(method, params = {}) {
     return json ? json.result : undefined;
   }
 
-  return handleDemoRpc(method, params);
+  if (transportMode === "demo") return handleDemoRpc(method, params);
+  throw new Error(OFFLINE_MESSAGE);
+}
+
+export const OFFLINE_MESSAGE = `${BRAND.name} does not answer. Open it again.`;
+
+/** The app no longer answers: it has quit, died, or cannot be reached. Words already on the page stay. */
+function goOffline() {
+  transportMode = "offline";
+  lostDictation ||= isBusyPhase(store.getState().dictation.phase);
+  closeSse();
+  store.update((s) => {
+    s.connectionMode = "offline";
+    s.dictation.micConnecting = false;
+    if (s.dictation.phase !== "committed") s.dictation.phase = "idle";
+  });
+}
+
+/** Asks the app how things are. Fails, and goes offline, when it does not answer. */
+async function catchUp() {
+  takeState(await rpc("state.getSnapshot"));
+}
+
+/**
+ * Takes over the state of the app after this page missed something. A dictation that still runs is shown with Stop, and one
+ * that ended meanwhile with its text. Otherwise the words on the page stay: an app that was started again knows none.
+ */
+function takeState(snap) {
+  const page = store.getState().dictation;
+  const app = snap?.dictation || {};
+  const runs = isBusyPhase(app.phase);
+  const ended = !runs && (lostDictation || isBusyPhase(page.phase));
+  lostDictation = false;
+  store.mergeSnapshot(snap, { skipDictation: !(runs || (ended && app.finalText)) });
+  if (ended && !app.finalText) {
+    store.update((s) => { s.dictation.phase = "idle"; });
+  }
+}
+
+async function connectHttp(merge) {
+  transportMode = "http";
+  // Connect SSE BEFORE state.getSnapshot so both HTTP 200 and HTTP 202+SSE work reliably
+  if (!document.hidden) connectSse();
+  try {
+    const snap = await rpc("state.getSnapshot");
+    if (!snap?.schemaVersion) throw new Error(OFFLINE_MESSAGE);
+    store.update((s) => { s.connectionMode = "http"; });
+    merge(snap);
+    return true;
+  } catch {
+    goOffline();
+    return false;
+  }
+}
+
+/** Look for the app again at the same address, keeping the words on the page. True when it answered. */
+export async function reconnect() {
+  return transportMode !== "offline" || connectHttp(takeState);
+}
+
+/** End the app itself. Only a browser page needs this: the Mac has its menu bar item. */
+export async function quitApp() {
+  await rpc("app.quit").catch((err) => {
+    // The app may be gone before its answer arrives
+    if (transportMode !== "offline") throw err;
+  });
+  // The app may have ended a dictation first: its text comes over the event stream, which must stay open for it
+  await new Promise((done) => setTimeout(done, 300));
+  if (transportMode === "http") goOffline();
+}
+
+/** True when a page of ui/ was opened on purpose without the app: `?sample`, and nobody answers /rpc there. */
+async function wantsSampleData() {
+  if (!new URLSearchParams(window.location.search).has("sample")) return false;
+  if (window.location.protocol === "file:") return true;
+  try {
+    const res = await fetch("/rpc", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    return res.status === 404 || res.status === 405 || res.status === 501; // a plain file server
+  } catch {
+    return false;
+  }
 }
 
 /** True when a real Blood backend (native bridge or HTTP server) owns state. */
@@ -431,6 +546,21 @@ export function isLiveBackend() {
 
 export function getTransportMode() {
   return transportMode;
+}
+
+/** The dictation did not reach History (a full disk): its text is only in the main window. */
+export function isNotSaved(notice) {
+  return /^not saved/i.test(notice || "");
+}
+
+/** Closes the notice in every window. "Not saved" closed on the floating display stays in the main window, where the text is. */
+export function dismissClipboardNotice({ fromDisplay = false } = {}) {
+  const hereOnly = fromDisplay && isNotSaved(store.getState().dictation.clipboardOnlyNotice);
+  store.update((s) => { s.dictation.clipboardOnlyNotice = null; });
+  if (hereOnly) return;
+  try {
+    syncChannel?.postMessage({ method: "dictation.state", params: { clipboardOnlyNotice: null } });
+  } catch { /* cross-window sync unavailable */ }
 }
 
 /**
@@ -448,7 +578,8 @@ export async function mutate(method, params = {}, { optimistic } = {}) {
     }
     return result;
   } catch (err) {
-    store.pushToast(`${method} failed: ${err.message}`, "error");
+    // a whole sentence of the app speaks for itself
+    store.pushToast(/^[A-Z].*\.$/.test(err.message) ? err.message : `${method} failed: ${err.message}`, "error");
     if (isLiveBackend()) {
       try { store.mergeSnapshot(await rpc("state.getSnapshot"), { skipDictation: true }); } catch { /* offline */ }
     }
@@ -477,6 +608,7 @@ export async function initIpc() {
   if ("BroadcastChannel" in window) {
     syncChannel = new BroadcastChannel("bloodhush-sync");
     syncChannel.onmessage = (ev) => {
+      if (ev.data?.streamOf === PAGE_KIND) yieldStream(ev.data);
       if (ev.data?.method) dispatchNotification(ev.data.method, ev.data.params);
     };
   }
@@ -491,27 +623,27 @@ export async function initIpc() {
     return;
   }
 
-  if (window.location.protocol === "http:" || window.location.protocol === "https:") {
-    transportMode = "http";
-    // Connect SSE BEFORE state.getSnapshot so both HTTP 200 and HTTP 202+SSE work reliably
-    connectSse();
-    try {
-      const snap = await rpc("state.getSnapshot");
-      if (transportMode === "http" && snap && snap.schemaVersion) {
-        store.update((s) => { s.connectionMode = "http"; });
-        store.mergeSnapshot(snap, { initial: true });
-        return;
-      }
-      transportMode = "demo";
-    } catch {
-      transportMode = "demo";
-    }
-  } else {
+  if (await wantsSampleData()) {
     transportMode = "demo";
+    store.useSampleData();
+    return;
   }
 
-  closeSse();
-  store.update((s) => { s.connectionMode = "demo"; });
+  // The click that brings a window to the front arrives just after its focus. Taking over draws the page anew, and a
+  // button that moves or is replaced under the pointer gets no click. So: wait for that press, and for its end.
+  window.addEventListener("focus", () => setTimeout(comeBack, 300));
+  document.addEventListener("visibilitychange", comeBack);
+  document.addEventListener("pointerdown", () => { pressed = true; }, true);
+  for (const end of ["pointerup", "pointercancel"]) {
+    document.addEventListener(end, () => {
+      const wanted = wantsBack || store.getState().openElsewhere;
+      pressed = false;
+      wantsBack = false;
+      if (wanted) setTimeout(comeBack, 0); // after the click itself
+    }, true);
+  }
+
+  await connectHttp((snap) => store.mergeSnapshot(snap, { initial: true }));
 }
 
 function closeSse() {
@@ -521,12 +653,46 @@ function closeSse() {
   }
 }
 
+/** Coming back to the page looks for the app once more, and takes the event stream back from a newer page. */
+function comeBack() {
+  if (document.hidden) return;
+  if (pressed) {
+    wantsBack = true;
+  } else if (transportMode === "offline") {
+    reconnect();
+  } else if (transportMode === "http" && (!eventSource || eventSource.readyState === EventSource.CLOSED)) {
+    closeSse();
+    connectSse();
+    catchUp().catch(() => {});
+  }
+}
+
+/** A newer page of the same kind listens now. */
+function yieldStream({ since, from }) {
+  if (!eventSource || since < streamSince || (since === streamSince && from < CLIENT_ID)) return;
+  closeSse();
+  store.update((s) => { s.openElsewhere = true; });
+}
+
+/**
+ * A browser allows six connections to one address, shared by all its tabs, and an event stream keeps one for good. With
+ * six pages listening a seventh does not load and Stop never leaves. So only the page used last listens.
+ */
 function connectSse() {
   if (eventSource || typeof EventSource === "undefined") return;
   try {
-    eventSource = new EventSource("/events");
+    const stream = new EventSource("/events");
+    eventSource = stream;
+    streamSince = Date.now();
+    syncChannel?.postMessage({ streamOf: PAGE_KIND, since: streamSince, from: CLIENT_ID });
+    store.update((s) => { s.openElsewhere = false; });
     eventSource.onmessage = (ev) => handleIncomingMessage(ev.data);
-    // EventSource auto-reconnects on error; nothing else to do.
+    // EventSource reconnects by itself, but not after a refusal (403, 503): then it is closed for good and we try again.
+    // When the app is gone, the question finds out and goes offline.
+    eventSource.onerror = () => {
+      if (stream.readyState === EventSource.CLOSED) setTimeout(() => { if (eventSource === stream) comeBack(); }, 3000);
+      if (transportMode === "http") catchUp().catch(() => {});
+    };
   } catch { /* non-fatal in static preview */ }
 }
 
@@ -536,7 +702,7 @@ function broadcastLocal(method, params) {
 }
 
 /* ==========================================================================
-   Standalone Interactive Demo Engine (Two-Pass Open/Tail + EOU + TinyASR v10)
+   Sample engine (`?sample` without the app): made-up words for working on the page, labelled as such
    ========================================================================== */
 
 const DEMO_UTTERANCES = {
@@ -628,7 +794,7 @@ function stopDemoDictation(commit) {
     rtl: s.dictation.detectedLangRtl,
     wordCount: fullText.split(/\s+/).filter(Boolean).length,
     injected: !clipboardOnly,
-    notice: clipboardOnly ? "Copied to clipboard — Accessibility permission not granted" : null,
+    notice: clipboardOnly ? "Copied, press ⌘V. To paste by itself, Bloodhush needs a permission: see Settings." : null,
   });
 
   setTimeout(() => {
@@ -764,9 +930,6 @@ function handleDemoRpc(method, params) {
         else st.shortcuts.push(params);
       });
       return { shortcuts: store.getState().shortcuts };
-    case "shortcut.openWaylandPortal":
-      store.pushToast("Opened XDG Desktop Portal GlobalShortcuts dialog (Wayland).", "info");
-      return { ok: true };
     case "model.download": {
       const coreDef = CORE_MODELS.find((c) => c.id === params.packId);
       const pack = s.models.packs.find((p) => p.id === params.packId)
@@ -913,6 +1076,8 @@ function handleDemoRpc(method, params) {
     case "permissions.openSettings":
       store.pushToast(`Opened System Settings for ${params.kind || "permissions"}.`, "info");
       return { ok: true };
+    case "permissions.refresh":
+      return { ...s.permissions };
     case "audio.selectMic":
       store.update((st) => {
         st.audio.selectedMicId = params.micId || "default";

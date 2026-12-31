@@ -272,13 +272,78 @@ static NSArray<NSString *> *lede_extract_dropped_audio_paths(id<NSDraggingInfo> 
 }
 @end
 
-/* ---- Non-activating HUD NSPanel subclass ---- */
+/* ---- Non-activating HUD NSPanel & first-mouse WKWebView subclasses ---- */
 @interface LedeHudPanel : NSPanel
 @end
 
 @implementation LedeHudPanel
 - (BOOL)canBecomeKeyWindow { return NO; }
 - (BOOL)canBecomeMainWindow { return NO; }
+@end
+
+/* The notch stays on the screen while it rests, and a window takes every click in its frame. So its window shrinks to the shape
+   that is seen, while the page inside keeps its size and place: nothing in it moves when the window grows again. */
+#define LEDE_NOTCH_PAGE_W 560.0
+#define LEDE_NOTCH_PAGE_H 180.0
+
+@interface LedeHudContainer : NSView
+@property (nonatomic, assign) BOOL notch;
+- (void)tellPointer:(NSEvent *)event;
+@end
+
+@implementation LedeHudContainer
+- (void)resizeSubviewsWithOldSize:(NSSize)old {
+    (void)old;
+    NSRect frame = self.bounds;
+    if (self.notch) {
+        CGFloat w = fmax(LEDE_NOTCH_PAGE_W, NSWidth(self.bounds)), h = fmax(LEDE_NOTCH_PAGE_H, NSHeight(self.bounds));
+        frame = NSMakeRect(floor((NSWidth(self.bounds) - w) * 0.5), NSHeight(self.bounds) - h, w, h);
+    }
+    for (NSView *view in self.subviews) view.frame = frame;
+}
+- (void)setNotch:(BOOL)notch {
+    if (_notch == notch) return;
+    _notch = notch;
+    [self resizeSubviewsWithOldSize:self.bounds.size];
+}
+/* WebKit follows the pointer only in the key window, and this one never is. So the notch hears from here where the pointer is. */
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (self.trackingAreas.count) return;
+    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
+                                                       options:NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved
+                                                               | NSTrackingActiveAlways | NSTrackingInVisibleRect
+                                                         owner:self
+                                                      userInfo:nil]];
+}
+- (void)tellPointer:(NSEvent *)event {
+    WKWebView *page = self.subviews.firstObject;
+    if (!self.notch || !page) return;
+    NSPoint at = NSMakePoint(-1.0, -1.0);
+    if (event) {
+        NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+        at = NSMakePoint(p.x - NSMinX(page.frame), NSHeight(self.bounds) - p.y);
+    }
+    [page evaluateJavaScript:[NSString stringWithFormat:@"window.__HUD_POINTER__&&window.__HUD_POINTER__(%.1f,%.1f)", at.x, at.y]
+           completionHandler:nil];
+}
+- (void)mouseEntered:(NSEvent *)event { [self tellPointer:event]; }
+- (void)mouseMoved:(NSEvent *)event { [self tellPointer:event]; }
+- (void)mouseExited:(NSEvent *)event { (void)event; [self tellPointer:nil]; }
+@end
+
+@interface LedeHudWebView : WKWebView
+@end
+
+@implementation LedeHudWebView
+- (BOOL)acceptsFirstMouse:(NSEvent *)event {
+    (void)event;
+    return YES;
+}
+- (BOOL)shouldDelayWindowOrderingForEvent:(NSEvent *)event {
+    (void)event;
+    return YES;
+}
 @end
 
 /* ---- Shared WKNavigationDelegate: notch sync (HUD) + rate-limited crash reload (Studio & HUD) ---- */
@@ -325,11 +390,18 @@ static NSArray<NSString *> *lede_extract_dropped_audio_paths(id<NSDraggingInfo> 
 }
 @end
 
-/* ---- NSApplicationDelegate: Dock icon reopen + clean Cmd+Q shutdown ---- */
+/* ---- NSApplicationDelegate: Dock icon reopen + Quit ----
+   Quit has to save a running dictation first, and that happens in Blood's main loop, not in here. The usual
+   NSTerminateLater would keep that loop waiting for ever: AppKit then runs a loop of its own inside `terminate:`. So the
+   Quit request that other programs send (the Dock, logout, "Quit & Reopen" of System Settings) is put aside with
+   suspendCurrentAppleEvent. Its sender waits: either the process ends, which is a yes, or it gets the no of `refuseQuit`. */
 @interface LedeAppDelegate : NSObject <NSApplicationDelegate>
 @property (nonatomic, weak) NSWindow *studioWindow;
 @property (nonatomic, assign) void *rustCtx;
 @property (nonatomic, assign) int *quitFlag;
+@property (nonatomic, strong) NSMutableArray<NSValue *> *waitingQuits;
+- (void)takeQuitEvents;
+- (void)refuseQuit;
 @end
 
 @implementation LedeAppDelegate
@@ -342,15 +414,48 @@ static NSArray<NSString *> *lede_extract_dropped_audio_paths(id<NSDraggingInfo> 
     }
     return YES;
 }
-- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
-    (void)sender;
+- (void)askToQuit {
     if (self.rustCtx) {
         lede_internal_push_tray_cmd(self.rustCtx, 4);
     }
     if (self.quitFlag) {
         *(self.quitFlag) = 1;
     }
+    lede_macos_wake_main_loop();
+}
+/* Only for a `terminate:` from inside the app. Nobody outside waits for this answer. */
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    (void)sender;
+    [self askToQuit];
     return NSTerminateCancel;
+}
+- (void)takeQuitEvents {
+    self.waitingQuits = [NSMutableArray array];
+    [[NSAppleEventManager sharedAppleEventManager] setEventHandler:self
+                                                       andSelector:@selector(onQuitEvent:withReplyEvent:)
+                                                     forEventClass:kCoreEventClass
+                                                        andEventID:kAEQuitApplication];
+}
+- (void)onQuitEvent:(NSAppleEventDescriptor *)event withReplyEvent:(NSAppleEventDescriptor *)reply {
+    (void)event;
+    if (NSApp.modalWindow) { /* an open file dialog comes first, as in every app */
+        [reply setParamDescriptor:[NSAppleEventDescriptor descriptorWithInt32:userCanceledErr] forKeyword:keyErrorNumber];
+        [NSApp activateIgnoringOtherApps:YES];
+        return;
+    }
+    NSAppleEventManagerSuspensionID waiting = [[NSAppleEventManager sharedAppleEventManager] suspendCurrentAppleEvent];
+    if (waiting) [self.waitingQuits addObject:[NSValue valueWithPointer:waiting]];
+    [self askToQuit];
+}
+- (void)refuseQuit {
+    NSAppleEventManager *events = [NSAppleEventManager sharedAppleEventManager];
+    for (NSValue *v in self.waitingQuits) {
+        NSAppleEventManagerSuspensionID waiting = (NSAppleEventManagerSuspensionID)v.pointerValue;
+        [[events replyAppleEventForSuspensionID:waiting]
+            setParamDescriptor:[NSAppleEventDescriptor descriptorWithInt32:userCanceledErr] forKeyword:keyErrorNumber];
+        [events resumeWithSuspensionID:waiting];
+    }
+    [self.waitingQuits removeAllObjects];
 }
 @end
 
@@ -393,6 +498,7 @@ typedef struct {
     NSStatusItem *status_item;
     LedeEventTapState key_tap;
     int quit_requested;
+    int quit_told; /* Blood heard of a Quit. When it pumps again after that, the answer was no. */
 } LedeMacState;
 
 static WKWebViewConfiguration *lede_make_webview_config(LedeMacState *st, BOOL isStudio) {
@@ -564,6 +670,35 @@ static CGEventRef lede_event_tap_cb(CGEventTapProxy proxy, CGEventType type,
    answers "not granted" (macOS 27.3, every time). Never let the two overlap. */
 static pthread_mutex_t g_listen_access_mu = PTHREAD_MUTEX_INITIALIZER;
 
+static CGEventRef lede_ignore_event(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *refcon) {
+    (void)proxy; (void)type; (void)refcon;
+    return event;
+}
+
+/* CGPreflightListenEventAccess keeps its first "no" until the process ends (macOS 27.3), although a listener that is
+   made after the yes works at once. So a no is checked with a listener that is thrown away: without permission macOS
+   makes none for key presses. (One that also asks for modifier keys is made, and is called enabled while this app is in
+   front, but hears nothing from other apps.) The caller holds g_listen_access_mu. */
+static bool lede_hears_keys_locked(void) {
+    if (CGPreflightListenEventAccess()) return true;
+    CFMachPortRef trial = CGEventTapCreate(kCGSessionEventTap, kCGTailAppendEventTap, kCGEventTapOptionListenOnly,
+                                           CGEventMaskBit(kCGEventKeyDown), lede_ignore_event, NULL);
+    if (!trial) return false;
+    CFMachPortInvalidate(trial);
+    CFRelease(trial);
+    return true;
+}
+
+/* May this process hear the keyboard? The trial is only for the running app, never for --doctor. */
+static bool lede_may_listen(void) {
+    pthread_mutex_lock(&g_listen_access_mu);
+    bool may = atomic_load_explicit(&g_nsapp_ready, memory_order_acquire) != 0
+        ? lede_hears_keys_locked()
+        : CGPreflightListenEventAccess();
+    pthread_mutex_unlock(&g_listen_access_mu);
+    return may;
+}
+
 static void *lede_event_tap_thread(void *arg) {
     LedeEventTapState *tap_st = (LedeEventTapState *)arg;
     CGEventMask mask = CGEventMaskBit(kCGEventKeyDown)
@@ -578,6 +713,7 @@ static void *lede_event_tap_thread(void *arg) {
         lede_event_tap_cb,
         tap_st
     );
+    int allowed = tap && lede_hears_keys_locked();
     pthread_mutex_unlock(&g_listen_access_mu);
     if (!tap) {
         pthread_mutex_lock(&tap_st->mu);
@@ -603,7 +739,7 @@ static void *lede_event_tap_thread(void *arg) {
     pthread_mutex_lock(&tap_st->mu);
     tap_st->tap = tap;
     tap_st->runloop = rl;
-    tap_st->init_ok = 1;
+    tap_st->init_ok = allowed; /* without permission this one hears only this app: the next start replaces it */
     tap_st->init_done = 1;
     pthread_mutex_unlock(&tap_st->mu);
 
@@ -708,10 +844,51 @@ void lede_macos_set_app_nap_active(int32_t active) {
     }
 }
 
+static NSMenu *lede_add_menu(NSMenu *bar, NSString *title) {
+    NSMenuItem *holder = [[NSMenuItem alloc] initWithTitle:title action:nil keyEquivalent:@""];
+    holder.submenu = [[NSMenu alloc] initWithTitle:title];
+    [bar addItem:holder];
+    return holder.submenu;
+}
+
+/* The menu bar of the app. Without it Cmd+Q, Cmd+W, Cmd+C and Cmd+V do nothing in its window. */
+static void lede_make_main_menu(LedeMacState *st) {
+    NSMenu *bar = [[NSMenu alloc] initWithTitle:@""];
+
+    NSMenu *app = lede_add_menu(bar, @"Bloodhush");
+    [app addItemWithTitle:@"About Bloodhush" action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@""];
+    [app addItem:[NSMenuItem separatorItem]];
+    [app addItemWithTitle:@"Hide Bloodhush" action:@selector(hide:) keyEquivalent:@"h"];
+    NSMenuItem *others = [app addItemWithTitle:@"Hide Others" action:@selector(hideOtherApplications:) keyEquivalent:@"h"];
+    others.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
+    [app addItemWithTitle:@"Show All" action:@selector(unhideAllApplications:) keyEquivalent:@""];
+    [app addItem:[NSMenuItem separatorItem]];
+    /* The same way as Quit in the menu bar item: the running dictation is saved first */
+    [app addItemWithTitle:@"Quit Bloodhush" action:@selector(onQuit:) keyEquivalent:@"q"].target = st->tray_target;
+
+    NSMenu *edit = lede_add_menu(bar, @"Edit");
+    [edit addItemWithTitle:@"Undo" action:@selector(undo:) keyEquivalent:@"z"];
+    [edit addItemWithTitle:@"Redo" action:@selector(redo:) keyEquivalent:@"Z"];
+    [edit addItem:[NSMenuItem separatorItem]];
+    [edit addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
+    [edit addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
+    [edit addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+    [edit addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+
+    NSMenu *window = lede_add_menu(bar, @"Window");
+    [window addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"];
+    [window addItemWithTitle:@"Minimize" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
+
+    NSApp.mainMenu = bar;
+    NSApp.windowsMenu = window;
+}
+
 static void lede_bind_app_delegate(LedeMacState *st) {
     if (!st) return;
+    if (NSApp) lede_make_main_menu(st);
     if (st->app_delegate && NSApp && NSApp.delegate != st->app_delegate) {
         NSApp.delegate = st->app_delegate;
+        [st->app_delegate takeQuitEvents];
     }
     if (!st->workspace_observer && NSApp) {
         st->workspace_observer = [[[NSWorkspace sharedWorkspace] notificationCenter]
@@ -784,13 +961,15 @@ static void lede_sync_notch_metrics_to_hud(LedeMacState *st, NSScreen *scr) {
         @"d.setAttribute('data-has-notch','%@');"
         @"d.setAttribute('data-hud-anchor','%d');"
         @"}"
+        @"if(window.__HUD_SIZED__)window.__HUD_SIZED__(%d,%d);"
         @"})();",
         g.has_notch ? @"true" : @"false",
         g.notch_width, g.notch_height, st->hud_anchor_mode,
         g.notch_width > 0.0 ? g.notch_width : 200.0,
         g.notch_height > 0.0 ? g.notch_height : 32.0,
         g.has_notch ? @"true" : @"false",
-        st->hud_anchor_mode
+        st->hud_anchor_mode,
+        (int)NSWidth(st->hud_panel.frame), (int)NSHeight(st->hud_panel.frame)
     ];
     [st->hud_webview evaluateJavaScript:js completionHandler:nil];
 }
@@ -830,6 +1009,7 @@ static void lede_sync_notch_metrics_to_hud(LedeMacState *st, NSScreen *scr) {
 
 static void lede_apply_hud_window_level(LedeMacState *st) {
     if (!st || !st->hud_panel) return;
+    ((LedeHudContainer *)st->hud_panel.contentView).notch = (st->hud_anchor_mode == 1);
     if (st->hud_anchor_mode == 1) {
         /* Float cleanly over the macOS menu bar & flush with the physical MacBook notch */
         [st->hud_panel setLevel:NSMainMenuWindowLevel + 3];
@@ -859,11 +1039,9 @@ static NSRect lede_compute_hud_frame(LedeMacState *st, int32_t x, int32_t y,
 
     if (anchor == 1) {
         /* MacBook Dynamic Notch / top-edge bezel flush overlay (full display frame, NOT visibleFrame) */
-        CGFloat nw = (width > 0) ? fmax((CGFloat)width, 540.0) : fmax(w, 560.0);
-        CGFloat nh = (height > 0) ? fmax((CGFloat)height, 170.0) : fmax(h, 180.0);
-        CGFloat cx = floor(NSMidX(sf) - nw * 0.5);
-        CGFloat cy = NSMaxY(sf) - nh;
-        return NSMakeRect(cx, cy, nw, nh);
+        CGFloat cx = floor(NSMidX(sf) - w * 0.5);
+        CGFloat cy = NSMaxY(sf) - h;
+        return NSMakeRect(cx, cy, w, h);
     }
     if (anchor == 2) {
         /* Bottom-end (Kinetic Orb) inside visibleFrame */
@@ -894,10 +1072,22 @@ static void lede_set_hud_frame(LedeHudPanel *panel, NSRect rect, BOOL animate) {
     }
 }
 
+/* Reports each Cmd+Q once: the app may stay open when the last dictation could not be saved. */
+static int32_t lede_take_quit(LedeMacState *st) {
+    int32_t wanted = st->quit_requested ? 1 : 0;
+    st->quit_requested = 0;
+    if (wanted) st->quit_told = 1;
+    return wanted;
+}
+
 int32_t lede_macos_pump_events(void *ptr, uint32_t timeout_ms) {
     LedeMacState *st = (LedeMacState *)ptr;
     if (!st) return -1;
-    if (st->quit_requested) return 1;
+    if (st->quit_told) {
+        st->quit_told = 0;
+        @autoreleasepool { [st->app_delegate refuseQuit]; }
+    }
+    if (st->quit_requested) return lede_take_quit(st);
     if (atomic_load_explicit(&g_nsapp_ready, memory_order_acquire) == 0) {
         pthread_mutex_lock(&g_headless_mu);
         CFRunLoopRef cur_rl = CFRunLoopGetCurrent();
@@ -931,7 +1121,7 @@ int32_t lede_macos_pump_events(void *ptr, uint32_t timeout_ms) {
             CFRunLoopRunInMode(kCFRunLoopDefaultMode, wait_sec, true);
             for (int i = 0; i < 64 && CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, true) == kCFRunLoopRunHandledSource; i++) {}
         }
-        return st->quit_requested ? 1 : 0;
+        return lede_take_quit(st);
     }
     @autoreleasepool {
         lede_ensure_nsapp();
@@ -959,7 +1149,7 @@ int32_t lede_macos_pump_events(void *ptr, uint32_t timeout_ms) {
             [NSApp updateWindows];
         }
     }
-    return st->quit_requested ? 1 : 0;
+    return lede_take_quit(st);
 }
 
 int32_t lede_macos_open_studio(void *ptr, int32_t width, int32_t height, const char *title) {
@@ -1071,6 +1261,34 @@ int32_t lede_macos_window_action(void *ptr, int32_t action) {
     }
 }
 
+/* The hidden panel keeps its last picture, which is the text of the dictation before. Brought to the front at once, it would
+   show that for a few frames and then jump to its new size. So it comes up unseen, and is shown when the page says that the
+   new state is drawn, or after a quarter of a second. 0.01 and not 0: a window nobody can see gets no frames to draw. */
+static NSUInteger g_hud_reveal = 0;
+
+static void lede_hud_order_front(LedeMacState *st) {
+    LedeHudPanel *panel = st->hud_panel;
+    if (panel.isVisible) {
+        [panel orderFrontRegardless];
+        return;
+    }
+    NSUInteger turn = ++g_hud_reveal;
+    panel.alphaValue = 0.01;
+    [panel orderFrontRegardless];
+    void (^reveal)(void) = ^{
+        if (turn == g_hud_reveal) panel.alphaValue = 1.0;
+    };
+    [st->hud_webview callAsyncJavaScript:@"if (window.__HUD_SETTLED__) await window.__HUD_SETTLED__();"
+                               arguments:nil
+                                 inFrame:nil
+                          inContentWorld:WKContentWorld.pageWorld
+                       completionHandler:^(id result, NSError *error) {
+        (void)result; (void)error;
+        reveal();
+    }];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), reveal);
+}
+
 int32_t lede_macos_open_hud(void *ptr, int32_t x, int32_t y, int32_t width, int32_t height) {
     LedeMacState *st = (LedeMacState *)ptr;
     if (!st) return -1;
@@ -1097,12 +1315,13 @@ int32_t lede_macos_open_hud(void *ptr, int32_t x, int32_t y, int32_t width, int3
                                      | NSWindowCollectionBehaviorIgnoresCycle;
 
             WKWebViewConfiguration *cfg = lede_make_webview_config(st, NO);
-            WKWebView *wv = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, rect.size.width, rect.size.height)
-                                               configuration:cfg];
-            wv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+            LedeHudWebView *wv = [[LedeHudWebView alloc] initWithFrame:NSMakeRect(0, 0, rect.size.width, rect.size.height)
+                                                         configuration:cfg];
             wv.navigationDelegate = st->hud_nav_delegate;
             [wv setValue:@NO forKey:@"drawsBackground"];
-            [panel setContentView:wv];
+            LedeHudContainer *box = [[LedeHudContainer alloc] initWithFrame:wv.frame];
+            [box addSubview:wv];
+            [panel setContentView:box];
 
             NSURL *url = [NSURL URLWithString:@"bloodhush://app/hud.html"];
             [wv loadRequest:[NSURLRequest requestWithURL:url]];
@@ -1135,7 +1354,7 @@ int32_t lede_macos_set_hud(void *ptr, int32_t visible, int32_t click_through,
             NSRect rect = lede_compute_hud_frame(st, x, y, width, height, &scr);
             lede_set_hud_frame(st->hud_panel, rect, wasVisible);
             st->hud_panel.ignoresMouseEvents = (click_through != 0);
-            [st->hud_panel orderFrontRegardless];
+            lede_hud_order_front(st);
             lede_sync_notch_metrics_to_hud(st, scr);
         } else {
             /* Keep frame in sync even while hidden so a subsequent show uses the new preset size. */
@@ -1146,7 +1365,10 @@ int32_t lede_macos_set_hud(void *ptr, int32_t visible, int32_t click_through,
                 }
             }
             st->hud_panel.ignoresMouseEvents = YES;
+            g_hud_reveal++;
             [st->hud_panel orderOut:nil];
+            st->hud_panel.alphaValue = 1.0;
+            [(LedeHudContainer *)st->hud_panel.contentView tellPointer:nil];
         }
     }
     return 0;
@@ -1300,8 +1522,11 @@ int32_t lede_macos_tray_set_state(void *ptr, int32_t state, const char *tooltip)
 }
 
 /* Starts the tap thread and returns without waiting for it (creating the tap asks the privacy
-   service, about 10 ms). A tap that was refused for lack of permission is replaced by the next
-   call, which the controller makes when Accessibility or Input Monitoring is granted. */
+   service, about 10 ms). A tap that was refused for lack of permission, or hears only this app (macOS 27.3),
+   is replaced by the next call, which the controller makes when Accessibility or Input
+   Monitoring is granted. */
+int32_t lede_macos_hotkey_stop(void *ptr);
+
 int32_t lede_macos_hotkey_start(void *ptr) {
     LedeMacState *st = (LedeMacState *)ptr;
     if (!st) return -1;
@@ -1314,11 +1539,9 @@ int32_t lede_macos_hotkey_start(void *ptr) {
             pthread_mutex_unlock(&st->key_tap.mu);
             return 0;
         }
-        /* The previous thread was refused and has ended or is about to. */
-        pthread_t refused = st->key_tap.thread;
-        st->key_tap.thread_alive = 0;
+        /* The previous listener was refused, or hears only this app. */
         pthread_mutex_unlock(&st->key_tap.mu);
-        pthread_join(refused, NULL);
+        lede_macos_hotkey_stop(ptr);
         pthread_mutex_lock(&st->key_tap.mu);
     }
     st->key_tap.rust_ctx = st->rust_ctx;
@@ -1416,15 +1639,8 @@ static int32_t lede_perm_status_now(int32_t perm_kind) {
             if (s == AVAuthorizationStatusDenied || s == AVAuthorizationStatusRestricted) return 2;
             return 0;
         }
-        if (perm_kind == 1) { /* Accessibility */
-            return AXIsProcessTrusted() ? 1 : 2;
-        }
-        if (perm_kind == 2) { /* Input Monitoring */
-            pthread_mutex_lock(&g_listen_access_mu);
-            BOOL granted = CGPreflightListenEventAccess();
-            pthread_mutex_unlock(&g_listen_access_mu);
-            return granted ? 1 : 2;
-        }
+        if (perm_kind == 1) return lede_macos_paste_permission(); /* Accessibility */
+        if (perm_kind == 2) return lede_may_listen() ? 1 : 2;      /* Input Monitoring */
         if (perm_kind == 3) { /* System Audio / Screen Capture (read-only; never triggers TCC prompt) */
             return CGPreflightScreenCaptureAccess() ? 1 : 2;
         }
@@ -1466,16 +1682,20 @@ int32_t lede_macos_perm_request(int32_t perm_kind) {
             return 2;
         }
         if (perm_kind == 1) { /* Accessibility */
-            NSDictionary *opts = @{(__bridge id)kAXTrustedCheckOptionPrompt: @YES};
-            BOOL trusted = AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
-            if (!trusted) {
+            int32_t now = lede_macos_paste_permission();
+            if (now == LEDE_PERM_DENIED) {
+                NSDictionary *opts = @{(__bridge id)kAXTrustedCheckOptionPrompt: @YES};
+                (void)AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
+                now = lede_macos_paste_permission();
+            }
+            if (now != LEDE_PERM_GRANTED) {
                 /* Always open System Settings -> Accessibility (even if one-time prompt was dismissed) */
                 lede_macos_perm_open_settings(1);
             }
-            return trusted ? 1 : 2;
+            return now;
         }
         if (perm_kind == 2) { /* Input Monitoring */
-            BOOL granted = CGRequestListenEventAccess();
+            BOOL granted = lede_may_listen() || CGRequestListenEventAccess();
             if (!granted) {
                 /* Always open System Settings -> Input Monitoring */
                 lede_macos_perm_open_settings(2);

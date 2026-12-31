@@ -1305,7 +1305,7 @@ pub layer DesktopHost.Fake: DesktopHost, FakeHostCtrl {
                 TrayStatus.Listening => "Bloodhush — Listening"
                 TrayStatus.Processing => "Bloodhush — Processing"
                 TrayStatus.Meeting => "Bloodhush — Meeting"
-                TrayStatus.Error => "Bloodhush — Error"
+                TrayStatus.Error => "Bloodhush — The Dictate page says what is wrong"
             }
         }
     }

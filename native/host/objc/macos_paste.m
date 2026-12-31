@@ -5,6 +5,7 @@
 #import <ServiceManagement/ServiceManagement.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <dispatch/dispatch.h>
+#include <dlfcn.h>
 #import <unistd.h>
 #import <string.h>
 
@@ -93,17 +94,21 @@ static CGKeyCode lede_v_keycode(void) {
     return result;
 }
 
+static BOOL lede_ax_trusted_for_bundle(NSString *bundleId);
+
 /* First use of these services costs 25 to 40 ms (secure input), 18 to 27 ms (window titles) and
    10 ms (keyboard layout). Without this, the start and the first paste of a session wait for them.
    Call on the main thread; the slow part runs on `queue`. The layout may only be read on the main
    thread, so that waits until the window has long been drawn. */
 void lede_macos_paste_prewarm(dispatch_queue_t queue) {
-    pid_t front = [[NSWorkspace sharedWorkspace] frontmostApplication].processIdentifier;
+    NSRunningApplication *frontApp = [[NSWorkspace sharedWorkspace] frontmostApplication];
+    pid_t front = frontApp.processIdentifier;
+    NSString *frontBundle = frontApp.bundleIdentifier;
     dispatch_async(queue, ^{
         (void)IsSecureEventInputEnabled();
     });
     dispatch_async(queue, ^{
-        if (front <= 0 || front == getpid() || !AXIsProcessTrusted()) return;
+        if (front <= 0 || front == getpid() || !lede_ax_trusted_for_bundle(frontBundle)) return;
         AXUIElementRef app = AXUIElementCreateApplication(front);
         if (!app) return;
         AXUIElementSetMessagingTimeout(app, 0.05f);
@@ -146,6 +151,106 @@ static NSString *lede_truncate_utf8(NSString *s, size_t max_bytes) {
     return trimmed ?: @"";
 }
 
+/* May this process paste into one app (its bundle id) or, with nil, into every app? macOS 27.3 can allow single apps
+   ("Choose Apps"); its question is found at run time, so macOS 15 to 27.2 take the last line: one answer for all apps.
+   Never ask CGPreflightPostEventAccess: after a first yes it goes on saying yes when the permission is taken away.
+   An app without a bundle id cannot be chosen, so there only the permission for all apps counts. */
+static BOOL lede_ax_trusted_for_bundle(NSString *bundleId) {
+    static CFStringRef *sym_target_key = NULL;
+    static CFStringRef *sym_all_apps = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        sym_target_key = (CFStringRef *)dlsym(RTLD_DEFAULT, "kAXTrustedCheckOptionTargetBundleIdentifier");
+        sym_all_apps = (CFStringRef *)dlsym(RTLD_DEFAULT, "kAXTrustedCheckTargetAllApplications");
+    });
+    if (sym_target_key && *sym_target_key) {
+        NSString *target = bundleId.length > 0 ? bundleId
+            : (sym_all_apps && *sym_all_apps ? (__bridge NSString *)(*sym_all_apps) : nil);
+        if (!target) return NO;
+        NSDictionary *opts = @{(__bridge id)(*sym_target_key): target};
+        return AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts) ? YES : NO;
+    }
+    return AXIsProcessTrusted() ? YES : NO;
+}
+
+/* Every app, or on macOS 27.3 at least one: "Ask First" counts, although nothing is pasted before the user said yes. */
+static BOOL lede_ax_trusted_for_any(void) {
+    return AXIsProcessTrusted() ? YES : NO;
+}
+
+int32_t lede_macos_paste_permission(void) {
+    return lede_internal_paste_permission(lede_ax_trusted_for_bundle(nil), lede_ax_trusted_for_any());
+}
+
+static uint32_t lede_code_point(NSString *s, BOOL last) {
+    if (s.length == 0) return 0;
+    NSRange r = [s rangeOfComposedCharacterSequenceAtIndex:last ? s.length - 1 : 0];
+    UTF32Char c = 0;
+    [s getBytes:&c maxLength:sizeof(c) usedLength:NULL encoding:NSUTF32LittleEndianStringEncoding
+        options:0 range:r remainingRange:NULL];
+    return c;
+}
+
+/* The character left of the cursor in the app in front, or 0 when the app does not tell. Only after a yes for that app:
+   under "Ask First" the question itself would bring up the dialog of macOS. */
+static uint32_t lede_char_before_cursor(pid_t pid) {
+    uint32_t found = 0;
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    if (!app) return 0;
+    AXUIElementSetMessagingTimeout(app, 0.05f);
+    CFTypeRef field = NULL, selection = NULL, text = NULL;
+    AXValueRef wanted = NULL;
+    CFRange range = {0, 0};
+    if (AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute, &field) == kAXErrorSuccess && field
+        && CFGetTypeID(field) == AXUIElementGetTypeID()) {
+        AXUIElementRef el = (AXUIElementRef)field;
+        AXUIElementSetMessagingTimeout(el, 0.05f);
+        if (AXUIElementCopyAttributeValue(el, kAXSelectedTextRangeAttribute, &selection) == kAXErrorSuccess && selection
+            && CFGetTypeID(selection) == AXValueGetTypeID()
+            && AXValueGetValue((AXValueRef)selection, kAXValueTypeCFRange, &range) && range.location > 0) {
+            CFRange before = CFRangeMake(range.location - 1, 1);
+            wanted = AXValueCreate(kAXValueTypeCFRange, &before);
+            if (wanted
+                && AXUIElementCopyParameterizedAttributeValue(el, kAXStringForRangeParameterizedAttribute, wanted, &text)
+                    == kAXErrorSuccess
+                && text && CFGetTypeID(text) == CFStringGetTypeID()) {
+                found = lede_code_point((__bridge NSString *)text, YES);
+            }
+        }
+    }
+    if (text) CFRelease(text);
+    if (wanted) CFRelease(wanted);
+    if (selection) CFRelease(selection);
+    if (field) CFRelease(field);
+    CFRelease(app);
+    return found;
+}
+
+static void lede_write_plain_text(NSPasteboard *pb, NSString *text) {
+    lede_cancel_restore_timer(YES);
+    [pb clearContents];
+    [pb setString:text forType:NSPasteboardTypeString];
+}
+
+/* Cmd+V for the app in front. */
+static BOOL lede_press_cmd_v(void) {
+    CGKeyCode vKey = lede_v_keycode();
+    CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
+    CGEventRef down = CGEventCreateKeyboardEvent(src, vKey, true);
+    CGEventRef up = CGEventCreateKeyboardEvent(src, vKey, false);
+    BOOL ok = down && up;
+    if (ok) {
+        CGEventSetFlags(down, kCGEventFlagMaskCommand);
+        CGEventSetFlags(up, kCGEventFlagMaskCommand);
+        CGEventPost(kCGAnnotatedSessionEventTap, down);
+        CGEventPost(kCGAnnotatedSessionEventTap, up);
+    }
+    if (down) CFRelease(down);
+    if (up) CFRelease(up);
+    if (src) CFRelease(src);
+    return ok;
+}
+
 int32_t lede_macos_clipboard_set(const char *utf8_text) {
     if (!utf8_text) return LEDE_ERR_INVALID_ARG;
     @autoreleasepool {
@@ -172,20 +277,32 @@ int32_t lede_macos_inject_text(const char *utf8_text, uint32_t restore_delay_ms,
             return LEDE_INJECT_SECURE_INPUT;
         }
 
-        /* 1. If Accessibility is not granted, place plain text on clipboard and notify caller */
-        if (!AXIsProcessTrusted()) {
-            lede_cancel_restore_timer(YES);
-            [pb clearContents];
-            [pb setString:text forType:NSPasteboardTypeString];
-            return LEDE_INJECT_CLIPBOARD_ONLY;
+        /* 1. Without a yes of macOS for the app in front the text stays on the clipboard as plain text, and the old
+              clipboard does not come back. When the user chose single apps, Cmd+V is pressed all the same: only a try
+              makes macOS ask for an app on "Ask First". Before the answer the key press itself is lost. */
+        NSRunningApplication *frontApp = [[NSWorkspace sharedWorkspace] frontmostApplication];
+        NSString *frontBundle = frontApp.bundleIdentifier;
+        BOOL ownWindow = frontApp && frontApp.processIdentifier == getpid();
+        BOOL thisApp = !ownWindow && lede_ax_trusted_for_bundle(frontBundle);
+        int32_t plan = lede_internal_paste_plan(ownWindow, thisApp, thisApp || lede_ax_trusted_for_any());
+        if (plan != LEDE_OK) {
+            lede_write_plain_text(pb, text);
+            if (plan == LEDE_INJECT_TRIED) (void)lede_press_cmd_v();
+            /* Our own search or name field takes the text directly; elsewhere in our window this does nothing. */
+            if (plan == LEDE_INJECT_OWN_WINDOW) [NSApp sendAction:@selector(paste:) to:nil from:nil];
+            return plan;
+        }
+
+        /* A second dictation right behind the first must not stick to it. Terminals show a prompt there, not text. */
+        if ((flags & LEDE_INJECT_FLAG_TERMINAL_SHIFT) == 0
+            && lede_internal_needs_space(lede_char_before_cursor(frontApp.processIdentifier), lede_code_point(text, NO))) {
+            text = [@" " stringByAppendingString:text];
         }
 
         BOOL keep_clipboard = (flags & LEDE_INJECT_FLAG_KEEP_CLIPBOARD) != 0;
 
         if (keep_clipboard) {
-            lede_cancel_restore_timer(YES);
-            [pb clearContents];
-            [pb setString:text forType:NSPasteboardTypeString];
+            lede_write_plain_text(pb, text);
         } else {
             /* 2. Preserve original pre-dictation snapshot across overlapping pastes;
                   otherwise capture fresh snapshot capped strictly at 8 MiB total. */
@@ -228,27 +345,11 @@ int32_t lede_macos_inject_text(const char *utf8_text, uint32_t restore_delay_ms,
             g_expected_change_count = pb.changeCount;
         }
 
-        /* 4. Synthesize layout-aware Cmd+V with NULL-guards */
-        CGKeyCode vKey = lede_v_keycode();
-        CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
-        CGEventRef down = CGEventCreateKeyboardEvent(src, vKey, true);
-        CGEventRef up   = CGEventCreateKeyboardEvent(src, vKey, false);
-        if (!down || !up) {
-            if (down) CFRelease(down);
-            if (up) CFRelease(up);
-            if (src) CFRelease(src);
-            lede_cancel_restore_timer(YES);
-            [pb clearContents];
-            [pb setString:text forType:NSPasteboardTypeString];
+        /* 4. Synthesize layout-aware Cmd+V */
+        if (!lede_press_cmd_v()) {
+            lede_write_plain_text(pb, text);
             return LEDE_INJECT_CLIPBOARD_ONLY;
         }
-        CGEventSetFlags(down, kCGEventFlagMaskCommand);
-        CGEventSetFlags(up, kCGEventFlagMaskCommand);
-        CGEventPost(kCGAnnotatedSessionEventTap, down);
-        CGEventPost(kCGAnnotatedSessionEventTap, up);
-        CFRelease(down);
-        CFRelease(up);
-        if (src) CFRelease(src);
 
         if (keep_clipboard || !g_has_saved_snapshot) {
             return LEDE_OK;
@@ -282,7 +383,8 @@ int32_t lede_macos_inject_text(const char *utf8_text, uint32_t restore_delay_ms,
                 return;
             }
             NSPasteboard *pbLater = [NSPasteboard generalPasteboard];
-            if (pbLater.changeCount == g_expected_change_count) {
+            /* A yes that ended in between ("Until Tomorrow", a switch in System Settings) may have stopped the paste. */
+            if (pbLater.changeCount == g_expected_change_count && lede_ax_trusted_for_bundle(frontBundle)) {
                 [pbLater clearContents];
                 if (g_saved_snapshot.count > 0) {
                     NSMutableArray<NSPasteboardItem *> *restored = [NSMutableArray array];
@@ -321,9 +423,10 @@ int32_t lede_macos_active_app_json(char *out, size_t out_len) {
         pid_t pid = app ? app.processIdentifier : 0;
         NSString *windowTitle = @"";
 
-        /* Strictly guard against self-AX deadlock, invalid PIDs, and missing Accessibility;
-           enforce 50ms messaging timeout on BOTH appRef and winRef; ZERO kAXDocumentAttribute / FS calls. */
-        if (pid > 0 && pid != getpid() && AXIsProcessTrusted()) {
+        /* Strictly guard against self-AX deadlock, invalid PIDs, and missing Accessibility
+           (including macOS 27.3+ per-app "Choose Apps" grants); enforce 50ms messaging timeout on
+           BOTH appRef and winRef; ZERO kAXDocumentAttribute / FS calls. */
+        if (pid > 0 && pid != getpid() && lede_ax_trusted_for_bundle(bundle)) {
             AXUIElementRef appRef = AXUIElementCreateApplication(pid);
             if (appRef) {
                 AXUIElementSetMessagingTimeout(appRef, 0.05f);

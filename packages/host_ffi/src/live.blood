@@ -129,6 +129,26 @@ pub fn download_error_text(code: i32) -> str {
     }
 }
 
+/// The text reached the clipboard but not the cursor: how it gets there on this system.
+pub fn clipboard_only_notice(plat: core_protocol.Platform) -> str {
+    match plat {
+        core_protocol.Platform.Macos => "Copied, press ⌘V. To paste by itself, Bloodhush needs a permission: see Settings."
+        _ => "Copied to clipboard — press Ctrl+V where you want the text"
+    }
+}
+
+/// macOS 27.3 with "Choose Apps": the app in front has not said yes. macOS asks now, unless that app is not on the list.
+pub const TRIED_NOTICE: str = "Copied, press ⌘V. If macOS does not ask, set this app to Always in System Settings."
+
+/// The text did not even reach the clipboard. A Linux desktop often has no clipboard tool installed.
+pub fn copy_failed_notice(plat: core_protocol.Platform) -> str {
+    match plat {
+        core_protocol.Platform.LinuxWayland => "Could not copy. Use the Copy button, or install wl-clipboard."
+        core_protocol.Platform.LinuxX11 => "Could not copy. Use the Copy button, or install xclip."
+        _ => "Could not copy. Use the Copy button."
+    }
+}
+
 /// Decode a JSON array of file paths returned by `lede_shim_dialog_open_files`.
 pub fn parse_dialog_paths_json(json_str: str) -> Vec<str> {
     let out: Vec<str> = []
@@ -199,24 +219,21 @@ pub struct DoctorHostSnapshot {
     pub has_non_bt_mic: bool
 }
 
-priv fn permissions_snapshot_for_ctx(ctx: Option<ShimCtxHandle>, plat: core_protocol.Platform) -> core_protocol.PermissionsSnapshot needs { HostRaw } {
+priv fn permissions_snapshot_for_ctx(ctx: Option<ShimCtxHandle>) -> core_protocol.PermissionsSnapshot needs { HostRaw } {
     core_protocol.PermissionsSnapshot {
         microphone: map_perm_state(HostRaw.shim_perm_status(ctx, LEDE_PERM_MIC))
         accessibility: map_perm_state(HostRaw.shim_perm_status(ctx, LEDE_PERM_ACCESSIBILITY))
         input_monitoring: map_perm_state(HostRaw.shim_perm_status(ctx, LEDE_PERM_INPUT_MONITOR))
         system_audio: map_perm_state(HostRaw.shim_perm_status(ctx, LEDE_PERM_SYSTEM_AUDIO))
-        wayland_global_shortcuts: if plat is core_protocol.Platform.LinuxWayland {
-            core_protocol.PermissionState.Available
-        } else {
-            core_protocol.PermissionState.NotApplicable
-        }
+        // Nothing talks to the GlobalShortcuts portal yet
+        wayland_global_shortcuts: core_protocol.PermissionState.NotApplicable
     }
 }
 
 /// Collect a read-only diagnostic snapshot using ONLY NULL-ctx native shims (zero `init_shim`).
 pub fn doctor_host_snapshot() -> DoctorHostSnapshot needs { HostRaw } {
     let plat = platform_from_id(HostRaw.shim_platform_id())
-    let permissions = permissions_snapshot_for_ctx(.None, plat)
+    let permissions = permissions_snapshot_for_ctx(.None)
     let codesign_status = HostRaw.shim_codesign_status()
     let login_item_status = HostRaw.shim_login_item_status(.None)
     let dir_buf = Vec.filled<u8>(1024u64, 0u8)
@@ -273,6 +290,7 @@ priv fn map_perm_state(code: i32) -> core_protocol.PermissionState {
         LEDE_PERM_GRANTED => core_protocol.PermissionState.Granted
         LEDE_PERM_DENIED => core_protocol.PermissionState.Denied
         LEDE_PERM_NOT_REQUIRED => core_protocol.PermissionState.NotRequired
+        LEDE_PERM_CHOSEN_APPS => core_protocol.PermissionState.ChosenApps
         _ => core_protocol.PermissionState.NotDetermined
     }
 }
@@ -466,8 +484,7 @@ pub layer DesktopHost.Live: lede_core.DesktopHost, LiveShimCtrl needs { HostRaw,
 
     fn permissions_status() -> core_protocol.PermissionsSnapshot {
         with_ctx(state, move core_protocol.PermissionsSnapshot {}) { ctx =>
-            let plat = platform_from_id(HostRaw.shim_platform_id())
-            permissions_snapshot_for_ctx(.Some(ctx), plat)
+            permissions_snapshot_for_ctx(.Some(ctx))
         }
     }
 
@@ -587,10 +604,8 @@ pub layer DesktopHost.Live: lede_core.DesktopHost, LiveShimCtrl needs { HostRaw,
     }
 
     fn register_hotkeys(_bindings: [core_protocol.KeyBinding]) -> bool {
-        let .Some(ctx) = state.with_mutex { mut st =>
-            st.prev_mods = 0u32
-            st.ctx
-        } else { return false }
+        // `prev_mods` stays: a listener that already runs goes on, and the next event must still tell that a key held now is let go.
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else { return false }
         HostRaw.shim_hotkey_start(ctx) == LEDE_OK
     }
 
@@ -679,7 +694,19 @@ pub layer DesktopHost.Live: lede_core.DesktopHost, LiveShimCtrl needs { HostRaw,
                     injected: false
                     clipboard_only: true
                     kind: core_protocol.InjectionOutcomeKind.ClipboardOnly
-                    notice: .Some("Copied to clipboard — grant Accessibility permission for auto-paste")
+                    notice: .Some(clipboard_only_notice(platform_from_id(HostRaw.shim_platform_id())))
+                }
+                LEDE_INJECT_TRIED => lede_core.InjectOutcome {
+                    injected: false
+                    clipboard_only: true
+                    kind: core_protocol.InjectionOutcomeKind.ClipboardOnly
+                    notice: .Some(TRIED_NOTICE)
+                }
+                LEDE_INJECT_OWN_WINDOW => lede_core.InjectOutcome {
+                    injected: false
+                    clipboard_only: true
+                    kind: core_protocol.InjectionOutcomeKind.ClipboardOnly
+                    notice: .Some("Copied, press ⌘V where you want the text")
                 }
                 LEDE_INJECT_COPIED_ELEVATED => lede_core.InjectOutcome {
                     injected: false
@@ -691,15 +718,16 @@ pub layer DesktopHost.Live: lede_core.DesktopHost, LiveShimCtrl needs { HostRaw,
                     injected: false
                     clipboard_only: true
                     kind: core_protocol.InjectionOutcomeKind.CopiedWayland
-                    notice: .Some("Copied to clipboard — Wayland compositor requires manual paste")
+                    notice: .Some(clipboard_only_notice(core_protocol.Platform.LinuxWayland))
                 }
                 _ => {
-                    let _ = HostRaw.shim_clipboard_set(ctx, c_text)
+                    let copied = HostRaw.shim_clipboard_set(ctx, c_text) == LEDE_OK
+                    let plat = platform_from_id(HostRaw.shim_platform_id())
                     lede_core.InjectOutcome {
                         injected: false
-                        clipboard_only: true
-                        kind: core_protocol.InjectionOutcomeKind.ClipboardOnly
-                        notice: .Some("Copied to clipboard — press Paste to insert")
+                        clipboard_only: copied
+                        kind: if copied { core_protocol.InjectionOutcomeKind.ClipboardOnly } else { core_protocol.InjectionOutcomeKind.Skipped }
+                        notice: .Some(if copied { "Copied to clipboard — press Paste to insert" } else { copy_failed_notice(plat) })
                     }
                 }
             }
@@ -759,7 +787,7 @@ pub layer DesktopHost.Live: lede_core.DesktopHost, LiveShimCtrl needs { HostRaw,
             lede_core.TrayStatus.Listening => "Bloodhush — Listening"
             lede_core.TrayStatus.Processing => "Bloodhush — Processing"
             lede_core.TrayStatus.Meeting => "Bloodhush — Meeting"
-            lede_core.TrayStatus.Error => "Bloodhush — Error"
+            lede_core.TrayStatus.Error => "Bloodhush — The Dictate page says what is wrong"
         }
         let .Some(ctx) = state.with_mutex { mut st => st.ctx } else { return }
         let code = match status {

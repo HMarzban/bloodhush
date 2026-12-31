@@ -98,7 +98,9 @@ footer{height:var(--s7)}
   const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
   const lerp = (a, b, t) => a + (b - a) * t;
   const ease = (t) => 1 - (1 - clamp(t)) ** 3;
-  const calm = matchMedia("(prefers-reduced-motion: reduce)");
+  // stands still when the system asks for it, or when the page does: calm.hold(true). used like the media query itself
+  const wish = matchMedia("(prefers-reduced-motion: reduce)"), told = []; let held = null;
+  const calm = { get matches() { return held ?? wish.matches; }, addEventListener: (_, f) => told.push(f), hold(v) { held = v; told.forEach((f) => f()); } }; wish.addEventListener("change", () => held ?? told.forEach((f) => f()));
   const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   const pack = (hex) => { const v = parseInt(hex.slice(1), 16); return ((255 << 24) | ((v & 255) << 16) | (((v >> 8) & 255) << 8) | (v >> 16)) >>> 0; };
   let tones, paper = false;
@@ -276,7 +278,7 @@ footer{height:var(--s7)}
   const root = document.documentElement, frames = [], turned = [];
   let tongue; // only once someone has chosen one. before that every piece asks the browser
   const now = () => root.dataset.theme || "dark", tell = (f) => f.contentWindow?.postMessage({ inkTheme: now(), inkTongue: tongue }, "*");
-  const turn = (to) => { root.dataset.theme = to; frames.forEach(tell); turned.forEach((f) => f(to)); };
+  const turn = (to) => { root.dataset.theme = to; if (window === top) try { localStorage.setItem("sheet", to); } catch { /* not remembered */ } frames.forEach(tell); turned.forEach((f) => f(to)); };
   const mount = (host, name, title, lite) => {
     const f = Object.assign(document.createElement("iframe"), { title });
     if (window.PIECE) f.srcdoc = lite ? window.PIECE(name).replace('<html lang="en">', '<html lang="en" class="lite">') : window.PIECE(name); else f.src = name + ".html" + (lite ? "#lite" : "");

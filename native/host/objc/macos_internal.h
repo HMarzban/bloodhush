@@ -19,6 +19,9 @@ void        lede_macos_set_app_nap_active(int32_t active);
 int32_t     lede_macos_has_workspace_observer(void);
 const char *lede_internal_supported_media_exts_csv(void); /* exported by native/host/src/media.rs */
 void        lede_internal_bump_active_app_gen(void);      /* exported by native/host/src/shim.rs */
+int32_t     lede_internal_paste_plan(bool own_window, bool this_app, bool any_app); /* src/paste_policy.rs, like the next two */
+int32_t     lede_internal_paste_permission(bool all_apps, bool any_app);
+bool        lede_internal_needs_space(uint32_t before, uint32_t first);
 void        lede_internal_push_audio_16k(const float *samples, size_t count, void *user_ctx);
 
 /* macos_audio.m (W1-N2 — thin hardware adapter; all policy & CaptureHealth live in Rust audio.rs) */
@@ -37,6 +40,7 @@ int32_t lede_macos_clipboard_set(const char *utf8_text);
 int32_t lede_macos_inject_text(const char *utf8_text, uint32_t restore_delay_ms, uint32_t flags);
 void    lede_macos_paste_prewarm(dispatch_queue_t queue); /* main thread */
 void    lede_macos_paste_shutdown(void);
+int32_t lede_macos_paste_permission(void); /* LEDE_PERM_*: every app, some apps or none */
 int32_t lede_macos_active_app_json(char *out, size_t out_len);
 int32_t lede_macos_dialog_open_files(const char *filter_ext, int32_t allow_multiple,
                                      char *out, size_t out_len, size_t *needed_out);

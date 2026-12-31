@@ -37,11 +37,11 @@ test "UiPreferences round-trips all 6 live presets and wire names" {
 test "AppStateSnapshot initial platform permissions and JSON round-trip" {
     let snap = AppStateSnapshot.initial(Platform.LinuxWayland)
     assert snap.schema_version == "1.0.0"
-    assert snap.permissions.wayland_global_shortcuts == PermissionState.Available
+    assert snap.permissions.wayland_global_shortcuts == PermissionState.NotApplicable
     let wire = std.json.encode<AppStateSnapshot>(snap)
     assert wire.contains("\"schemaVersion\":\"1.0.0\"")
     assert wire.contains("\"platform\":\"linux_wayland\"")
-    assert wire.contains("\"waylandGlobalShortcuts\":\"available\"")
+    assert wire.contains("\"waylandGlobalShortcuts\":\"not_applicable\"")
     let decoded = std.json.decode<AppStateSnapshot>(wire)?
     assert decoded == snap
 }
@@ -251,9 +251,11 @@ test "supported_media_extensions_for_platform, MicPolicy, InjectionOutcomeKind, 
 
     let mac_snap = AppStateSnapshot.initial(Platform.Macos)
     assert mac_snap.native_earcons
+    assert mac_snap.global_shortcuts
     assert mac_snap.supported_media_extensions.len() == 10u64
     let lin_snap = AppStateSnapshot.initial(Platform.LinuxX11)
     assert !lin_snap.native_earcons
+    assert !lin_snap.global_shortcuts
     assert lin_snap.supported_media_extensions == ["wav"]
 
     assert std.json.encode<MicPolicy>(MicPolicy.PreferNonBluetooth) == "\"prefer_non_bluetooth\""

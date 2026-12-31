@@ -4,7 +4,7 @@
   const root = document.documentElement, frames = [], turned = [];
   let tongue; // only once someone has chosen one. before that every piece asks the browser
   const now = () => root.dataset.theme || "dark", tell = (f) => f.contentWindow?.postMessage({ inkTheme: now(), inkTongue: tongue }, "*");
-  const turn = (to) => { root.dataset.theme = to; frames.forEach(tell); turned.forEach((f) => f(to)); };
+  const turn = (to) => { root.dataset.theme = to; if (window === top) try { localStorage.setItem("sheet", to); } catch { /* not remembered */ } frames.forEach(tell); turned.forEach((f) => f(to)); };
   const mount = (host, name, title, lite) => {
     const f = Object.assign(document.createElement("iframe"), { title });
     if (window.PIECE) f.srcdoc = lite ? window.PIECE(name).replace('<html lang="en">', '<html lang="en" class="lite">') : window.PIECE(name); else f.src = name + ".html" + (lite ? "#lite" : "");

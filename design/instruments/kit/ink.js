@@ -11,7 +11,9 @@
   const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
   const lerp = (a, b, t) => a + (b - a) * t;
   const ease = (t) => 1 - (1 - clamp(t)) ** 3;
-  const calm = matchMedia("(prefers-reduced-motion: reduce)");
+  // stands still when the system asks for it, or when the page does: calm.hold(true). used like the media query itself
+  const wish = matchMedia("(prefers-reduced-motion: reduce)"), told = []; let held = null;
+  const calm = { get matches() { return held ?? wish.matches; }, addEventListener: (_, f) => told.push(f), hold(v) { held = v; told.forEach((f) => f()); } }; wish.addEventListener("change", () => held ?? told.forEach((f) => f()));
   const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   const pack = (hex) => { const v = parseInt(hex.slice(1), 16); return ((255 << 24) | ((v & 255) << 16) | (((v >> 8) & 255) << 8) | (v >> 16)) >>> 0; };
   let tones, paper = false;

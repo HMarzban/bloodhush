@@ -122,6 +122,11 @@ test "Clipboard-only fallback emits visible notice and never drops transcript" {
         let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
 
         assert ctrl.clipboard_only_notice == .Some("Copied to clipboard — Accessibility permission not granted")
+        // The sentence below the bar stays long enough to be read
+        ctrl.tick(HUD_COMMIT_HIDE_DELAY_MS + 1_000u64)
+        assert FakeHostCtrl.hud_visible()
+        ctrl.tick(HUD_NOTICE_HIDE_DELAY_MS + 1_000u64)
+        assert !FakeHostCtrl.hud_visible()
         assert ctrl.store.history.len() == 1u64
         assert !ctrl.store.history[0u64].injected
 
@@ -698,6 +703,19 @@ test "ui.showHud toggles native HUD and dictation auto-shows/hides (respecting s
         ctrl.tick(HUD_COMMIT_HIDE_DELAY_MS)
         assert !FakeHostCtrl.hud_visible()
 
+        // The next dictation starts while the finished card is still up: that card goes, and a new one comes and stays
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
+        let shows = FakeHostCtrl.hud_visible_history().len()
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        assert FakeHostCtrl.hud_visible_history().len() == shows + 2u64
+        assert !FakeHostCtrl.hud_visible_history()[shows]
+        ctrl.tick(HUD_COMMIT_HIDE_DELAY_MS * 2u64)
+        assert FakeHostCtrl.hud_visible()
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":16,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
+        ctrl.tick(HUD_COMMIT_HIDE_DELAY_MS * 4u64)
+        assert !FakeHostCtrl.hud_visible()
+
         // Stealth preset -> dictation never shows the native floating HUD
         let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ui.setPreferences\",\"params\":{\"preset\":\"stealth\"}}")
         let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
@@ -712,6 +730,13 @@ test "ui.showHud toggles native HUD and dictation auto-shows/hides (respecting s
         assert FakeHostCtrl.hud_anchor() == HUD_ANCHOR_MACBOOK_NOTCH
         assert FakeHostCtrl.last_hud_geom() == HudGeometry { width: 560u32, height: 180u32 }
         assert FakeHostCtrl.hud_visible()
+
+        // At rest its window is as small as the shape that is seen; a dictation gives it the whole size back
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":17,\"method\":\"ui.setHudGeometry\",\"params\":{\"width\":236,\"height\":36,\"preset\":\"notch-island\"}}")
+        assert FakeHostCtrl.last_hud_geom() == HudGeometry { width: 236u32, height: 36u32 }
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":18,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        assert FakeHostCtrl.last_hud_geom() == HudGeometry { width: 560u32, height: 180u32 }
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":19,\"method\":\"dictation.stop\",\"params\":{\"commit\":false}}")
 
         // Preset switch maps KineticOrb -> 2 and StudioDock -> 3 cleanly
         let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"ui.setPreferences\",\"params\":{\"preset\":\"kinetic-orb\"}}")
@@ -1673,6 +1698,7 @@ test "W2-B1.7: snapshot caps history to 50, emits supportedMediaExtensions/nativ
         let ctrl_linux = LedeController.init()?
         let snap_linux = ctrl_linux.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":22,\"method\":\"state.getSnapshot\",\"params\":{}}")
         assert snap_linux.contains("\"nativeEarcons\":false")
+        assert snap_linux.contains("\"globalShortcuts\":false")
         assert snap_linux.contains("\"supportedMediaExtensions\":[\"wav\"]")
     }
 }
@@ -1768,6 +1794,17 @@ test "open answers without system services; the first RPC sees the real permissi
     }
 }
 
+test "old settings that cannot be written back do not stop the start, and the window says so" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        std.sys.Fs.make_dir_all("/bloodhush-app-data/settings.json.tmp")?
+        std.sys.Fs.write("/bloodhush-app-data/settings.json", std.bytes.of_str("{\"schemaVersion\":\"0.1.0\",\"activeLangSetting\":\"fa\"}"))?
+        let ctrl = LedeController.open()?
+        assert ctrl.store.settings.active_lang_setting == "fa"
+        let snap = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"state.getSnapshot\",\"params\":{}}")
+        assert snap.contains("Settings not saved: the disk may be full.")
+    }
+}
+
 test "models load after the first page had time to draw, or at a fixed latest time" {
     assert !preload_due(100u64, 0u64, .None)
     assert !preload_due(300u64, 0u64, .Some(100u64))
@@ -1803,5 +1840,426 @@ test "dictation opens the microphone before it asks for the window title" {
         FakeHostCtrl.set_audio_start_fail(.None)
         let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
         assert FakeHostCtrl.active_app_force_refresh_calls() == 1u64
+    }
+}
+
+test "permissions.openSettings/request reset backoff and permissions.refresh updates immediately" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        let ctrl = LedeController.init()?
+        let denied = core_protocol.PermissionsSnapshot {
+            microphone: core_protocol.PermissionState.Granted
+            accessibility: core_protocol.PermissionState.Denied
+            input_monitoring: core_protocol.PermissionState.Granted
+            system_audio: core_protocol.PermissionState.NotDetermined
+            wayland_global_shortcuts: core_protocol.PermissionState.NotApplicable
+        }
+        FakeHostCtrl.set_permissions(denied)
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"permissions.refresh\",\"params\":{}}")
+        assert ctrl.permissions.accessibility is core_protocol.PermissionState.Denied
+
+        // Drive exponential backoff up to 30s interval
+        ctrl.tick(1_000u64)
+        ctrl.tick(2_100u64)
+        ctrl.tick(3_200u64)
+        ctrl.tick(5_500u64)
+        ctrl.tick(10_000u64)
+        ctrl.tick(20_000u64)
+        ctrl.tick(40_000u64)
+        assert ctrl.next_poll_timeout_ms(40_001u64) >= 15_000u32
+
+        // Opening System Settings must immediately reset backoff so 1s polling resumes
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"permissions.openSettings\",\"params\":{\"kind\":\"accessibility\"}}")
+        assert ctrl.next_poll_timeout_ms(40_001u64) == 100u32
+
+        // Drive backoff back up again and confirm permissions.request ALSO resets backoff
+        ctrl.tick(41_000u64)
+        ctrl.tick(42_100u64)
+        ctrl.tick(43_200u64)
+        ctrl.tick(45_500u64)
+        ctrl.tick(50_000u64)
+        ctrl.tick(60_000u64)
+        ctrl.tick(80_000u64)
+        assert ctrl.next_poll_timeout_ms(80_001u64) >= 15_000u32
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":25,\"method\":\"permissions.request\",\"params\":{\"kind\":\"unknown\"}}")
+        assert ctrl.next_poll_timeout_ms(80_001u64) == 100u32
+
+        // User grants Accessibility in System Settings -> permissions.refresh detects it immediately
+        FakeHostCtrl.clear_outbound_messages()
+        FakeHostCtrl.set_permissions(core_protocol.PermissionsSnapshot {
+            microphone: core_protocol.PermissionState.Granted
+            accessibility: core_protocol.PermissionState.Granted
+            input_monitoring: core_protocol.PermissionState.Granted
+            system_audio: core_protocol.PermissionState.NotDetermined
+            wayland_global_shortcuts: core_protocol.PermissionState.NotApplicable
+        })
+        let resp = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"permissions.refresh\",\"params\":{}}")
+        assert resp.contains("\"accessibility\":\"granted\"")
+        assert ctrl.permissions.accessibility is core_protocol.PermissionState.Granted
+        let saw_changed = for m in FakeHostCtrl.outbound_messages() {
+            if m.contains("\"method\":\"permissions.changed\"") && m.contains("\"accessibility\":\"granted\"") { break true }
+        } else {
+            false
+        }
+        assert saw_changed
+    }
+}
+
+test "Paste Last says so when the text only went to the clipboard" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
+        assert ctrl.store.history.len() == 1u64
+        assert ctrl.clipboard_only_notice is .None
+
+        FakeHostCtrl.set_inject_outcome(InjectOutcome {
+            injected: false
+            clipboard_only: true
+            kind: core_protocol.InjectionOutcomeKind.ClipboardOnly
+            notice: .Some("Copied")
+        })
+        FakeHostCtrl.clear_outbound_messages()
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "AltLeft", timestamp_ms: 500u64 })
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "ShiftLeft", timestamp_ms: 505u64 })
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "KeyV", timestamp_ms: 510u64 })
+        ctrl.tick(520u64)
+        assert ctrl.clipboard_only_notice == .Some("Copied")
+        let told = for m in FakeHostCtrl.outbound_messages() {
+            if m.contains("\"method\":\"dictation.state\"") && m.contains("\"clipboardOnlyNotice\":\"Copied\"") { break true }
+        } else {
+            false
+        }
+        assert told
+    }
+}
+
+test "app.quit answers and asks the main loop to end" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        let ctrl = LedeController.init()?
+        assert !ctrl.quit_requested
+        let r = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"app.quit\",\"params\":{}}")
+        assert r.contains("\"ok\":true")
+        assert ctrl.quit_requested
+    }
+}
+
+/// How many entries of the history file on disk hold `text`.
+priv fn load_history_fs_count(text: str) -> u64 needs { std.sys.Fs } {
+    let n: u64 = 0u64
+    for rec in core_store.load_history_fs("/bloodhush-app-data").records {
+        if rec.raw_text == text { n += 1u64 }
+    }
+    n
+}
+
+test "Quitting saves a running dictation first, without the rewriting model and without pasting" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"rewrite.setConfig\",\"params\":{\"enabled\":true,\"endpoint\":\"http://127.0.0.1:11434/v1\",\"model\":\"llama3.2:3b\"}}")
+        FakeAsrCtrl.set_next_final_text("keep this text")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        assert ctrl.dictating
+        let r = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"app.quit\",\"params\":{}}")
+        assert r.contains("\"ok\":true")
+        assert ctrl.quit_requested
+        assert !FakeHostCtrl.audio_running()
+        ctrl.shutdown()
+        assert load_history_fs_count("keep this text") == 1u64
+        assert FakeHostCtrl.injected_texts().len() == 0u64
+        assert FakeHostCtrl.clipboard_texts().len() == 0u64
+    }
+}
+
+test "Quitting saves a text that waits for the rewriting model" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"rewrite.setConfig\",\"params\":{\"enabled\":true,\"endpoint\":\"http://127.0.0.1:11434/v1\",\"model\":\"llama3.2:3b\"}}")
+        FakeAsrCtrl.set_next_final_text("keep this text")
+        FakeHostCtrl.set_rewrite_poll_queue([.None])
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
+        assert ctrl.dictation.phase == core_protocol.DictationPhase.Cleaning
+        assert ctrl.request_quit(50u64)
+        ctrl.shutdown()
+        assert load_history_fs_count("keep this text") == 1u64
+    }
+}
+
+test "A dictation that could not be saved says so, wherever the text went, and is not listed in History" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        std.sys.Fs.make_dir_all("/bloodhush-app-data/history.ndjson")?
+        let cases = [(true, false, "may be full.\""), (false, true, "The text is on the clipboard."), (false, false, "Copy the text now.")]
+        for (injected, clipboard_only, words) in cases {
+            FakeHostCtrl.set_inject_outcome(InjectOutcome {
+                injected
+                clipboard_only
+                kind: core_protocol.InjectionOutcomeKind.Skipped
+                notice: .None
+            })
+            FakeAsrCtrl.set_next_final_text("keep this text")
+            let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+            FakeHostCtrl.clear_outbound_messages()
+            let r = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
+            assert !r.contains("transcriptId")
+            let told = for m in FakeHostCtrl.outbound_messages() {
+                if m.contains("\"method\":\"dictation.final\"") && m.contains("eep this text") && m.contains("\"transcriptId\":\"\"")
+                    && m.contains("Not saved to History") && m.contains(words) { break true }
+            } else {
+                false
+            }
+            assert told
+            assert ctrl.store.history.len() == 0u64
+        }
+    }
+}
+
+test "The app stays open when the last dictation cannot be saved, and quits the next time" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        // A folder where the history file should be: nothing can be written there
+        std.sys.Fs.make_dir_all("/bloodhush-app-data/history.ndjson")?
+        FakeAsrCtrl.set_next_final_text("keep this text")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        let r = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"app.quit\",\"params\":{}}")
+        assert r.contains("not saved")
+        assert !ctrl.quit_requested
+        assert ctrl.dictation.final_text.contains("eep this text")
+        let refused = std.sys.Clock.now() / 1_000_000u64
+        assert ctrl.request_quit(refused + 2_000u64)
+    }
+}
+
+/// How often the page was told that Quit was refused, with these words.
+priv fn quit_refusals(words: str) -> u64 needs { FakeHostCtrl } {
+    let n: u64 = 0u64
+    for m in FakeHostCtrl.outbound_messages() {
+        if m.contains("app.quit_refused") && m.contains(words) { n += 1u64 }
+    }
+    n
+}
+
+test "A double click on Quit and a held Cmd+Q are one Quit: the text that is not saved stays, and it is said once" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        std.sys.Fs.make_dir_all("/bloodhush-app-data/history.ndjson")?
+        FakeAsrCtrl.set_next_final_text("keep this text")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        assert ctrl.quit_from_system(1_000u64)
+        // Held for five seconds: the key repeats, at first after a long pause
+        for at in [2_800u64, 2_900u64, 3_000u64, 4_500u64, 6_000u64] {
+            assert !ctrl.quit_from_system(at)
+            assert !ctrl.quit_requested
+        }
+        assert ctrl.dictation.final_text.contains("eep this text")
+        assert quit_refusals("Copy its text") == 1u64
+        assert !ctrl.quit_from_system(8_000u64)
+        assert ctrl.quit_requested
+    }
+}
+
+test "Quit says once that a recording is still being transcribed, and the second Quit ends it" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        let ctrl = LedeController.init()?
+        let _ = enqueue_file_paths(mut ctrl, ["/a.wav"], "en", "code")
+        let r = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"app.quit\",\"params\":{}}")
+        assert r.contains("a recording is still being transcribed. Quit again to stop it.")
+        assert !ctrl.quit_requested
+        let refused = std.sys.Clock.now() / 1_000_000u64
+        assert !ctrl.request_quit(refused + 500u64)
+        assert ctrl.request_quit(refused + 2_500u64)
+
+        // The next recording is worth a word again; one that was cancelled is not
+        let other = LedeController.init()?
+        let _ = enqueue_file_paths(mut other, ["/a.wav"], "en", "code")
+        assert !other.request_quit(1_000u64)
+        let _ = enqueue_file_paths(mut other, ["/b.wav"], "en", "code")
+        assert !other.request_quit(9_000u64)
+        for i in 0..other.file_jobs.len() { other.file_jobs[i].cancelled = true }
+        other.quit_told_files = false
+        assert other.request_quit(20_000u64)
+    }
+}
+
+test "A failed copy is never called copied, and the text stays in the page and in history" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        FakeHostCtrl.set_inject_outcome(InjectOutcome {
+            injected: false
+            clipboard_only: false
+            kind: core_protocol.InjectionOutcomeKind.Skipped
+            notice: .Some("Could not copy")
+        })
+        FakeAsrCtrl.set_next_final_text("keep this text")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        FakeHostCtrl.clear_outbound_messages()
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
+        assert ctrl.clipboard_only_notice == .Some("Could not copy")
+        assert ctrl.dictation.final_text.contains("eep this text")
+        assert ctrl.store.history.len() == 1u64
+        let told = for m in FakeHostCtrl.outbound_messages() {
+            if m.contains("\"method\":\"dictation.final\"") && m.contains("\"notice\":\"Could not copy\"") { break true }
+        } else {
+            false
+        }
+        assert told
+    }
+}
+
+test "A model that cannot be written ends in an error the page hears about, and can be tried again" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        let ctrl = LedeController.init()?
+        let item = ActiveDownload {
+            job_id: "dl-1"
+            pack_id: "fa"
+            expected_sha256: ""
+            unpacked_filename: "fa.tzf"
+            catalog_size_bytes: 3u64
+        }
+        // A file where the models folder should be: nothing can be written there
+        std.sys.Fs.write("/bloodhush-app-data/models", std.bytes.of_str("x"))?
+        FakeHostCtrl.clear_outbound_messages()
+        install_download(mut ctrl, item, std.bytes.of_str("TZF"), 3u64)
+        let told = for m in FakeHostCtrl.outbound_messages() {
+            if m.contains("\"method\":\"model.download_progress\"") && m.contains("\"status\":\"error\"") && m.contains("could not be saved") { break true }
+        } else {
+            false
+        }
+        assert told
+        assert ctrl.dictation.last_error is .Some(_)
+
+        std.sys.Fs.remove("/bloodhush-app-data/models")?
+        install_download(mut ctrl, item, std.bytes.of_str("TZF"), 3u64)
+        assert std.sys.Fs.exists("/bloodhush-app-data/models/fa.tzf")?
+        assert ctrl.dictation.last_error is .None
+    }
+    assert model_write_error_text(std.sys.IoKind.Other { code: 28i32 }).contains("disk is full")
+    assert !model_write_error_text(std.sys.IoKind.Denied).contains("disk is full")
+}
+
+test "A dictation without a word is no entry of History, and it is said" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        FakeAsrCtrl.set_next_final_text("")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        FakeHostCtrl.clear_outbound_messages()
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
+        assert ctrl.store.history.len() == 0u64
+        assert ctrl.dictation.last_error is .None
+        let told = for m in FakeHostCtrl.outbound_messages() {
+            if m.contains("\"method\":\"dictation.final\"") {
+                break m.contains("\"transcriptId\":\"\"") && m.contains("No words were heard")
+            }
+        } else {
+            false
+        }
+        assert told
+    }
+}
+
+test "The page hears how long a dictation was and whether a text was ever pasted" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        assert !ctrl.snapshot().has_pasted
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        ctrl.session_start_ms = 0u64
+        FakeHostCtrl.clear_outbound_messages()
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
+        let length = ctrl.store.history[0u64].duration_ms
+        let told = for m in FakeHostCtrl.outbound_messages() {
+            if m.contains("\"method\":\"dictation.final\"") { break m.contains("\"durationMs\":$length,") }
+        } else {
+            false
+        }
+        assert told
+        assert ctrl.snapshot().has_pasted
+        // Also after a new start, which is what an update is
+        assert LedeController.open()?.snapshot().has_pasted
+    }
+}
+
+test "Choose Apps counts as a permission: the listener for the key starts and macOS is not asked again and again" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        let perms = core_protocol.PermissionsSnapshot {
+            microphone: core_protocol.PermissionState.Granted
+            accessibility: core_protocol.PermissionState.Denied
+            input_monitoring: core_protocol.PermissionState.Granted
+        }
+        FakeHostCtrl.set_permissions(perms)
+        let ctrl = LedeController.init()?
+        let starts = FakeHostCtrl.hotkey_register_calls()
+        perms.accessibility = core_protocol.PermissionState.ChosenApps
+        FakeHostCtrl.set_permissions(perms)
+        FakeHostCtrl.clear_outbound_messages()
+        ctrl.tick(1000u64)
+        assert FakeHostCtrl.hotkey_register_calls() == starts + 1u64
+        let told = for m in FakeHostCtrl.outbound_messages() {
+            if m.contains("\"accessibility\":\"chosen_apps\"") { break true }
+        } else {
+            false
+        }
+        assert told
+        assert ctrl.next_poll_timeout_ms(1100u64) == 30_000u32
+    }
+}
+
+test "A permission that comes while the key is held does not start the listener anew before the dictation ends" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let perms = core_protocol.PermissionsSnapshot {
+            microphone: core_protocol.PermissionState.Granted
+            accessibility: core_protocol.PermissionState.Denied
+            input_monitoring: core_protocol.PermissionState.Granted
+        }
+        FakeHostCtrl.set_permissions(perms)
+        let ctrl = LedeController.init()?
+        let starts = FakeHostCtrl.hotkey_register_calls()
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "AltRight", timestamp_ms: 1000u64 })
+        ctrl.tick(1000u64)
+        assert ctrl.dictating
+
+        perms.accessibility = core_protocol.PermissionState.Granted
+        FakeHostCtrl.set_permissions(perms)
+        ctrl.tick(3000u64)
+        assert ctrl.dictating
+        assert ctrl.permissions.accessibility == core_protocol.PermissionState.Granted
+        assert FakeHostCtrl.hotkey_register_calls() == starts
+
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: false, key_code: "AltRight", timestamp_ms: 3500u64 })
+        ctrl.tick(3500u64)
+        assert !ctrl.dictating
+        ctrl.tick(3600u64)
+        assert FakeHostCtrl.hotkey_register_calls() == starts + 1u64
+        ctrl.tick(3700u64)
+        assert FakeHostCtrl.hotkey_register_calls() == starts + 1u64
+    }
+}
+
+test "In the Menu Bar style a text that was only copied puts a sign in the menu bar, and the next dictation clears it" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ui.setPreferences\",\"params\":{\"preset\":\"stealth\"}}")
+        FakeHostCtrl.set_inject_outcome(InjectOutcome {
+            injected: false
+            clipboard_only: true
+            notice: .Some("Copied, press \u{2318}V.")
+        })
+        FakeAsrCtrl.set_next_final_text("only copied")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
+        assert !FakeHostCtrl.hud_visible()
+        assert FakeHostCtrl.tray_status() == TrayStatus.Error
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        assert FakeHostCtrl.tray_status() == TrayStatus.Listening
     }
 }

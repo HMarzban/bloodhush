@@ -2,7 +2,7 @@ Bundled subsetted web fonts in this directory:
 
 - anton.woff2: Copyright 2011 The Anton Project Authors (Vernon Adams)
   https://github.com/googlefonts/AntonFont
-- open-mono-*.woff2 (OpenMono Kinky 1.002, cut to the letters used here): Copyright (c) 2015-2026, Renzhi Li (aka. Belleve Invis);
+- open-mono-*.woff2 (OpenMono Kinky 1.002, with its condensed and italic cuts, reduced to the letters used here): Copyright (c) 2015-2026, Renzhi Li (aka. Belleve Invis);
   Copyright (c) 2025, Ahmed Hatem; Copyright (c) 2026, Anomaly. https://github.com/anomalyco/openmono
 - vazirmatn-arabic.woff2: Copyright 2015 The Vazirmatn Project Authors (https://github.com/rastikerdar/vazirmatn)
 

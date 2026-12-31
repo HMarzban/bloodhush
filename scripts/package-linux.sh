@@ -121,6 +121,17 @@ cat > "${PKG_DIR}/README.txt" <<EOF
 Bloodhush ${VERSION} — Linux (${ARCH})
 Say it out loud. It stays here. 100% offline speech-to-text powered by TinyASR v10.
 
+What you need
+-------------
+glibc 2.39: Ubuntu 24.04, Debian 13 or newer. libasound2 (libasound2t64 on Ubuntu).
+xclip (X11) or wl-clipboard (Wayland), so that the text is copied for you.
+
+How it works
+------------
+Bloodhush opens in your browser. Press Dictate, speak, press Stop, then paste.
+No key works in other apps yet. Closing the page leaves the app running:
+start it again to get the page back, or press Quit in the page.
+
 Quick Start (Zero Install)
 --------------------------
 Run directly from this extracted folder (UI assets in ./ui are auto-discovered):

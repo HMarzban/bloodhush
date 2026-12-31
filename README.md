@@ -16,15 +16,19 @@ Hold a key, speak, let go: the text appears at your cursor. The speech is turned
 You need Apple silicon and macOS 15 or later.
 
 1. Download `Bloodhush-macos-arm64.dmg` from the [latest release](https://github.com/HMarzban/bloodhush/releases/latest) and drag Bloodhush to Applications.
-2. Open it. macOS says it could not verify Bloodhush, because this build is not notarized by Apple. Press **Done**, not Move to Trash.
-3. Open System Settings, Privacy & Security, scroll down to Security and press **Open Anyway**. The button is there for about an hour after you tried to open the app.
-4. Bloodhush asks for three permissions and then for a language:
+2. Open it. macOS says it could not verify Bloodhush, because this build is not notarized by Apple. Press **Done**. The other button is Move to Trash: leave it.
+3. Open System Settings, Privacy & Security, scroll down to Security and press **Open Anyway**. Press **Open Anyway** again in the warning and type your Mac's password. The button is there for about an hour after you tried to open the app.
+4. Bloodhush asks for three permissions and then for a language. Two of them you switch on yourself, in System Settings under Privacy & Security:
 
-   | Permission | What for | Without it |
-   | --- | --- | --- |
-   | Microphone | to hear you | no dictation, recordings still work |
-   | Input Monitoring | to notice its key in other apps | start from the menu bar or the window |
-   | Accessibility | to put the text at your cursor | the text goes to the clipboard |
+   | Permission | Where | What for | Without it |
+   | --- | --- | --- | --- |
+   | Microphone | macOS asks, press Allow | to hear you | no dictation, recordings still work |
+   | Input Monitoring | **Input Monitoring** | to notice its key in other apps | start from the menu bar or the window |
+   | Auto-Paste | **Accessibility**; on macOS 27.3 **System & App Protection Override** | to put the text at your cursor | the text goes to the clipboard |
+
+   If Bloodhush is not in a list, press **+** and choose it, there or in Applications. macOS may ask for your password each time.
+
+   On macOS 27.3 you then choose where Bloodhush may paste: press **Choose Apps**, press **+** and add the apps you write in. A new one is on **Ask First**: macOS asks once a day, and that text waits on the clipboard for you to paste. Set the app to **Always** and nothing asks any more.
 
 The key is the right Option key: hold it while you speak, or tap it to start and tap again to stop. You can change it in Settings.
 
@@ -32,13 +36,23 @@ If a language does not download, check the connection and the free space on the 
 
 **Checking the download:** put `SHA256SUMS.txt` from the release next to it and run `shasum -a 256 -c SHA256SUMS.txt --ignore-missing`.
 
-**Updating:** Bloodhush never looks for updates by itself. To hear about them, choose Watch, Custom, Releases on GitHub. Then quit the app and replace it in Applications. macOS treats the new copy as a new app: if the key or the pasting stops working, remove Bloodhush under Privacy & Security from Accessibility and Input Monitoring, open it again and allow it again. Your texts, settings and languages stay.
+**Updating:** Bloodhush never looks for updates by itself. To hear about them, choose Watch, Custom, Releases on GitHub. Then quit the app and replace it in Applications. Your texts, settings and languages stay, but macOS treats the new copy as a new app:
+
+- Opening it the first time needs steps 2 and 3 again.
+- macOS asks for the microphone again at the first press of the key. That one dictation is lost: press Allow and say it again.
+- System Settings still shows Bloodhush switched on, but that belongs to the old copy, and off and on does not help. When the key or the pasting has stopped working, the Dictate page says so. Then open **Input Monitoring**, select Bloodhush, press **−**, press **+** and choose Bloodhush in Applications. If the pasting stopped, do the same under **Accessibility** (on macOS 27.3 **System & App Protection Override**). Apps you had added there with Choose Apps go on working.
 
 **Removing:** delete the app and the folder `~/Library/Application Support/app.bloodhush.desktop`. That folder holds everything Bloodhush keeps: settings, languages and the history of your texts. The sound is not kept.
 
 ### Linux and Windows
 
-There is a Linux file in the release (`bloodhush-linux-x86_64.tar.gz`). It is built and tested by GitHub Actions, but nobody has tried it on a real desktop yet. Without a native window, the app opens in your browser on `127.0.0.1`. Reports are welcome.
+There is a Linux file in the release (`bloodhush-linux-x86_64.tar.gz`). It has been tried on Ubuntu 24.04 in a virtual machine, not on a real PC yet. Reports are welcome.
+
+- It needs **glibc 2.39**: Ubuntu 24.04, Debian 13 or newer. On Ubuntu 22.04 and Debian 12 it does not start (`GLIBC_2.39 not found`).
+- It has no window of its own. It opens in your browser on `127.0.0.1` and keeps running when you close the page: open Bloodhush again to get the page back, or press **Quit** in it.
+- No key works in other apps and nothing is typed for you. Press **Dictate**, speak, press **Stop**: the text is copied, and you paste it.
+- Copying needs `xclip` (X11) or `wl-clipboard` (Wayland). Without them, use the Copy button in the page.
+- Recordings: WAV only.
 
 There is no Windows file yet: the code is here, but its tests crash on Windows.
 
@@ -88,7 +102,9 @@ An app you built yourself opens without the warning.
 | [`native/host/`](native/host/) | One Rust library with TinyASR and the thin layer to the system: microphone, windows, keys, pasting, downloads. |
 | [`ui/`](ui/) | The window and the floating display, in plain HTML, CSS and JavaScript without a build step. |
 | [`website/`](website/), [`design/instruments/`](design/instruments/) | The website and its source. |
-| [`docs/`](docs/) | Research, design notes and [measurements](docs/benchmarks/results.md). |
+| [`docs/`](docs/README.md) | [Which paper is current](docs/README.md), research, design notes and [measurements](docs/benchmarks/results.md). |
+
+What each version contains and its known problems are in the [changelog](CHANGELOG.md). To change the code, start with [`AGENTS.md`](AGENTS.md).
 
 Blood only ever polls the native library, so no foreign thread calls into Blood code. On an Apple M5 Max, a clip of 59.5 seconds takes 0.82 seconds and 125 MiB of memory, on the processor alone. The clip is a computer voice.
 

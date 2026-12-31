@@ -9,16 +9,16 @@ import { BRAND } from "./brand.js";
 import {
   escapeHtml, renderLanguagePicker, wireLanguagePickers, renderAsrControls, wireAsrControls,
   renderWordChips, wireWordChips, lidPill, liveText, clearLiveText, setDictationLanguage,
-  rangeField, syncRange,
+  rangeField, syncRange, copyText,
 } from "./asr-controls.js";
 import {
   store, HUD_PRESETS, ACCENT_PRESETS, CORE_MODELS, PACK_REGIONS, CUSTOM_BASE_TO_PRESET,
-  getPackRegion, exportCustomHudJson, formatBytes, formatSpeed, formatTimer, getActiveProfile, STUDIO_HUE_SL,
+  getPackRegion, exportCustomHudJson, formatBytes, formatSpeed, formatTimer, getActiveProfile, isAllowed, keyWorks, STUDIO_HUE_SL,
 } from "./store.js";
-import { rpc, mutate, hasNativeBridge, getTransportMode } from "./ipc.js";
+import { rpc, mutate, reconnect, quitApp, hasNativeBridge, getTransportMode, dismissClipboardNotice, isNotSaved, OFFLINE_MESSAGE, DOWNLOAD_FAILED } from "./ipc.js";
 import { playEarcon } from "./earcons.js";
 import { mountHud } from "./presets.js";
-import { mountShortcutRecorder, renderKeycaps } from "./shortcuts.js";
+import { mountShortcutRecorder, renderKeycaps, platformLabel } from "./shortcuts.js";
 import { SpectrumRenderer } from "./spectrum.js";
 
 /* ==========================================================================
@@ -210,6 +210,9 @@ function setHudVisible(visible) {
     store.pushToast(`HUD failed: ${err.message}`, "error");
   });
 }
+
+/** A page in the browser has no display that floats over other apps. */
+const hasFloatingHud = (state) => state.connectionMode !== "http" && state.connectionMode !== "offline";
 
 /** Live level meter that survives re-renders: a new renderer continues from the previous one's levels. */
 function mountMeter(canvas, barCount, phase, localUi, cleanups) {
@@ -422,10 +425,10 @@ const TIMESTAMPS_ID = "dictate-timestamps";
 function computeStructuralKey(state, localUi, section) {
   const { dictation: d, models } = state;
   return JSON.stringify([
-    section, state.captureTab, state.connectionMode, state.platform,
+    section, state.captureTab, state.connectionMode, state.openElsewhere, state.platform, state.globalShortcuts, state.hasPasted,
     // Resolved values: an OS theme or motion change notifies without touching state.ui
     store.resolveEffectiveTheme(), store.isReducedMotion(),
-    state.showOnboarding, localUi.onboardingStep, localUi.onboardSimActive,
+    state.showOnboarding, localUi.onboardingStep,
     localUi.settingsTab, state.hudVisible, localUi.langOpen, localUi.langQuery,
     localUi.historyQuery, localUi.historySource, localUi.selectedHistoryId, localUi.historyViewMode,
     localUi.modelQuery, localUi.modelRegion, localUi.selectedProfileId, localUi.selectedActionId,
@@ -433,7 +436,7 @@ function computeStructuralKey(state, localUi, section) {
     d.phase, d.lastError, d.clipboardOnlyNotice, d.lidSuggestion, d.activeLangSetting, d.activeProfileId, d.pinnedProfileId, d.meetingMode,
     state.supportedMediaExtensions,
     state.toasts.map((t) => [t.id, t.message]),
-    models.core, models.coreProgress, models.loadedInfo, models.totalDiskBytes,
+    models.core, models.coreProgress, models.errors, models.loadedInfo, models.totalDiskBytes,
     models.packs.map((p) => [p.id, p.status, p.progress, p.speedBps, p.pinnedInRam]),
     state.ui, state.customHud, state.asr, state.profiles, state.shortcuts, state.rewriteConfig,
     state.dictionary, state.snippets, state.permissions, state.audio, state.languageOptions.length,
@@ -543,91 +546,11 @@ export function mountStudio(root) {
     customImportText: "",
     permPending: {},
     rewriteTest: null,
-    onboardSimActive: false,
     meterLevels: null,
   };
 
   let activeCleanups = [];
   let prevStructuralKey = null;
-  let onboardSimSpecTimer = null;
-  let onboardSimWordTimer = null;
-
-  function stopOnboardSim(resetDictation = true) {
-    if (onboardSimSpecTimer) { clearInterval(onboardSimSpecTimer); onboardSimSpecTimer = null; }
-    if (onboardSimWordTimer) { clearInterval(onboardSimWordTimer); onboardSimWordTimer = null; }
-    const wasActive = localUi.onboardSimActive;
-    localUi.onboardSimActive = false;
-    if (wasActive && resetDictation) {
-      store.update((s) => {
-        s.dictation.phase = "idle";
-        s.dictation.openText = "";
-        s.dictation.tailText = "";
-        s.dictation.interimText = "";
-        s.dictation.elapsedMs = 0;
-        s.dictation.eouProb = null;
-      });
-    }
-  }
-
-  function startOnboardSim() {
-    stopOnboardSim(false);
-    localUi.onboardSimActive = true;
-    const words = ["Voice", "dictation", "is", "ready", "locally", "on", "this", "Mac."];
-    const startTs = Date.now();
-    let idx = 0;
-    store.update((s) => {
-      s.dictation.phase = "listening_speech";
-      s.dictation.openText = "";
-      s.dictation.tailText = "Listening…";
-      s.dictation.interimText = "Listening…";
-      s.dictation.elapsedMs = 0;
-      s.dictation.eouProb = 0.25;
-      s.dictation.detectedLang = "en";
-      s.dictation.detectedLangRtl = false;
-    });
-    onboardSimSpecTimer = setInterval(() => {
-      const t = (Date.now() - startTs) / 1000;
-      const bands = Array.from({ length: 16 }, (_, i) => {
-        const env = Math.sin(t * 7.0 + i * 0.6) * 0.45 + 0.55;
-        return Math.round(Math.min(255, Math.max(14, env * (185 - Math.abs(i - 6) * 14))));
-      });
-      const rms = Math.round(bands.reduce((a, b) => a + b, 0) / bands.length);
-      store.emitSpectrum({ bands, rms, vad: rms > 45 ? 236 : 40, clip: false });
-    }, 45);
-    onboardSimWordTimer = setInterval(() => {
-      idx += 1;
-      if (idx > words.length) {
-        stopOnboardSim(false);
-        store.update((s) => {
-          s.dictation.phase = "committed";
-          s.dictation.openText = words.join(" ");
-          s.dictation.tailText = "";
-          s.dictation.interimText = "";
-          s.dictation.finalText = words.join(" ");
-          s.dictation.eouProb = 0.96;
-        });
-        return;
-      }
-      const elapsedMs = Date.now() - startTs;
-      const openText = words.slice(0, Math.max(0, idx - 2)).join(" ");
-      const tailText = words.slice(Math.max(0, idx - 2), idx).join(" ");
-      store.update((s) => {
-        s.dictation.phase = "listening_speech";
-        s.dictation.elapsedMs = elapsedMs;
-        s.dictation.openText = openText;
-        s.dictation.tailText = tailText;
-        s.dictation.interimText = tailText;
-        s.dictation.eouProb = idx >= words.length ? 0.95 : +(0.3 + (idx / words.length) * 0.5).toFixed(2);
-      });
-    }, 340);
-  }
-
-  const onboardSim = {
-    start: startOnboardSim,
-    stop: stopOnboardSim,
-    isActive: () => localUi.onboardSimActive,
-  };
-
   // Slider drag lock. Re-rendering mid-drag would replace the thumb the pointer is holding, so while a
   // fader moves only that fader repaints in place. The live HUD stage has its own store subscription and
   // keeps updating; the Studio catches up in one render on release.
@@ -724,12 +647,9 @@ export function mountStudio(root) {
 
     // Auto-clear permission waiting rows the instant permissions.changed marks a permission granted
     for (const kind of Object.keys(localUi.permPending)) {
-      if (state.permissions?.[kind] === "granted") {
+      if (isAllowed(state.permissions?.[kind])) {
         delete localUi.permPending[kind];
       }
-    }
-    if ((!state.showOnboarding || localUi.onboardingStep !== 3) && localUi.onboardSimActive) {
-      stopOnboardSim(false);
     }
 
     // Streaming fast path: nothing structural changed, so the shell, toolbar, meter canvas and HUD preview stay mounted
@@ -757,6 +677,8 @@ export function mountStudio(root) {
     runCleanups();
     const scrollKey = section === "settings" ? `settings-${localUi.settingsTab}` : section;
 
+    // The guide would cover the banner that says the app is gone
+    const showOnboarding = state.showOnboarding && state.connectionMode !== "offline";
     root.innerHTML = `
       <div class="studio-shell">
         <aside class="studio-sidebar" aria-label="Sidebar">
@@ -783,12 +705,13 @@ export function mountStudio(root) {
 
         <main class="studio-main" id="studio-main" data-keep-scroll="main-${scrollKey}">
           <div class="studio-container" id="studio-view-host">
+            ${renderConnectionBanner(state)}
             ${renderSection(section, state, localUi)}
           </div>
         </main>
       </div>
 
-      ${state.showOnboarding ? renderOnboardingModal(state, localUi) : ""}
+      ${showOnboarding ? renderOnboardingModal(state, localUi) : ""}
 
       <div class="toast-host" aria-live="polite" aria-atomic="true">
         ${state.toasts.map((t) => `
@@ -806,8 +729,8 @@ export function mountStudio(root) {
       wireViewEvents(viewHost, state, localUi, activeCleanups);
     }
     const onboardRoot = root.querySelector("#onboarding-root");
-    if (state.showOnboarding && onboardRoot) {
-      wireOnboardingEvents(onboardRoot, state, localUi, activeCleanups, onboardSim);
+    if (onboardRoot) {
+      wireOnboardingEvents(onboardRoot, state, localUi, activeCleanups);
     }
 
     restoreContinuity(root, continuity);
@@ -817,13 +740,35 @@ export function mountStudio(root) {
     if (surface) surface.scrollTop = surface.scrollHeight;
   }
 
+  let permRefreshInFlight = false;
+  async function refreshPermissionsNow() {
+    if (permRefreshInFlight) return;
+    const st = store.getState();
+    if (st.platform !== "macos" && Object.keys(localUi.permPending).length === 0) return;
+    permRefreshInFlight = true;
+    try {
+      const next = await rpc("permissions.refresh", {});
+      if (next && typeof next === "object") {
+        store.update((s) => Object.assign(s.permissions, next));
+      }
+    } catch { /* ignore transient refresh errors */ } finally {
+      permRefreshInFlight = false;
+    }
+  }
+  const onWindowFocusRefresh = () => {
+    if (document.visibilityState !== "hidden") refreshPermissionsNow();
+  };
+  window.addEventListener("focus", onWindowFocusRefresh);
+  document.addEventListener("visibilitychange", onWindowFocusRefresh);
+
   const unsub = store.subscribe((st) => render(st));
   render(store.getState());
 
   return () => {
     unsub();
-    stopOnboardSim(false);
     clearTimeout(drag.timer);
+    window.removeEventListener("focus", onWindowFocusRefresh);
+    document.removeEventListener("visibilitychange", onWindowFocusRefresh);
     root.removeEventListener("pointerdown", onRangePointerDown);
     root.removeEventListener("input", onRangeInput, true);
     root.removeEventListener("change", onRangeChange);
@@ -858,9 +803,9 @@ function renderTopbar(state, localUi, section) {
       </div>
 
       <div class="topbar-actions">
-        <button type="button" class="btn btn-sm btn-ghost topbar-icon-btn" data-action="topbar-toggle-hud" aria-pressed="${Boolean(state.hudVisible)}" aria-label="Floating HUD" title="Floating HUD">
+        ${hasFloatingHud(state) ? `<button type="button" class="btn btn-sm btn-ghost topbar-icon-btn" data-action="topbar-toggle-hud" aria-pressed="${Boolean(state.hudVisible)}" aria-label="Floating HUD" title="Floating HUD">
           ${icon("notch", { size: 15 })}
-        </button>
+        </button>` : ""}
         <button type="button" class="btn btn-sm btn-ghost topbar-icon-btn" data-action="toggle-theme" aria-label="Use ${nextTheme} theme" title="Use ${nextTheme} theme">
           ${icon(nextTheme === "dark" ? "moon" : "sun", { size: 14 })}
         </button>
@@ -869,6 +814,7 @@ function renderTopbar(state, localUi, section) {
             ? `<span class="rec-dot" aria-hidden="true"></span> Stop <span class="ltr-isolate" data-live-timer>${formatTimer(state.dictation.elapsedMs)}</span>`
             : `${icon("mic", { size: 13 })} Dictate`}
         </button>
+        ${state.connectionMode === "http" ? `<button type="button" class="btn btn-sm btn-ghost" data-action="quit-app" title="Quit ${escapeHtml(BRAND.name)}. Closing this page leaves it running.">Quit</button>` : ""}
         ${showWinControls ? `
           <div class="window-controls" role="group" aria-label="Window">
             <button type="button" class="win-ctrl-btn" data-window-action="minimize" aria-label="Minimize" title="Minimize">${icon("minus", { size: 13 })}</button>
@@ -899,52 +845,108 @@ const PERMISSIONS = {
     title: "Microphone",
     hint: "Records speech while you dictate",
     pane: "Privacy & Security › Microphone",
+    subHint: "",
   },
   accessibility: {
     title: "Auto-Paste",
-    hint: "Pastes transcripts at your cursor. Without it they are copied to the clipboard.",
-    pane: "Privacy & Security › Accessibility",
+    hint: "Optional. Puts the text at your cursor. Without it the text goes to your clipboard.",
+    pane: "Privacy & Security › Accessibility. On macOS 27.3 the page is called System & App Protection Override",
+    subHint: `Switch ${BRAND.name} on. Not in the list? Press + and choose it in Applications. On macOS 27.3 then press Choose Apps, add the apps you write in and set each one to Always. With Ask First, macOS asks you once a day.`,
+    again: `Already in the list? After an update macOS wants it anew: select ${BRAND.name}, press −, then press + and choose it in Applications.`,
   },
   inputMonitoring: {
     title: "Global Hotkeys",
     hint: "Detects your shortcuts in any app",
     pane: "Privacy & Security › Input Monitoring",
+    subHint: `Switch ${BRAND.name} on. Not in the list? Press + and choose it in Applications. If macOS wants to quit it, press Quit & Reopen or Later: both work.`,
+    again: `Already switched on? After an update macOS wants it anew: select ${BRAND.name}, press −, then press + and choose it in Applications. Off and on is not enough.`,
   },
 };
 
-const PERMISSION_BADGES = {
-  granted: `<span class="badge badge-success">${icon("check", { size: 12 })} Granted</span>`,
-  denied: `<span class="badge badge-danger">Denied</span>`,
-  restricted: `<span class="badge badge-warning">Restricted</span>`,
-};
+function renderPermissionBadge(kind, status) {
+  if (status === "granted") {
+    return `<span class="badge badge-success">${icon("check", { size: 12 })} Granted</span>`;
+  }
+  if (status === "chosen_apps") {
+    return `<span class="badge">Chosen Apps</span>`;
+  }
+  if (status === "restricted") {
+    return `<span class="badge badge-warning">Restricted</span>`;
+  }
+  if (status === "denied") {
+    // macOS does not distinguish "never asked" from "denied" for Accessibility / Input Monitoring;
+    // show a calm neutral "Not Enabled" instead of an alarming red "Denied" for optional auto-paste.
+    if (kind === "accessibility" || kind === "inputMonitoring") {
+      return `<span class="badge">Not Enabled</span>`;
+    }
+    return `<span class="badge badge-danger">Denied</span>`;
+  }
+  return "";
+}
+
+/** The permissions this system knows. On Linux there are none to give. */
+function permissionKinds(state) {
+  const kinds = state.platform === "macos" ? ["microphone", "accessibility", "inputMonitoring"] : ["microphone"];
+  return kinds.filter((kind) => !["not_required", "not_applicable"].includes(state.permissions?.[kind]));
+}
 
 function renderPermissionRows(state, localUi) {
-  const kinds = state.platform === "macos" ? ["microphone", "accessibility", "inputMonitoring"] : ["microphone"];
-  return kinds.map((kind) => {
+  return permissionKinds(state).map((kind) => {
     const meta = PERMISSIONS[kind];
     const status = state.permissions?.[kind] || "not_determined";
-    const pending = status === "granted" ? null : (localUi.permPending[kind] || null);
+    const allowed = isAllowed(status);
+    const pending = allowed ? null : (localUi.permPending[kind] || null);
     return `
       <div class="perm-row" data-perm-row="${kind}" title="${escapeHtml(meta.hint)}">
         <div class="row-between">
           <span class="ui-prose">${meta.title}</span>
           <div class="row">
-            ${PERMISSION_BADGES[status] || ""}
-            ${status === "granted" ? "" : `
+            ${renderPermissionBadge(kind, status)}
+            ${allowed ? "" : (pending === "listening" ? `
+              <button type="button" class="btn btn-sm" data-refresh-perm="${kind}">Check Again</button>
+            ` : `
               <button type="button" class="btn btn-sm" data-req-perm="${kind}" ${pending === "opening" ? `aria-busy="true"` : ""}>${pending === "opening" ? "Opening…" : "Grant"}</button>
-            `}
+            `)}
             <button type="button" class="btn btn-sm btn-ghost" data-open-perm-settings="${kind}">Open Settings</button>
           </div>
         </div>
+        ${status === "chosen_apps" ? `
+          <span class="text-xs muted ui-prose">Pastes in the apps you set to Always. With Ask First, macOS asks you once a day. In other apps the text goes to your clipboard.</span>
+        ` : ""}
         ${pending ? `
           <div class="perm-helper" role="status" aria-live="polite">
-            <span class="ui-prose">Enable ${escapeHtml(BRAND.name)} in ${escapeHtml(meta.pane)}</span>
-            <span class="perm-listening"><span class="perm-pulse-dot" aria-hidden="true"></span> Waiting…</span>
+            <div class="perm-helper-copy">
+              <span class="ui-prose">Enable ${escapeHtml(BRAND.name)} in ${escapeHtml(meta.pane)}</span>
+              ${[meta.subHint, meta.again].filter(Boolean).map((t) => `<span class="perm-helper-sub ui-prose">${escapeHtml(t)}</span>`).join("")}
+            </div>
+            <div class="row" style="gap:6px;flex-shrink:0">
+              <span class="perm-listening"><span class="perm-pulse-dot" aria-hidden="true"></span> Waiting…</span>
+              <button type="button" class="btn btn-sm btn-ghost btn-icon" data-cancel-perm="${kind}" aria-label="Dismiss permission helper" title="Dismiss">${icon("x", { size: 13 })}</button>
+            </div>
           </div>
         ` : ""}
       </div>
     `;
   }).join("");
+}
+
+/** Says so when nobody listens behind this page, or when what it shows is made up. */
+function renderConnectionBanner(state) {
+  if (state.connectionMode === "offline") {
+    return `
+      <div class="error-banner" role="alert">
+        <div class="row banner-message">${icon("alert", { size: 16 })}<span class="ui-prose">${escapeHtml(OFFLINE_MESSAGE)} Until then nothing is written here.</span></div>
+        <button type="button" class="btn btn-sm" data-action="reconnect">Retry</button>
+      </div>
+    `;
+  }
+  if (state.openElsewhere) {
+    return `<div class="notice-bar" role="status"><span class="ui-prose">${escapeHtml(BRAND.name)} is open in another tab. Click here to go on in this one.</span></div>`;
+  }
+  if (state.connectionMode === "demo") {
+    return `<div class="notice-bar" role="status"><span class="ui-prose">Sample. The app is not connected, and every text here is made up.</span></div>`;
+  }
+  return "";
 }
 
 /** Normalise `lastError` (string or object) into its message, code and the fix-it action to offer. */
@@ -970,7 +972,7 @@ function renderErrorBanner(err, state) {
           <button type="button" class="btn btn-sm" data-error-action="install-english">Install English</button>
           <button type="button" class="btn btn-sm btn-ghost" data-error-action="open-models">Languages</button>
         ` : action === "open_settings" ? `
-          <button type="button" class="btn btn-sm" data-error-action="open-settings">Permissions</button>
+          <button type="button" class="btn btn-sm" data-error-action="open-settings">${permissionKinds(state).length ? "Permissions" : "Settings"}</button>
           ${state.platform === "macos" || state.connectionMode === "native" ? `
             <button type="button" class="btn btn-sm btn-ghost" data-error-action="open-os-settings">System Settings</button>
           ` : ""}
@@ -989,7 +991,7 @@ function renderDictateView(state, localUi) {
   const isListening = isListeningPhase(dictation.phase);
   const error = dictation.lastError;
   // The error banner already offers the install when a missing model is what failed
-  const showInstallNotice = countInstalledPacks(state) === 0 && !(error && resolveError(error).action === "open_models");
+  const showInstallNotice = state.connectionMode !== "offline" && countInstalledPacks(state) === 0 && !(error && resolveError(error).action === "open_models");
   const canFlipLang = Boolean(state.ui.secondaryLanguage) || countInstalledPacks(state) >= 2;
 
   return `
@@ -1011,10 +1013,33 @@ function renderDictateView(state, localUi) {
     </div>
 
     ${error ? renderErrorBanner(error, state) : ""}
+    ${renderPermissionNotice(state)}
     ${showInstallNotice ? renderInstallNotice(state) : ""}
     ${dictation.lidSuggestion ? renderLidSuggestionBanner(state) : ""}
     ${dictation.clipboardOnlyNotice ? renderClipboardNotice(dictation.clipboardOnlyNotice) : ""}
     ${captureTab === "files" ? renderFilesPanel(state) : renderTranscriptPanel(state, isListening)}
+  `;
+}
+
+/** What the app cannot do for want of a permission: the key, and pasting if it ever worked. */
+function missingPermissions(state) {
+  if (state.platform !== "macos" || !["native", "http"].includes(state.connectionMode)) return [];
+  const p = state.permissions || {};
+  return [
+    ...(isAllowed(p.inputMonitoring) ? [] : ["inputMonitoring"]),
+    ...(isAllowed(p.accessibility) || !state.hasPasted ? [] : ["accessibility"]),
+  ];
+}
+
+function renderPermissionNotice(state) {
+  const missing = missingPermissions(state);
+  if (!missing.length) return "";
+  const what = missing.length === 2 ? "The key and pasting do not work" : missing[0] === "accessibility" ? "Pasting does not work" : "The key does not work";
+  return `
+    <div class="notice-bar" role="status" data-permission-notice>
+      <span class="ui-prose">${what}: macOS needs your permission${state.hasPasted ? " again" : ""}.</span>
+      <button type="button" class="btn btn-sm" data-action="fix-permissions">Show How</button>
+    </div>
   `;
 }
 
@@ -1063,6 +1088,13 @@ function renderInstallNotice(state) {
   `;
 }
 
+/** The key where one works; elsewhere the button. */
+function renderHowToStart(state) {
+  if (!keyWorks(state)) return `<span class="ui-prose">Press Dictate and speak</span>`;
+  const shortcut = state.shortcuts[0] || { keys: ["AltRight"], mode: "hybrid" };
+  return renderKeycaps(shortcut.keys, shortcut.mode, state.platform);
+}
+
 /* Live-region markup, shared by the full render below and patchDictateLive so the two cannot drift. */
 const transcriptDir = ({ dictation, ui }, full) => (full ? (dictation.detectedLangRtl ? "rtl" : "auto") : ui.uiDirection);
 
@@ -1071,8 +1103,7 @@ function transcriptHtml(state) {
   if (full) {
     return `<span class="transcript-body">${escapeHtml(body)}</span>${tail ? ` <span class="transcript-tail">${escapeHtml(tail)}</span>` : ""}`;
   }
-  const shortcut = state.shortcuts[0] || { keys: ["AltRight"], mode: "hybrid" };
-  return `<div class="quiet-empty">${icon("mic", { size: 22 })}${renderKeycaps(shortcut.keys, shortcut.mode, state.platform)}</div>`;
+  return `<div class="quiet-empty">${icon("mic", { size: 22 })}${renderHowToStart(state)}</div>`;
 }
 
 /** `timer` stays empty while patching: timers are synced on their own, so a clock tick never rewrites the count. */
@@ -1148,6 +1179,7 @@ function renderFileJob(job) {
         </span>
       </div>
       ${ended ? "" : `<div class="progress-track"><div class="progress-fill" style="inline-size:${pct}%"></div></div>`}
+      ${job.status === "error" && job.error ? `<div class="text-xs pack-error ui-prose" role="alert">${escapeHtml(job.error)}</div>` : ""}
       ${job.text ? `<div class="bidi-text" dir="auto">${escapeHtml(job.text)}</div>` : ""}
       ${renderWordChips(job.words, { id: `file-timestamps-${job.id}` })}
     </div>
@@ -1364,6 +1396,11 @@ function wireDownloadControls(container) {
   });
 }
 
+/** Why the last download of this file stopped; its button says Retry. */
+const renderDownloadError = (id, status) => (status === "error"
+  ? `<div class="text-xs pack-error ui-prose">${escapeHtml(store.getState().models.errors?.[id] || DOWNLOAD_FAILED)}</div>`
+  : "");
+
 function renderPackName(p) {
   return `
     <div>
@@ -1373,6 +1410,7 @@ function renderPackName(p) {
         ${p.legacy ? `<span class="badge">Legacy</span>` : ""}
       </div>
       <div class="text-xs muted bidi-text" dir="auto">${escapeHtml(p.nameNative)}</div>
+      ${renderDownloadError(p.id, p.status)}
     </div>
     <span class="text-xs mono muted ltr-isolate">${formatBytes(p.sizeBytes)}</span>
   `;
@@ -1408,6 +1446,7 @@ function renderCoreModelCard(state, cm) {
   return `
     <div class="card-subtle col" title="${escapeHtml(`${cm.purpose} · ${cm.filename}`)}">
       <div class="row-between"><span class="ui-prose">${escapeHtml(plainName(cm.name))}</span>${note}</div>
+      ${renderDownloadError(cm.id, status)}
       ${action ? `<div class="row">${action}</div>` : ""}
     </div>
   `;
@@ -1534,7 +1573,7 @@ function renderPreviewStage(state, hudId, actions = "") {
 
 function renderTestButton(isTesting) {
   return `
-    <button type="button" class="btn btn-sm ${isTesting ? "btn-primary" : ""}" data-action="simulate-speech">
+    <button type="button" class="btn btn-sm ${isTesting ? "btn-primary" : ""}" data-action="test-dictation">
       ${isTesting ? `<span class="rec-dot" aria-hidden="true"></span> Stop` : `${icon("mic", { size: 13 })} Test`}
     </button>
   `;
@@ -1547,7 +1586,7 @@ function renderStyleView(state, localUi) {
   return `
     ${renderPreviewStage(state, "appearance-live-hud", `
       ${renderTestButton(isListeningPhase(state.dictation.phase))}
-      <button type="button" class="btn btn-sm" data-action="preview-live-hud">Show HUD</button>
+      ${hasFloatingHud(state) ? `<button type="button" class="btn btn-sm" data-action="preview-live-hud">Show HUD</button>` : ""}
       ${isWeb ? `<a class="btn btn-sm btn-ghost btn-icon" href="./hud.html" target="_blank" rel="noopener" aria-label="Open HUD window" title="Open HUD window">${icon("external-link", { size: 13 })}</a>` : ""}
     `)}
 
@@ -1684,14 +1723,14 @@ function renderGeneralSettings(state, localUi) {
       ${switchRow("Sound Effects", ui.earconsEnabled, `data-toggle-pref="earconsEnabled"`, "Play a sound on start and stop")}
     `)}
 
-    ${group("Permissions", renderPermissionRows(state, localUi))}
+    ${permissionKinds(state).length ? group("Permissions", renderPermissionRows(state, localUi)) : ""}
 
     ${group("Paste & Layout", `
-      ${switchRow("Keep on clipboard", Boolean(ui.keepOnClipboard), `data-toggle-pref="keepOnClipboard"`, "Leave dictated text on the clipboard instead of restoring it")}
+      ${state.platform === "macos" ? `${switchRow("Keep on clipboard", Boolean(ui.keepOnClipboard), `data-toggle-pref="keepOnClipboard"`, "Leave dictated text on the clipboard instead of restoring it")}
       <div class="inset-row-col${ui.keepOnClipboard ? " is-disabled" : ""}">
         ${finalSliderHtml}
       </div>
-      ${switchRow("Launch at Login", Boolean(ui.launchAtLogin), `data-action="toggle-launch-at-login"`, "Start automatically when you sign in")}
+      ${switchRow("Launch at Login", Boolean(ui.launchAtLogin), `data-action="toggle-launch-at-login"`, "Start automatically when you sign in")}` : ""}
       ${settingRow("Layout", segmented("Layout", "set-dir", [["ltr", "LTR"], ["rtl", "RTL"]], ui.uiDirection))}
       ${settingRow("Setup", `<button type="button" class="btn btn-sm" data-action="open-onboarding">Run Again</button>`)}
     `)}
@@ -1712,10 +1751,15 @@ function renderShortcutSettings(state, localUi) {
         ${settingRow("OS", `<select class="select" id="platform-preview-select" aria-label="OS">${selectOptions(PLATFORM_OPTIONS, state.platform)}</select>`)}
       </div>
     ` : ""}
-    ${state.platform === "linux_wayland" ? `
-      <div class="notice-bar" title="org.freedesktop.portal.GlobalShortcuts"><span class="ui-prose">Uses Wayland portal</span></div>
-    ` : ""}
+    ${state.globalShortcuts ? "" : `
+      <div class="notice-bar" role="status"><span class="ui-prose">${escapeHtml(BRAND.name)} has no keyboard shortcuts on ${platformLabel(state.platform)} yet. Start and stop with the Dictate button.</span></div>
+    `}
+    ${state.globalShortcuts ? renderShortcutList(state, selected) : ""}
+  `;
+}
 
+function renderShortcutList(state, selected) {
+  return `
     <div id="active-shortcut-recorder"></div>
 
     <div class="inset-group">
@@ -1878,6 +1922,8 @@ function getOnboardingStarterPacks(state) {
 }
 
 function renderOnboardingModal(state, localUi) {
+  const first = permissionKinds(state).length ? 1 : 2;
+  localUi.onboardingStep = Math.max(first, localUi.onboardingStep);
   const step = localUi.onboardingStep;
   const body = step === 1
     ? renderOnboardPermissions(state, localUi)
@@ -1892,19 +1938,19 @@ function renderOnboardingModal(state, localUi) {
           <div class="row">
             <div class="brand-mark">${icon("bloodhush-mark", { size: 18 })}</div>
             <h2 id="onboard-title" class="topbar-title">${escapeHtml(BRAND.name)}</h2>
-            <span class="text-xs muted ui-prose">Step ${step} of 3</span>
+            <span class="text-xs muted ui-prose">Step ${step - first + 1} of ${4 - first}</span>
           </div>
           <button type="button" class="btn btn-sm btn-ghost btn-icon" data-onboard-close aria-label="Close" title="Close">${icon("x", { size: 15 })}</button>
         </div>
 
         <div class="stepper" aria-hidden="true">
-          ${[1, 2, 3].map((n) => `<div class="step-pill ${step >= n ? "active" : ""}"></div>`).join("")}
+          ${[1, 2, 3].slice(first - 1).map((n) => `<div class="step-pill ${step >= n ? "active" : ""}"></div>`).join("")}
         </div>
 
         ${body}
 
         <div class="row-between">
-          <button type="button" class="btn btn-ghost" data-onboard-prev ${step === 1 ? "disabled" : ""}>Back</button>
+          <button type="button" class="btn btn-ghost" data-onboard-prev ${step === first ? "disabled" : ""}>Back</button>
           ${step < 3
             ? `<button type="button" class="btn btn-primary" data-onboard-next>Continue</button>`
             : `<button type="button" class="btn btn-primary" data-onboard-finish>Done</button>`}
@@ -1945,22 +1991,29 @@ function renderOnboardLanguage(state) {
 
 function renderOnboardReady(state, localUi) {
   const installedPacks = countInstalledPacks(state);
-  const isTesting = localUi.onboardSimActive || (installedPacks > 0 && isListeningPhase(state.dictation.phase));
-  const shortcut = state.shortcuts[0] || { keys: ["AltRight"], mode: "hybrid" };
+  const isTesting = isListeningPhase(state.dictation.phase);
+  const floating = hasFloatingHud(state);
+  const noKey = state.globalShortcuts && !keyWorks(state);
   return `
-    <h3 class="view-title ui-prose">Ready</h3>
-    <div class="onboard-presets" role="group" aria-label="HUD">
+    <h3 class="view-title ui-prose">${noKey ? "Almost Ready" : "Ready"}</h3>
+    ${noKey ? `
+      <div class="notice-bar" role="status">
+        <span class="ui-prose">The key does not work yet: macOS has not allowed Input Monitoring.</span>
+        <button type="button" class="btn btn-sm" data-onboard-goto="1">Permissions</button>
+      </div>
+    ` : ""}
+    ${floating ? `<div class="onboard-presets" role="group" aria-label="HUD">
       ${HUD_PRESETS.map((p) => `
         <button type="button" aria-pressed="${!state.customHud.enabled && state.ui.preset === p.id}" data-set-preset="${escapeHtml(p.id)}">${escapeHtml(presetLabel(p.id))}</button>
       `).join("")}
-    </div>
+    </div>` : ""}
     ${renderPreviewStage(state, "onboard-live-hud")}
     ${state.dictation.lastError ? renderErrorBanner(state.dictation.lastError, state) : ""}
     <div class="row-between">
-      ${renderKeycaps(shortcut.keys, shortcut.mode, state.platform)}
+      ${renderHowToStart(state)}
       <div class="row">
-        <button type="button" class="btn btn-sm" data-action="preview-live-hud" title="Show the HUD on screen">Preview</button>
-        ${renderTestButton(isTesting)}
+        ${floating ? `<button type="button" class="btn btn-sm" data-action="preview-live-hud" title="Show the HUD on screen">Preview</button>` : ""}
+        ${installedPacks > 0 ? renderTestButton(isTesting) : ""}
       </div>
     </div>
     ${installedPacks === 0 ? `<div><button type="button" class="btn-link text-xs" data-onboard-goto="2">Download a language</button></div>` : ""}
@@ -1989,6 +2042,10 @@ function wireShellEvents(root, state, localUi) {
 
   root.querySelector('[data-action="topbar-toggle-hud"]')?.addEventListener("click", () => {
     setHudVisible(!store.getState().hudVisible);
+  });
+
+  root.querySelector('[data-action="quit-app"]')?.addEventListener("click", () => {
+    quitApp().catch((err) => store.pushToast(`Quit failed: ${err.message}`, "error"));
   });
 
   // Custom frameless native window dragging & zoom/minimize/close actions
@@ -2027,21 +2084,49 @@ function wirePermissionControls(container, localUi) {
       try {
         const res = await rpc("permissions.request", { kind });
         const cur = store.getState().permissions?.[kind];
-        if (res?.status === "granted" || cur === "granted") {
+        if (isAllowed(res?.status) || isAllowed(cur)) {
           delete localUi.permPending[kind];
-          if (cur !== "granted") {
-            store.update((s) => { s.permissions[kind] = "granted"; });
-          } else {
-            store.update(() => {});
-          }
+          store.update((s) => { if (!isAllowed(cur)) s.permissions[kind] = res.status; });
         } else {
           localUi.permPending[kind] = "listening";
           store.update(() => {});
         }
       } catch (err) {
         localUi.permPending[kind] = "listening";
-        store.pushToast(`Request failed: ${err.message}`, "error");
+        store.update(() => {});
+        // Late answers are normal here: the app waits while macOS shows its question
+        if (!err.timedOut) store.pushToast(`Request failed: ${err.message}`, "error");
       }
+    });
+  });
+
+  container.querySelectorAll("[data-refresh-perm]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const kind = btn.dataset.refreshPerm;
+      if (!kind) return;
+      try {
+        const next = await rpc("permissions.refresh", {});
+        if (next && typeof next === "object") {
+          if (isAllowed(next[kind])) {
+            delete localUi.permPending[kind];
+            store.pushToast(`${PERMISSIONS[kind]?.title || "Permission"} enabled.`, "success");
+          } else {
+            store.pushToast("macOS still says no.", "info");
+          }
+          store.update((s) => Object.assign(s.permissions, next));
+        }
+      } catch (err) {
+        store.pushToast(`Refresh failed: ${err.message}`, "error");
+      }
+    });
+  });
+
+  container.querySelectorAll("[data-cancel-perm]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const kind = btn.dataset.cancelPerm;
+      if (!kind) return;
+      delete localUi.permPending[kind];
+      store.update(() => {});
     });
   });
 
@@ -2049,7 +2134,7 @@ function wirePermissionControls(container, localUi) {
     btn.addEventListener("click", async () => {
       const kind = btn.dataset.openPermSettings;
       if (!kind) return;
-      if (store.getState().permissions?.[kind] !== "granted") {
+      if (!isAllowed(store.getState().permissions?.[kind])) {
         localUi.permPending[kind] = "listening";
         store.update(() => {});
       }
@@ -2105,6 +2190,14 @@ function wireViewEvents(root, state, localUi, cleanups) {
 
   wireWordChips(root);
   wireErrorBannerEvents(root, localUi);
+  root.querySelector('[data-action="fix-permissions"]')?.addEventListener("click", () => {
+    for (const kind of missingPermissions(store.getState())) localUi.permPending[kind] = "listening";
+    goTo(localUi, "settings");
+    document.querySelector("[data-perm-row]")?.scrollIntoView({ block: "center" });
+  });
+  root.querySelector('[data-action="reconnect"]')?.addEventListener("click", async () => {
+    if (!(await reconnect())) store.pushToast(OFFLINE_MESSAGE, "error");
+  });
   wireDownloadControls(root);
 
   // Dictate
@@ -2131,7 +2224,7 @@ function wireViewEvents(root, state, localUi, cleanups) {
     store.update((s) => { s.dictation.lidSuggestion = null; });
   });
   root.querySelector('[data-action="dismiss-clipboard-notice"]')?.addEventListener("click", () => {
-    store.update((s) => { s.dictation.clipboardOnlyNotice = null; });
+    dismissClipboardNotice();
   });
 
   wireLanguagePickers(root, localUi, {
@@ -2144,9 +2237,12 @@ function wireViewEvents(root, state, localUi, cleanups) {
     const pid = ev.target.value;
     mutate("profile.pin", { profileId: pid, scope: "manual" }, { optimistic: (s) => { s.dictation.pinnedProfileId = pid; } });
   });
-  root.querySelector('[data-action="copy-scratchpad"]')?.addEventListener("click", () => {
-    navigator.clipboard?.writeText(liveText(store.getState().dictation).full).catch(() => {});
-    store.pushToast("Copied", "success");
+  root.querySelector('[data-action="copy-scratchpad"]')?.addEventListener("click", async () => {
+    const said = liveText(store.getState().dictation).full;
+    const copied = await copyText(said);
+    // The copied text is safe now, so "Not saved" has done its work
+    const now = store.getState().dictation;
+    if (copied && isNotSaved(now.clipboardOnlyNotice) && liveText(now).full === said) dismissClipboardNotice();
   });
   root.querySelector('[data-action="clear-scratchpad"]')?.addEventListener("click", () => {
     store.update((s) => { clearLiveText(s); });
@@ -2201,8 +2297,7 @@ function wireViewEvents(root, state, localUi, cleanups) {
     btn.addEventListener("click", () => {
       const item = state.history.find((h) => h.id === btn.dataset.exportCopy);
       if (!item) return;
-      navigator.clipboard?.writeText(localUi.historyViewMode === "raw" ? item.rawText : item.cleanedText).catch(() => {});
-      store.pushToast("Copied", "success");
+      copyText(localUi.historyViewMode === "raw" ? item.rawText : item.cleanedText);
     });
   });
   root.querySelectorAll("[data-export-fmt]").forEach((btn) => {
@@ -2250,7 +2345,7 @@ function wireViewEvents(root, state, localUi, cleanups) {
   root.querySelector("#clipboard-delay-slider")?.addEventListener("input", (ev) => {
     const clipboardRestoreMs = Number(ev.target.value);
     store.holdUi({ clipboardRestoreMs });
-    rpc("ui.setPreferences", { clipboardRestoreMs });
+    rpc("ui.setPreferences", { clipboardRestoreMs }).catch(() => {});
   });
   root.querySelector('[data-action="toggle-avoid-bt"]')?.addEventListener("click", () => {
     const st = store.getState();
@@ -2280,7 +2375,7 @@ function wireViewEvents(root, state, localUi, cleanups) {
 
   // Settings > Shortcuts
   root.querySelector("#platform-preview-select")?.addEventListener("change", (ev) => {
-    store.update((s) => { s.platform = ev.target.value; });
+    store.update((s) => { s.platform = ev.target.value; s.globalShortcuts = s.platform === "macos"; });
   });
   const recorderHost = root.querySelector("#active-shortcut-recorder");
   if (recorderHost) {
@@ -2294,7 +2389,6 @@ function wireViewEvents(root, state, localUi, cleanups) {
       },
       onBeginCapture: (actionId) => rpc("shortcut.beginCapture", { actionId }),
       onEndCapture: () => rpc("shortcut.endCapture", {}),
-      onWaylandPortal: (actionId) => rpc("shortcut.openWaylandPortal", { actionId }),
     }));
   }
   wireLocalPick("select-action", "selectedActionId");
@@ -2415,7 +2509,7 @@ function wireStyleEvents(root, state, localUi, cleanups) {
     btn.addEventListener("click", () => selectPreset(btn.dataset.setPreset));
   });
   root.querySelector('[data-action="preview-live-hud"]')?.addEventListener("click", () => setHudVisible(true));
-  root.querySelector('[data-action="simulate-speech"]')?.addEventListener("click", () => toggleDictation());
+  root.querySelector('[data-action="test-dictation"]')?.addEventListener("click", () => toggleDictation());
 
   // Appearance
   root.querySelectorAll("[data-set-theme]").forEach((btn) => {
@@ -2433,7 +2527,7 @@ function wireStyleEvents(root, state, localUi, cleanups) {
     // Paint locally first: a live backend answers asynchronously and must not snap the thumb back on release
     const customAccentHsl = { h: Number(ev.target.value), ...STUDIO_HUE_SL };
     store.holdUi({ accent: "custom", customAccentHsl });
-    rpc("ui.setPreferences", { accent: "custom", customAccentHsl });
+    rpc("ui.setPreferences", { accent: "custom", customAccentHsl }).catch(() => {});
   });
   root.querySelectorAll("[data-set-density]").forEach((btn) => {
     btn.addEventListener("click", () => setUiPref({ density: btn.dataset.setDensity }));
@@ -2509,8 +2603,7 @@ function wireStyleEvents(root, state, localUi, cleanups) {
   });
   root.querySelector('[data-action="copy-custom-json"]')?.addEventListener("click", () => {
     const json = exportCustomHudJson(store.getState().customHud.config);
-    navigator.clipboard?.writeText(json).catch(() => {});
-    store.pushToast("Copied JSON", "success");
+    copyText(json, "Copied JSON");
   });
   root.querySelectorAll('[data-action="toggle-custom-import"]').forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -2537,7 +2630,7 @@ function wireStyleEvents(root, state, localUi, cleanups) {
   });
 }
 
-function wireOnboardingEvents(onboardRoot, state, localUi, cleanups, onboardSim) {
+function wireOnboardingEvents(onboardRoot, state, localUi, cleanups) {
   const hudEl = onboardRoot.querySelector("#onboard-live-hud");
   if (hudEl) cleanups.push(mountHud(hudEl, { isPreview: true }));
 
@@ -2550,33 +2643,26 @@ function wireOnboardingEvents(onboardRoot, state, localUi, cleanups, onboardSim)
   });
   onboardRoot.querySelector('[data-action="preview-live-hud"]')?.addEventListener("click", () => setHudVisible(true));
 
-  // With no language installed the test plays a simulation instead of opening the microphone
-  onboardRoot.querySelector('[data-action="simulate-speech"]')?.addEventListener("click", () => {
-    if (countInstalledPacks(store.getState()) > 0) toggleDictation();
-    else if (onboardSim.isActive()) onboardSim.stop(true);
-    else onboardSim.start();
-  });
+  onboardRoot.querySelector('[data-action="test-dictation"]')?.addEventListener("click", () => toggleDictation());
 
   const goToStep = (step) => {
-    onboardSim.stop(true);
     localUi.onboardingStep = Math.max(1, Math.min(3, step));
     store.update(() => {});
   };
-  onboardRoot.querySelector("[data-onboard-goto]")?.addEventListener("click", (ev) => {
-    goToStep(Number(ev.currentTarget.dataset.onboardGoto));
+  onboardRoot.querySelectorAll("[data-onboard-goto]").forEach((btn) => {
+    btn.addEventListener("click", () => goToStep(Number(btn.dataset.onboardGoto)));
   });
   onboardRoot.querySelector("[data-onboard-prev]")?.addEventListener("click", () => goToStep(localUi.onboardingStep - 1));
   onboardRoot.querySelector("[data-onboard-next]")?.addEventListener("click", () => goToStep(localUi.onboardingStep + 1));
-  onboardRoot.querySelector("[data-onboard-close]")?.addEventListener("click", () => {
-    onboardSim.stop(true);
-    store.update((s) => { s.showOnboarding = false; });
+  // Closed is closed: the guide does not come back at the next start. Settings can open it again.
+  const complete = () => mutate("onboarding.complete", { completed: true }, {
+    optimistic: (s) => { s.showOnboarding = false; s.onboardingCompleted = true; },
   });
+  onboardRoot.querySelector("[data-onboard-close]")?.addEventListener("click", complete);
   onboardRoot.querySelector("[data-onboard-finish]")?.addEventListener("click", () => {
-    onboardSim.stop(true);
-    mutate("onboarding.complete", { completed: true }, {
-      optimistic: (s) => { s.showOnboarding = false; s.onboardingCompleted = true; },
-    }).then((r) => {
-      if (r !== undefined) store.pushToast(`${BRAND.name} is ready`, "success");
+    complete().then((r) => {
+      const s = store.getState();
+      if (r !== undefined && (keyWorks(s) || !s.globalShortcuts)) store.pushToast(`${BRAND.name} is ready`, "success");
     });
   });
 }

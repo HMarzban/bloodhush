@@ -4,6 +4,60 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Chan
 
 ## [Unreleased]
 
+## [1.0.1] - 2027-01-01
+
+### Fixed
+
+- **No made-up text.** When the app had quit or died, a page left open in the browser wrote invented dictations. Now it says "Bloodhush does not answer" and offers Retry. The guide for the first start has no pretend dictation any more.
+- A full disk: a finished download stayed at "Verifying..." for ever, on the Mac too. Now it says that the disk is full, and Retry works.
+- **Quit during a dictation keeps the words.** The Quit button, the menu bar item and Cmd+Q end the dictation first and save it to History. If it cannot be saved, the app stays open and shows the text; a double click or a held Cmd+Q does not end it all the same. While a recording is being transcribed, the first Quit says so and the second ends it.
+- A recording whose text cannot be saved says why in its row, not only "Failed".
+- A dictation that cannot be saved, for example on a full disk, says so and keeps its text on the page. Before, it looked saved until the next start. The warning stays in the main window until you close it or copy the text, and no floating display calls such a dictation done.
+- **A damaged history or settings file no longer stops the app.** With 1.0.0 a full disk could cut `history.ndjson` inside a Persian or Russian letter, and then the app did not start; or inside a line, and then the next dictation was lost. Now every readable dictation is kept, and before the file is written anew the damaged one is copied to `history.ndjson.corrupt`.
+- "Copied" appears only when the text was copied. On Linux the notice names the missing tool, `xclip` or `wl-clipboard`.
+- Linux: a clipboard tool that ends at once no longer ends the app, and with it the text.
+- The text of a recording is in History as soon as it is done. Before, the list showed it only after the next change.
+- Linux: opening Bloodhush again opens its page again, and the page has a Quit button. Old tabs left open do not block the new one.
+- Linux: the text stays on the clipboard. Before, the app could press Ctrl+V in its own page and then put the old clipboard back.
+- Linux: the app no longer promises a key, a shortcut portal or floating displays that do not exist there, and no longer asks for macOS permissions.
+- Linux: other users of the same computer can no longer read the history or control the app through its local address.
+- The × closes a floating display that is idle, and a click on it works the first time.
+- **macOS 27.3, "Choose Apps": the text is never lost.** In an app set to Always the text is pasted. With Ask First, which is what macOS sets for every app you add, macOS asks, and that one time the text waits on the clipboard; after Allow Until Tomorrow the pasting works by itself. In an app that is not on the list the text stays on the clipboard, and a note says so. The old clipboard comes back only when macOS allows the pasting.
+- Settings says "Granted" for pasting only when it works everywhere, and "Chosen Apps" when it depends on the app.
+- **When the key or the pasting has lost its permission, for example after an update, the Dictate page says so**, and Show How opens the steps. The steps are the ones that work: remove Bloodhush with −, add it again with +.
+- The guide for the first start says "Almost Ready" when the key cannot work yet, and it stays away after you close it.
+- **"Quit & Reopen" in System Settings opens Bloodhush again.** Quit, logging out and Quit & Reopen save a running dictation first.
+- **Cmd+Q, Cmd+C, Cmd+V, Cmd+W and the others work in the window.** Bloodhush now has a menu bar: Bloodhush, Edit and Window.
+- After you allow Input Monitoring the key works without a restart.
+- **The recording ends when you let go of the key**, also when a permission arrives in that moment. Before, a permission given seconds earlier could make the app miss it, and the recording went on.
+- With the Menu Bar style there is no floating display to say that a text was only copied. Now a "!" stands next to the mark in the menu bar until the next dictation, and the window says why for as long.
+- The floating display no longer shows the text of the dictation before for a moment when you press the key, and it does not hop into place, also when you press the key again at once.
+- **Dynamic Notch: clicks beside the resting notch reach what is below it.** Before, an unseen area of 560 by 180 points at the top of the screen took them, for as long as this style was chosen.
+- Dynamic Notch: it opens under the pointer, also while another app is in front, and closes when the pointer leaves.
+- Dynamic Notch: a finished text folds away after a moment. Before, the last sentence stayed at the top of the screen until the next dictation.
+- When a text cannot be deleted from History, the app says why in a sentence.
+- macOS 15: the six previews on the Style page are drawn whole, and the list in History has no second scroll bar at its foot.
+- A click in the window or on a floating display acts at once. Before, for example the × on the Kinetic Orb waited until the pointer moved again.
+- Two dictations one after the other are separated by a space, where the app you write in tells what stands before the cursor.
+- A dictation without words leaves no empty line in History, and History shows the right length at once.
+- **Deleting a text deletes it from the safety copy of a damaged history too:** the first deletion removes `history.ndjson.corrupt`. Words and snippets you delete leave `settings.json.corrupt` in the same way.
+- A note under a floating display stays for six seconds. Before, it was gone after about one.
+- `--doctor` started from a terminal says that the permissions it shows are those of the terminal, and how to see those of Bloodhush.
+
+### Known issues
+
+- macOS stops the app the first time, and again after every update, because it is not notarized. After an update macOS also takes the permissions back: remove Bloodhush with − and add it again with +. The README has the steps.
+- Windows: no file yet. The tests of the native library crash there.
+- When a history or settings file was damaged, the app starts and keeps what it can read, but does not say so.
+- Linux: the file needs glibc 2.39, so Ubuntu 24.04, Debian 13 or newer. It does not start on Ubuntu 22.04 or Debian 12. This is true for 1.0.0 too.
+- Linux: no key in other apps, no pasting at the cursor, and WAV recordings only.
+
+### Changed
+
+- The website is new. It shows what is tested and what is not, and compares sizes and prices with other apps ([`website`](website/CHANGELOG.md)).
+- The README and the note on the disk image say what macOS really asks: Open Anyway twice and your password, the name of the page on macOS 27.3, and how to give the permissions again after an update.
+- Documentation: `AGENTS.md` describes how a release is made and what is open, `docs/README.md` says which papers are current, and the changelogs say what 1.0.0 contains.
+
 ## [1.0.0] - 2026-12-31
 
 The first public release. Bloodhush is a dictation app written in Blood 0.0.28 that hears with TinyASR.
@@ -12,5 +66,19 @@ The first public release. Bloodhush is a dictation app written in Blood 0.0.28 t
 - 75 languages in 38 packs, language detection, and a second pass that corrects the text.
 - Recordings to plain text, Markdown, subtitles or JSON.
 - Text cleanup for code, terminal, chat, mail and meetings, with a dictionary, snippets and context phrases.
+- Six floating displays, among them one for the notch of a MacBook, and six colour themes.
+- An optional rewrite by a language model on your own machine. Addresses outside it are refused.
+- A download that stops says why: no connection or a damaged file. On a full disk it stays at "Verifying", see the known issues.
+- A command line: transcribe a file, download models, `--doctor` for a check that only reads.
+- Measured on an Apple M5 Max with a computer voice: 59.5 seconds of speech in 0.82 seconds, 125 MiB of memory, 0.67% of the words wrong ([how](docs/benchmarks/results.md)).
 - A disk image for macOS 15 or later on Apple silicon, signed ad hoc and not notarized. The Linux build has not been tried on a real desktop. There is no Windows build yet: its tests crash.
 - A website where the same engine runs in the browser.
+
+### Known issues
+
+- Windows: no file yet. The tests of the native library crash there.
+- Linux: built and tested by GitHub Actions, never tried on a real computer. In a virtual machine it half works: there is no key, only a button in the browser. When the app stops, its page writes made-up text. It says "Copied" when nothing was copied. It needs glibc 2.39.
+- A download on a full disk stays at "Verifying, 100%".
+- The × on a floating display that is idle does not hide it. Choose Menu Bar in Style, or quit the app.
+- macOS 27.3 can allow Accessibility for single apps ("Choose Apps"). Bloodhush does not know this choice yet.
+- macOS stops the app the first time, because it is not notarized. The README says how to open it.

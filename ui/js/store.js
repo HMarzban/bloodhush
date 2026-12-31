@@ -532,11 +532,14 @@ export function createInitialState() {
   return {
     schemaVersion: "1.0.0",
     connectionMode: "connecting",
+    openElsewhere: false, // another page of the browser gets the events of the app
     platform,
     supportedMediaExtensions: platform === "macos"
       ? ["wav", "mp3", "m4a", "aac", "flac", "alac", "aiff", "caf", "mp4", "mov"]
       : ["wav"],
     nativeEarcons: false,
+    globalShortcuts: platform === "macos",
+    hasPasted: false,
     onboardingCompleted: true,
     showOnboarding: false,
     hudVisible: false,
@@ -547,7 +550,7 @@ export function createInitialState() {
       accessibility: "granted",
       inputMonitoring: "granted",
       systemAudio: "not_determined",
-      waylandGlobalShortcuts: platform === "linux_wayland" ? "available" : "not_applicable",
+      waylandGlobalShortcuts: "not_applicable",
     },
     ui: {
       preset: "glass-pill",
@@ -638,6 +641,16 @@ export function createInitialState() {
       systemAudioEnabled: false,
     },
     fileJobs: [],
+    history: [],
+    dictionary: [],
+    snippets: [],
+    toasts: [],
+  };
+}
+
+/** Made-up content for the sample mode of ipc.js. Never part of the state the app starts with. */
+function sampleContent() {
+  return {
     history: [
       {
         id: "tr-001",
@@ -690,7 +703,6 @@ export function createInitialState() {
       { id: "s-1", trigger: "daily standup", template: "Yesterday:\n- \n\nToday ({{date}}):\n- \n\nBlockers:\n- None", enabled: true },
       { id: "s-2", trigger: "insert offline badge", template: "Transcribed 100% locally via TinyASR + Blood (zero cloud).", enabled: true },
     ],
-    toasts: [],
   };
 }
 
@@ -885,6 +897,11 @@ class LedeStore {
     this._uiHold = null;
   }
 
+  /** Sample mode only (ipc.js): fill the page with made-up content; the Studio labels it. */
+  useSampleData() {
+    this.update((s) => Object.assign(s, sampleContent(), { connectionMode: "demo" }));
+  }
+
   mergeSnapshot(snapshot, { skipDictation = false, initial = false } = {}) {
     if (!snapshot || typeof snapshot !== "object") return;
     this.update((s) => {
@@ -897,6 +914,10 @@ class LedeStore {
       if (typeof snapshot.nativeEarcons === "boolean") {
         s.nativeEarcons = snapshot.nativeEarcons;
       }
+      if (typeof snapshot.globalShortcuts === "boolean") {
+        s.globalShortcuts = snapshot.globalShortcuts;
+      }
+      if (typeof snapshot.hasPasted === "boolean") s.hasPasted = snapshot.hasPasted;
       if (typeof snapshot.onboardingCompleted === "boolean") {
         s.onboardingCompleted = snapshot.onboardingCompleted;
         if (isInitial && !snapshot.onboardingCompleted) s.showOnboarding = true;
@@ -990,7 +1011,7 @@ class LedeStore {
     this.update((s) => { s.toasts = [...s.toasts.slice(-3), { id, message, kind }]; });
     setTimeout(() => {
       this.update((s) => { s.toasts = s.toasts.filter((t) => t.id !== id); });
-    }, 3200);
+    }, kind === "error" ? 8000 : 3200);
   }
 
   isReducedMotion() {
@@ -1081,6 +1102,12 @@ export function formatTimer(ms) {
   const s = sec % 60;
   return `${m}:${String(s).padStart(2, "0")}`;
 }
+
+/** "chosen_apps" is macOS 27.3 with "Choose Apps": allowed, in the apps on its list. */
+export const isAllowed = (status) => ["granted", "chosen_apps", "not_required", "not_applicable"].includes(status);
+
+/** Whether a key starts a dictation while another app is in front. */
+export const keyWorks = (state) => state.globalShortcuts && isAllowed(state.permissions?.inputMonitoring);
 
 export function getActiveProfile(state) {
   const id = state.dictation.pinnedProfileId || state.dictation.activeProfileId || "code";

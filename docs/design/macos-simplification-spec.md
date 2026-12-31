@@ -1,5 +1,7 @@
 # macOS De-Slop & Subtraction Blueprint
 
+> **History.** Written before 1.0.0 and not kept up to date. [What is current](../README.md).
+
 > **Goal:** Replace verbose AI-slop chrome, numbered billboards, and telemetry noise with a calm, intuition-first native macOS UI preserving Blood's obsidian/crimson DNA and 100% of features via progressive disclosure.
 > **Execution Split:** `@studio-simplifier` → `ui/js/{views,asr-controls,icons}.js`, `ui/styles/{tokens,base,studio}.css` · `@hud-simplifier` → `ui/js/{presets,spectrum}.js`, `ui/styles/hud.css`
 > **Frozen:** `ui/js/brand.js`, `ui/js/{store,ipc,shortcuts}.js`, `packages/**` (zero RPC/schema edits, zero `node_modules`, zero remote fonts/CDNs, LF-only).

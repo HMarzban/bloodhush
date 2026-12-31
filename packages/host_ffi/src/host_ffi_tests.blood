@@ -17,6 +17,14 @@ test "A failed download says what to do instead of a number" {
     assert !download_error_text(LEDE_ERR_IO).contains("-6")
 }
 
+test "Notices after dictating say what happened and what this system needs" {
+    assert clipboard_only_notice(core_protocol.Platform.Macos).contains("permission")
+    assert !clipboard_only_notice(core_protocol.Platform.LinuxX11).contains("permission")
+    assert copy_failed_notice(core_protocol.Platform.LinuxWayland).contains("wl-clipboard")
+    assert copy_failed_notice(core_protocol.Platform.LinuxX11).contains("xclip")
+    assert !copy_failed_notice(core_protocol.Platform.Macos).contains("Copied")
+}
+
 test "platform_from_id maps all 4 native platform IDs accurately" {
     assert platform_from_id(LEDE_PLATFORM_MACOS) == core_protocol.Platform.Macos
     assert platform_from_id(LEDE_PLATFORM_LINUX) == core_protocol.Platform.LinuxX11
@@ -206,10 +214,6 @@ test "doctor_host_snapshot succeeds ctx-free without init_shim" {
         assert snap.codesign_status >= LEDE_CODESIGN_UNSIGNED && snap.codesign_status <= LEDE_CODESIGN_DEVELOPER_ID
         assert snap.login_item_status >= LEDE_LOGIN_NOT_REGISTERED && snap.login_item_status <= LEDE_LOGIN_REQUIRES_APPROVAL
         assert snap.data_dir != ""
-        if snap.platform is core_protocol.Platform.LinuxWayland {
-            assert snap.permissions.wayland_global_shortcuts == core_protocol.PermissionState.Available
-        } else {
-            assert snap.permissions.wayland_global_shortcuts == core_protocol.PermissionState.NotApplicable
-        }
+        assert snap.permissions.wayland_global_shortcuts == core_protocol.PermissionState.NotApplicable
     }
 }

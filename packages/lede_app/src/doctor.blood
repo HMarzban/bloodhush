@@ -15,6 +15,8 @@ pub struct DoctorRuntimeInfo {
     pub asr_version: u32 = 10u32
     pub shim_ping: i32 = 1i32
     pub perf_cores: u32 = 0u32
+    /// macOS answers for the program that started this one: in Terminal those are the permissions of Terminal
+    pub own_permissions: bool = true
 }
 
 @derive(std.Json, Eq, Copy, Show)
@@ -54,6 +56,8 @@ pub struct DoctorReport {
     pub codesign: str = "unknown"
     pub login_item: str = "unknown"
     pub permissions: core_protocol.PermissionsSnapshot = core_protocol.PermissionsSnapshot {}
+    /// False: `permissions` are those of the program that ran this command, not those of Bloodhush
+    pub permissions_are_own: bool = true
     pub mic_count: u64 = 0u64
     pub has_non_bt_mic: bool = false
     pub data_dir: str = ""
@@ -156,6 +160,7 @@ priv fn platform_label(p: core_protocol.Platform) -> str {
 priv fn perm_label(p: core_protocol.PermissionState) -> str {
     match p {
         core_protocol.PermissionState.Granted => "granted"
+        core_protocol.PermissionState.ChosenApps => "chosen_apps"
         core_protocol.PermissionState.Denied => "denied"
         core_protocol.PermissionState.NotDetermined => "not_determined"
         core_protocol.PermissionState.NotRequired => "not_required"
@@ -292,15 +297,16 @@ pub fn build_doctor_report(
     if store_report.io_error {
         issues.push("store_io_error")
     }
-    if host.permissions.microphone is core_protocol.PermissionState.Denied {
+    let own = runtime.own_permissions
+    if own && host.permissions.microphone is core_protocol.PermissionState.Denied {
         issues.push("microphone_permission_denied")
     }
 
-    if host.permissions.microphone is core_protocol.PermissionState.NotDetermined {
+    if own && host.permissions.microphone is core_protocol.PermissionState.NotDetermined {
         warnings.push("microphone_not_determined")
     }
-    if host.permissions.accessibility is core_protocol.PermissionState.Denied
-        || host.permissions.accessibility is core_protocol.PermissionState.NotDetermined {
+    if own && (host.permissions.accessibility is core_protocol.PermissionState.Denied
+        || host.permissions.accessibility is core_protocol.PermissionState.NotDetermined) {
         warnings.push("accessibility_not_granted")
     }
     if host.mic_count == 0u64 {
@@ -327,6 +333,7 @@ pub fn build_doctor_report(
         codesign: codesign_label(host.codesign_status)
         login_item: login_item_label(host.login_item_status)
         permissions: host.permissions
+        permissions_are_own: own
         mic_count: host.mic_count
         has_non_bt_mic: host.has_non_bt_mic
         data_dir: redact_home_path(host.data_dir, home)
@@ -366,6 +373,10 @@ pub fn format_doctor_plain(report: DoctorReport) -> str {
     let safe_data_dir = sanitize_ascii_token(report.data_dir)
     let safe_models_dir = sanitize_ascii_token(report.models.dir)
 
+    let whose = if report.permissions_are_own { "" } else {
+        "\nnote: these are the permissions of the program that ran this command, not of Bloodhush.\nnote: for its own, run: open -n -W -a Bloodhush --stdout /tmp/doctor.txt --args --doctor"
+    }
+
     let lines: Vec<str> = [
         "Bloodhush Doctor ${report.version}",
         "status: ${report.status}",
@@ -373,7 +384,7 @@ pub fn format_doctor_plain(report: DoctorReport) -> str {
         "abi: tinyasr=${report.tinyasr_version} asr=${report.asr_version} shim_ping=${report.shim_ping} perf_cores=${report.perf_cores}",
         "codesign: ${report.codesign}",
         "login_item: ${report.login_item}",
-        "permissions: microphone=${perm_label(report.permissions.microphone)} accessibility=${perm_label(report.permissions.accessibility)} input_monitoring=${perm_label(report.permissions.input_monitoring)} system_audio=${perm_label(report.permissions.system_audio)} wayland_global_shortcuts=${perm_label(report.permissions.wayland_global_shortcuts)}",
+        "permissions: microphone=${perm_label(report.permissions.microphone)} accessibility=${perm_label(report.permissions.accessibility)} input_monitoring=${perm_label(report.permissions.input_monitoring)} system_audio=${perm_label(report.permissions.system_audio)} wayland_global_shortcuts=${perm_label(report.permissions.wayland_global_shortcuts)}${whose}",
         "audio: mic_count=${report.mic_count} has_non_bt_mic=${bool_str(report.has_non_bt_mic)}",
         "data_dir: ${safe_data_dir}",
         "store: dir_exists=${bool_str(report.store.dir_exists)} settings=${settings_state} history_records=${report.store.history_count} corrupt_history_lines=${report.store.corrupt_history_lines} io_error=${bool_str(report.store.io_error)}",
@@ -415,6 +426,11 @@ priv fn env_home_dir() -> Option<str> needs { std.sys.Env } {
     .None
 }
 
+/// macOS sets this for what it starts as an app. In a shell it names the terminal, or nothing.
+priv fn started_as_app() -> bool needs { std.sys.Env } {
+    (try std.os.env("__CFBundleIdentifier")).ok() == .Some(core_protocol.APP_BUNDLE_ID)
+}
+
 /// Live `--doctor [--json | --plain]` entrypoint.
 /// Strictly read-only, zero PII, NEVER calls `init_shim()` and NEVER touches `bloodhush.lock`.
 pub fn run_doctor(
@@ -426,6 +442,7 @@ pub fn run_doctor(
         asr_version: host_ffi.HostRaw.asr_version()
         shim_ping: host_ffi.HostRaw.shim_ping()
         perf_cores: host_ffi.HostRaw.asr_perf_cores()
+        own_permissions: !(host.platform is core_protocol.Platform.Macos) || started_as_app()
     }
     let report = build_doctor_report(host, runtime, env_home_dir())
     let out = match format {

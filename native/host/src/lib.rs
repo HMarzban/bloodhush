@@ -7,6 +7,7 @@ mod big_alloc;
 pub mod download;
 pub mod http_bridge;
 pub mod media;
+pub mod paste_policy;
 pub mod platform;
 pub mod rewrite;
 pub mod shim;
@@ -19,6 +20,8 @@ pub const LEDE_INJECT_CLIPBOARD_ONLY: i32 = 1;
 pub const LEDE_INJECT_COPIED_ELEVATED: i32 = 2;
 pub const LEDE_INJECT_COPIED_WAYLAND: i32 = 3;
 pub const LEDE_INJECT_SECURE_INPUT: i32 = 5;
+pub const LEDE_INJECT_TRIED: i32 = 6;
+pub const LEDE_INJECT_OWN_WINDOW: i32 = 7;
 
 pub const LEDE_ERR_INVALID_ARG: i32 = -1;
 pub const LEDE_ERR_BUF_TOO_SMALL: i32 = -2;
@@ -42,10 +45,12 @@ pub const LEDE_PLATFORM_WINDOWS: i32 = 3;
 pub const LEDE_PLATFORM_LINUX_WAYLAND: i32 = 4;
 
 /* ---- Permission states ---- */
+pub const LEDE_PERM_MIC: i32 = 0;
 pub const LEDE_PERM_UNKNOWN: i32 = 0;
 pub const LEDE_PERM_GRANTED: i32 = 1;
 pub const LEDE_PERM_DENIED: i32 = 2;
 pub const LEDE_PERM_NOT_REQUIRED: i32 = 3;
+pub const LEDE_PERM_CHOSEN_APPS: i32 = 4;
 
 /* ---- WebView targets ---- */
 pub const LEDE_TARGET_ALL: i32 = 0;

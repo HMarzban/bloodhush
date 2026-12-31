@@ -2,6 +2,38 @@
 
 ## [Unreleased]
 
+## [1.0.1] - 2027-01-01
+
+### Fixed
+
+- macOS 27.3 can allow Accessibility for single apps. `src/paste_policy.rs` decides from three answers of the system (everywhere, somewhere, in the app in front). Where the app in front is allowed, the text is pasted and the old clipboard comes back. Where it is not, but some app is, Cmd+V is sent so that macOS can ask, the text stays on the clipboard, and the answer is `LEDE_INJECT_TRIED`: "Ask First" and "not on the list" look the same to an app. macOS 15 to 27.2 know only everywhere or nowhere. macOS 15 remains the oldest supported version.
+- With its own window in front the app does not paste (`LEDE_INJECT_OWN_WINDOW`).
+- `lede_shim_perm_status` answers `LEDE_PERM_CHOSEN_APPS` for pasting in chosen apps.
+- A space goes before the text when the character before the cursor is known and is a letter, a digit or the mark that ends a sentence. Scripts without spaces get none.
+- Input Monitoring: `CGPreflightListenEventAccess` keeps its first "no" until the app is started again, and a tap for modifier keys is created even without the permission. A listen-only tap for `KeyDown` is refused without it, so that is the check now. A listener that started without the permission is replaced as soon as it is given.
+- The microphone counts as allowed once a sample that is not zero has arrived. macOS does not always tell a running app.
+- Quit from the system (Quit & Reopen, logging out, AppleScript) is answered only after the dictation is saved: the event is suspended, and the reply is sent at the end of the process or with the refusal. Before, the answer was always "cancelled".
+- A menu bar: About, Hide and Quit; Edit; Window.
+- `lede_internal_push_ipc` wakes the main loop, so a request of the page no longer waits for the next event. An idle app still uses no measurable processor time (0 ms in 25 seconds).
+- A click on the floating display works the first time, also while another app is in front.
+- Only `AXIsProcessTrusted` decides about pasting. `CGPreflightPostEventAccess` keeps its first yes on macOS 15 to 27.2, also after the permission is taken away.
+- macOS: Cmd+Q is reported once, so that the app can stay open when the last dictation could not be saved.
+- Linux: the text is copied and stays on the clipboard. Before, with `xdotool` installed, the app pressed Ctrl+V in its own browser page and then put the old clipboard back.
+- Linux: the local server answers only programs of the user who started the app. It asks the kernel whose connection it is, and a connection that its owner has already closed counts as nobody's, also when root runs the app. On the Mac this check is missing, but only `--ui-server` opens a local address there.
+- The local server gives the place of a closed event stream to the next one, also while the app is idle.
+- The floating display is shown once the page has drawn its new state at its new size (`__HUD_SETTLED__`), or after 250 ms. Before, the last picture of the hidden panel was seen for a few frames.
+- A write to a program that has ended fails and no longer ends the app (`ignore_sigpipe`): `main` belongs to Blood, so Rust does not do it for us.
+- A read that a signal interrupts is tried again, in downloads, in the answer of the rewriting model and after a refused request.
+- A refused request gets its answer. Before, the connection could be reset while the sender was still writing, which also made a test fail now and then on Linux.
+- The window of the resting notch is as small as the shape that is seen, so clicks beside it reach what is below. The page inside keeps 560 by 180 points (`LedeHudContainer`), and hears the size of its window through `__HUD_SIZED__` and the place of the pointer through `__HUD_POINTER__`: WebKit follows the pointer only in the key window, which a floating display never is.
+
 ## [1.0.0] - 2026-12-31
 
-The first public release. See the [main changelog](../../CHANGELOG.md).
+The first public release. See the [main changelog](../../CHANGELOG.md). What this part contains:
+
+- One Rust library with a changed copy of TinyASR (API v10) and the layer to the system. Blood polls it, and no foreign thread calls into Blood.
+- TinyASR: the decoder could fall silent in the middle of speech and lose up to 20 seconds of words, in files and live. This is now noticed, and the piece is decoded again. With `--beam 1`, the words wrong in the 59.5 second test clip went from 26.85% to 0.67%. Peak memory for that clip went from about 248 to about 121 MiB in the engine's own before and after test. Four buffers that could grow without limit now have one.
+- macOS: the microphone runs through `AudioQueue`, so the orange dot goes out as soon as recording stops. MP3, M4A, FLAC and more are read by the system.
+- macOS start: permissions, sound and the window title are asked for in the background. The first answer of `--ui-server` came after 10 ms instead of 116 ms in a before and after test.
+- Downloads over HTTPS from Hugging Face only, with checked redirects. New error codes `LEDE_ERR_NETWORK` and `LEDE_ERR_NO_SPACE`.
+- The local server takes requests from its own page only.

@@ -1,6 +1,6 @@
 [package]
 name = "lede_host"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 license = "Apache-2.0"
 description = "Unified staticlib host for Bloodhush: wraps dkaraush/tinyasr v10 C/Rust API and poll-only cross-platform OS shim."

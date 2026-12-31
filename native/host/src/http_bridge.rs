@@ -379,6 +379,64 @@ fn cors_headers_for_origin(origin: Option<&str>) -> String {
     }
 }
 
+/// False once the reader of an event stream has gone. Writing finds that out too, but an idle app writes nothing.
+fn is_still_open(stream: &TcpStream) -> bool {
+    let _ = stream.set_nonblocking(true);
+    let gone = match stream.peek(&mut [0u8; 1]) {
+        Ok(n) => n == 0,
+        Err(e) => e.kind() != std::io::ErrorKind::WouldBlock,
+    };
+    let _ = stream.set_nonblocking(false);
+    !gone
+}
+
+/// The uid of the socket `local` -> `remote` in a table such as `/proc/net/tcp`.
+#[cfg(any(target_os = "linux", test))]
+fn socket_owner(table: &str, local: SocketAddr, remote: SocketAddr) -> Option<u32> {
+    // Addresses are printed as numbers in the byte order of the machine; tcp6 puts 96 bits before an IPv4 one.
+    let hex = |a: SocketAddr| match a {
+        SocketAddr::V4(v4) => format!("{:08X}:{:04X}", u32::from_ne_bytes(v4.ip().octets()), v4.port()),
+        SocketAddr::V6(_) => String::new(),
+    };
+    let (local, remote) = (hex(local), hex(remote));
+    if local.is_empty() || remote.is_empty() {
+        return None;
+    }
+    table.lines().find_map(|line| {
+        let mut f = line.split_whitespace().skip(1);
+        let here = f.next()?.ends_with(&local) && f.next()?.ends_with(&remote) && f.next()? == "01";
+        if here { f.nth(3)?.parse().ok() } else { None }
+    })
+}
+
+/// Linux: a local port is open to every user of the computer, and only a browser sends `Origin`. The kernel knows whose
+/// socket is at the other end, so nobody else gets an answer. No token is needed, which others could read in the
+/// arguments of the browser. Only a connected socket (state 01) counts: one that its owner has already closed is listed as
+/// root's, which would be the owner of the app when root runs it.
+#[cfg(target_os = "linux")]
+fn is_other_user(stream: &TcpStream) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let (Ok(here), Ok(peer), Ok(me)) = (stream.local_addr(), stream.peer_addr(), fs::metadata("/proc/self")) else {
+        return true;
+    };
+    // A socket can be missing from one reading while others come and go
+    for _ in 0..3 {
+        let tables: Vec<String> = ["/proc/net/tcp", "/proc/net/tcp6"].iter().filter_map(|p| fs::read_to_string(p).ok()).collect();
+        if tables.is_empty() {
+            return false; // no such table here: the checks of Host and Origin remain
+        }
+        if let Some(uid) = tables.iter().find_map(|t| socket_owner(t, peer, here)) {
+            return uid != me.uid();
+        }
+    }
+    true
+}
+
+#[cfg(not(target_os = "linux"))]
+fn is_other_user(_stream: &TcpStream) -> bool {
+    false
+}
+
 fn looks_like_rpc_response(json: &str) -> bool {
     json.contains("\"result\"") || json.contains("\"error\"")
 }
@@ -535,6 +593,27 @@ fn write_simple_response(
         let _ = stream.write_all(body);
     }
     let _ = stream.flush();
+}
+
+/// Says no and lets the sender finish. Closing while its body is still under way makes the system
+/// reset the connection, and the answer is lost with it. Reads at most 1 MiB and for 250 ms.
+fn refuse(stream: &mut TcpStream, reader: &mut BufReader<TcpStream>, status: &str, extra: &str, body: &[u8]) {
+    write_simple_response(stream, status, "application/json; charset=utf-8", extra, body);
+    let _ = stream.shutdown(Shutdown::Write);
+    let until = Instant::now() + Duration::from_millis(250);
+    let mut left = 1024 * 1024usize;
+    let mut scrap = [0u8; 4096];
+    while left > 0 {
+        let wait = until.saturating_duration_since(Instant::now());
+        if wait.is_zero() || stream.set_read_timeout(Some(wait)).is_err() {
+            return;
+        }
+        match reader.read(&mut scrap) {
+            Ok(n) if n > 0 => left = left.saturating_sub(n),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            _ => return,
+        }
+    }
 }
 
 fn send_100_continue(stream: &mut TcpStream) -> bool {
@@ -878,13 +957,7 @@ fn handle_client(mut stream: TcpStream, shared: &BridgeShared) {
                 return;
             }
             let Ok(parsed) = v_trim.parse::<usize>() else {
-                write_simple_response(
-                    &mut stream,
-                    "413 Payload Too Large",
-                    "application/json; charset=utf-8",
-                    "",
-                    b"{\"error\":\"Content-Length overflow\"}",
-                );
+                refuse(&mut stream, &mut reader, "413 Payload Too Large", "", b"{\"error\":\"Content-Length overflow\"}");
                 return;
             };
             content_length_opt = Some(parsed);
@@ -935,35 +1008,22 @@ fn handle_client(mut stream: TcpStream, shared: &BridgeShared) {
 
     // Strict Host enforcement (DNS-rebinding defense)
     let Some(ref host_val) = host_header else {
-        write_simple_response(
-            &mut stream,
-            "400 Bad Request",
-            "application/json; charset=utf-8",
-            "",
-            b"{\"error\":\"missing Host header\"}",
-        );
+        refuse(&mut stream, &mut reader, "400 Bad Request", "", b"{\"error\":\"missing Host header\"}");
         return;
     };
     if !is_allowed_host(host_val, shared.port) {
-        write_simple_response(
-            &mut stream,
-            "403 Forbidden",
-            "application/json; charset=utf-8",
-            "",
-            b"{\"error\":\"invalid Host header\"}",
-        );
+        refuse(&mut stream, &mut reader, "403 Forbidden", "", b"{\"error\":\"invalid Host header\"}");
+        return;
+    }
+
+    if is_other_user(&stream) {
+        refuse(&mut stream, &mut reader, "403 Forbidden", "", b"{\"error\":\"this app belongs to another user\"}");
         return;
     }
 
     // Reject Transfer-Encoding (chunked smuggling defense)
     if has_transfer_encoding {
-        write_simple_response(
-            &mut stream,
-            "501 Not Implemented",
-            "application/json; charset=utf-8",
-            "",
-            b"{\"error\":\"Transfer-Encoding is not supported\"}",
-        );
+        refuse(&mut stream, &mut reader, "501 Not Implemented", "", b"{\"error\":\"Transfer-Encoding is not supported\"}");
         return;
     }
 
@@ -974,13 +1034,7 @@ fn handle_client(mut stream: TcpStream, shared: &BridgeShared) {
         || path_only == "/api/upload-audio")
         && !is_allowed_origin(origin_header.as_deref(), shared.port)
     {
-        write_simple_response(
-            &mut stream,
-            "403 Forbidden",
-            "application/json; charset=utf-8",
-            "",
-            b"{\"error\":\"cross-origin request forbidden\"}",
-        );
+        refuse(&mut stream, &mut reader, "403 Forbidden", "", b"{\"error\":\"cross-origin request forbidden\"}");
         return;
     }
 
@@ -999,8 +1053,12 @@ fn handle_client(mut stream: TcpStream, shared: &BridgeShared) {
     }
 
     if method == "GET" && path_only == "/events" {
-        if let Ok(clients) = shared.sse_clients.lock()
+        if let Ok(mut clients) = shared.sse_clients.lock()
             && clients.len() >= MAX_SSE_CLIENTS
+            && {
+                clients.retain(is_still_open);
+                clients.len() >= MAX_SSE_CLIENTS
+            }
         {
             write_simple_response(
                 &mut stream,
@@ -1046,13 +1104,7 @@ fn handle_client(mut stream: TcpStream, shared: &BridgeShared) {
     if method == "POST" && path_only == "/rpc" {
         let content_length = content_length_opt.unwrap_or(0);
         if content_length > MAX_RPC_BODY_BYTES {
-            write_simple_response(
-                &mut stream,
-                "413 Payload Too Large",
-                "application/json; charset=utf-8",
-                &cors,
-                b"{\"error\":\"RPC payload exceeds 4 MiB limit\"}",
-            );
+            refuse(&mut stream, &mut reader, "413 Payload Too Large", &cors, b"{\"error\":\"RPC payload exceeds 4 MiB limit\"}");
             return;
         }
         if expect_continue && !send_100_continue(&mut stream) {
@@ -1157,13 +1209,7 @@ fn handle_client(mut stream: TcpStream, shared: &BridgeShared) {
         return;
     }
 
-    write_simple_response(
-        &mut stream,
-        "405 Method Not Allowed",
-        "application/json; charset=utf-8",
-        "",
-        b"",
-    );
+    refuse(&mut stream, &mut reader, "405 Method Not Allowed", "", b"");
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1183,13 +1229,7 @@ fn handle_upload_audio(
     match origin_header {
         Some(orig) if is_exact_allowed_origin(orig, shared.port) => {}
         _ => {
-            write_simple_response(
-                stream,
-                "403 Forbidden",
-                "application/json; charset=utf-8",
-                "",
-                b"{\"error\":\"exact same-origin Origin header required\"}",
-            );
+            refuse(stream, reader, "403 Forbidden", "", b"{\"error\":\"exact same-origin Origin header required\"}");
             return;
         }
     }
@@ -1197,70 +1237,34 @@ fn handle_upload_audio(
     // 2. Sec-Fetch-Site must be in {same-origin, none} (when present)
     if let Some(sfs) = sec_fetch_site {
         if !sfs.eq_ignore_ascii_case("same-origin") && !sfs.eq_ignore_ascii_case("none") {
-            write_simple_response(
-                stream,
-                "403 Forbidden",
-                "application/json; charset=utf-8",
-                cors,
-                b"{\"error\":\"Sec-Fetch-Site must be same-origin or none\"}",
-            );
+            refuse(stream, reader, "403 Forbidden", cors, b"{\"error\":\"Sec-Fetch-Site must be same-origin or none\"}");
             return;
         }
     }
 
     // 3. Explicit custom header X-Bloodhush-Upload: 1 required (blocks simple CSRF forms)
     if x_lede_upload != Some("1") {
-        write_simple_response(
-            stream,
-            "403 Forbidden",
-            "application/json; charset=utf-8",
-            cors,
-            b"{\"error\":\"X-Bloodhush-Upload: 1 header required\"}",
-        );
+        refuse(stream, reader, "403 Forbidden", cors, b"{\"error\":\"X-Bloodhush-Upload: 1 header required\"}");
         return;
     }
 
     // 4. Content-Length strictly in 1..=256 MiB
     let Some(content_length) = content_length_opt else {
-        write_simple_response(
-            stream,
-            "400 Bad Request",
-            "application/json; charset=utf-8",
-            cors,
-            b"{\"error\":\"Content-Length required for upload\"}",
-        );
+        refuse(stream, reader, "400 Bad Request", cors, b"{\"error\":\"Content-Length required for upload\"}");
         return;
     };
     if content_length == 0 {
-        write_simple_response(
-            stream,
-            "400 Bad Request",
-            "application/json; charset=utf-8",
-            cors,
-            b"{\"error\":\"empty upload body\"}",
-        );
+        refuse(stream, reader, "400 Bad Request", cors, b"{\"error\":\"empty upload body\"}");
         return;
     }
     if content_length > MAX_UPLOAD_BYTES {
-        write_simple_response(
-            stream,
-            "413 Payload Too Large",
-            "application/json; charset=utf-8",
-            cors,
-            b"{\"error\":\"upload exceeds 256 MiB limit\"}",
-        );
+        refuse(stream, reader, "413 Payload Too Large", cors, b"{\"error\":\"upload exceeds 256 MiB limit\"}");
         return;
     }
 
     // 5. Concurrency limit: max 2 simultaneous uploads -> 429
     if !try_acquire_slot(&shared.active_uploads, MAX_CONCURRENT_UPLOADS) {
-        write_simple_response(
-            stream,
-            "429 Too Many Requests",
-            "application/json; charset=utf-8",
-            cors,
-            b"{\"error\":\"too many concurrent uploads\"}",
-        );
+        refuse(stream, reader, "429 Too Many Requests", cors, b"{\"error\":\"too many concurrent uploads\"}");
         return;
     }
     let _upload_slot = SlotGuard(&shared.active_uploads);
@@ -1285,24 +1289,12 @@ fn handle_upload_audio(
             "stopped" => "503 Service Unavailable",
             _ => "400 Bad Request",
         };
-        write_simple_response(
-            stream,
-            status,
-            "application/json; charset=utf-8",
-            cors,
-            b"{\"error\":\"upload interrupted while reading header\"}",
-        );
+        refuse(stream, reader, status, cors, b"{\"error\":\"upload interrupted while reading header\"}");
         return;
     }
 
     let Some(detected_ext) = crate::media::detect_supported_media_ext(&head_buf[..head_len]) else {
-        write_simple_response(
-            stream,
-            "415 Unsupported Media Type",
-            "application/json; charset=utf-8",
-            cors,
-            b"{\"error\":\"unsupported media format (magic bytes rejected)\"}",
-        );
+        refuse(stream, reader, "415 Unsupported Media Type", cors, b"{\"error\":\"unsupported media format (magic bytes rejected)\"}");
         return;
     };
 
@@ -1519,6 +1511,69 @@ mod tests {
         wav.extend_from_slice(&(payload_len as u32).to_le_bytes());
         wav.resize(44 + payload_len, 0u8);
         wav
+    }
+
+    #[test]
+    fn a_refusal_arrives_even_when_the_body_comes_late() {
+        let inbox = Arc::new(Mutex::new(VecDeque::new()));
+        let bridge = HttpBridge::start(PathBuf::from("."), 0, inbox).expect("start bridge");
+        let port = bridge.port();
+        for head in ["Host: 127.0.0.1:PORT\r\nOrigin: https://evil.example", "Host: evil.example"] {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let head = head.replace("PORT", &port.to_string());
+            write!(s, "POST /rpc HTTP/1.1\r\n{head}\r\nContent-Length: 4096\r\n\r\n").unwrap();
+            // The answer is out before the body is: closing right away would reset the connection.
+            thread::sleep(Duration::from_millis(60));
+            for _ in 0..4 {
+                s.write_all(&[b'x'; 1024]).expect("the server still takes the body");
+                thread::sleep(Duration::from_millis(5));
+            }
+            let mut answer = String::new();
+            s.read_to_string(&mut answer).expect("the refusal can be read");
+            assert!(answer.starts_with("HTTP/1.1 403 Forbidden"), "got: {answer}");
+        }
+        bridge.stop();
+    }
+
+    #[test]
+    fn the_owner_of_a_connection_is_read_from_the_socket_table() {
+        let table = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
+   0: 0100007F:B2FD 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 7001 1 0 100 0 0 10 0\n\
+   1: 0100007F:B2FD 0100007F:9C40 01 00000000:00000000 00:00000000 00000000  1000        0 7002 1 0 20 4 30 10 -1\n\
+   2: 0100007F:9C40 0100007F:B2FD 01 00000000:00000000 00:00000000 00000000  1001        0 7003 1 0 20 4 30 10 -1\n\
+   3: 0100007F:9C41 0100007F:B2FD 06 00000000:00000000 03:00000A28 00000000     0        0 0 3 0\n";
+        let table6 = "   0: 0000000000000000FFFF00000100007F:9C42 0000000000000000FFFF00000100007F:B2FD 01 0:0 00:0 0  1002        0 7004\n";
+        let at = |port: u16| SocketAddr::from(([127, 0, 0, 1], port));
+        let app = at(0xB2FD);
+        assert_eq!(socket_owner(table, at(0x9C40), app), Some(1001), "the client's end, not ours");
+        assert_eq!(socket_owner(table, at(0x9C41), app), None, "closed by its owner, and not root's");
+        assert_eq!(socket_owner(table6, at(0x9C42), app), Some(1002), "a browser may use an IPv6 socket");
+        assert_eq!(socket_owner(table, at(0x9C43), app), None);
+    }
+
+    /// A page takes a new event stream whenever someone comes back to it; the old ones must not use up the places.
+    #[test]
+    fn closed_event_streams_free_their_places() {
+        let bridge = HttpBridge::start(PathBuf::from("."), 0, Arc::new(Mutex::new(VecDeque::new()))).expect("start bridge");
+        let port = bridge.port();
+        let listen = || {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write!(s, "GET /events HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").unwrap();
+            let mut head = [0u8; 12];
+            s.read_exact(&mut head).unwrap();
+            (s, String::from_utf8_lossy(&head).into_owned())
+        };
+        let kept = listen().0;
+        for i in 0..MAX_SSE_CLIENTS * 2 {
+            let (s, head) = listen();
+            assert_eq!(head, "HTTP/1.1 200", "stream {i} after others were closed");
+            drop(s);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(is_still_open(&kept));
+        let open: Vec<_> = (0..MAX_SSE_CLIENTS).map(|_| { thread::sleep(Duration::from_millis(5)); listen() }).collect();
+        assert!(open.last().is_some_and(|(_, head)| head == "HTTP/1.1 503"), "streams in use still count");
+        bridge.stop();
     }
 
     fn send_raw(port: u16, req: &[u8]) -> String {

@@ -4,10 +4,10 @@ Authoritative instructions for AI coding agents working in this repository. Keep
 
 ## 1. Project Overview
 
-**Bloodhush** (`app.bloodhush.desktop`, called Lede until 1.0.0) is a private, 100% on-device cross-platform desktop voice dictation and transcription app (macOS `arm64` verified end-to-end; Linux `x86_64` & Windows `x86_64` CI-targeted).
+**Bloodhush** (`app.bloodhush.desktop`, called Lede until 1.0.0) is a private, 100% on-device cross-platform desktop voice dictation and transcription app (macOS `arm64` verified; Linux `x86_64` built by CI, tried in a virtual machine only; Windows `x86_64` not working yet). Public since 2026-12-31: [repository](https://github.com/HMarzban/bloodhush), [website](https://hmarzban.github.io/bloodhush/), release `v1.0.0`.
 
 - **Core:** Written primarily in **Blood `0.0.28`** (`packages/` — 8 packages, zero `std.Unsafe`).
-- **Engine & Native Host:** Single unified Rust 2024 staticlib (`native/host/` -> `liblede_host.a`, `1.0.0`, `cpal` excluded on macOS) wrapping sparse-vendored `dkaraush/tinyasr@c2e03f26442ab2e4b9e14c3919a85eede2f86d84` (API v10, Apache-2.0): 38 quantized `.tzf.gz` packs (75 languages / 94 script & dialect variants), Silero VAD, TinyLID (78-language spoken LID), TinyPAR automatic paragraphing, macOS `AudioToolbox` `AudioQueueNewInput` zero-leak mic capture + streaming `lede_asr_media_{open,read,close}` non-WAV decode (`MP3`/`M4A`/`FLAC`/`AAC`/`MP4`), and a strictly localhost-fenced OpenAI/Ollama rewrite client.
+- **Engine & Native Host:** Single unified Rust 2024 staticlib (`native/host/` -> `liblede_host.a`, `1.0.1`, `cpal` excluded on macOS) wrapping sparse-vendored `dkaraush/tinyasr@c2e03f26442ab2e4b9e14c3919a85eede2f86d84` (API v10, Apache-2.0): 38 quantized `.tzf.gz` packs (75 languages / 94 script & dialect variants), Silero VAD, TinyLID (78-language spoken LID), TinyPAR automatic paragraphing, macOS `AudioToolbox` `AudioQueueNewInput` zero-leak mic capture + streaming `lede_asr_media_{open,read,close}` non-WAV decode (`MP3`/`M4A`/`FLAC`/`AAC`/`MP4`), and a strictly localhost-fenced OpenAI/Ollama rewrite client.
 - **UI & Site:** Zero-build vanilla ES module desktop frontend (`ui/`: calm 5-section native macOS Studio, 6 live HUD presets incl. MacBook Dynamic Notch, Custom HUD JSON builder, 6 themes `System | Light | Dark | OLED | Blood | Cyberpunk`, synthesized Web Audio earcons), and a one-file website (`website/index.html`) generated from `design/instruments/`.
 - **Brand (final):** Bloodhush, lower case `bloodhush` in commands and file names. App name, mark and tagline live in [`ui/js/brand.js`](ui/js/brand.js), app icon sizes in `packaging/icons/`, design rules and website source in [`design/instruments/`](design/instruments/README.md). Code symbols and packages keep the `lede_` / `Lede*` / `LEDE_*` prefix on purpose: nobody outside the code sees them.
 
@@ -24,8 +24,8 @@ Breaking any rule below requires explicit coordinator/user approval:
 7. **SHA-256 verify before unpacking.** Verify 64-hex SHA-256 digests before decompressing with Blood `std.compress.gzip` (`core_models.verify_and_unpack`). TinyASR v10 loads uncompressed `.tzf`, `.onnx`, `.tpar`, and `.bin` files.
 8. **Zero macOS TCC folder probing.** Never touch `~/Desktop`, `~/Documents`, or `~/Downloads` implicitly. Store app data solely under `~/Library/Application Support/app.bloodhush.desktop` (macOS), XDG dirs (Linux), or `%APPDATA%` (Windows). Keep `lede_macos_perm_status(3)` strictly read-only (`CGPreflightScreenCaptureAccess()`).
 9. **macOS deployment floor `15.0` & Gatekeeper hygiene.** Export `MACOSX_DEPLOYMENT_TARGET=15.0` when building `native/host` (`stage-native.sh` and `Makefile` do this automatically). Never instruct or run `xattr -cr` on release bundles.
-10. **Honest platform & benchmark labeling.** Only **macOS `arm64`** is empirically verified live E2E. **Linux `x86_64`** and **Windows `x86_64`** are implemented & CI-targeted (*UNVERIFIED on real hardware*; `run_desktop` falls back to localhost HTTP/SSE + `lede_shim_open_url` browser GUI when native WebView returns `LEDE_ERR_UNSUPPORTED`). Quote only verified numbers (`v1.0.0`: `43/43` Rust host + `39/39` TinyASR release, `109/109` Blood + ASan, `12/12` UI JS, `0` `std.Unsafe`, `0` non-system dylibs, `23/23` live Chrome CDP, `out/bloodhush` `4.81 MB` / `out/Bloodhush.app` `5.2 MB` / `out/Bloodhush-macos-arm64.dmg` `3.07 MB` (`2.93 MiB`), `--self-test` `4.99 ms`, headless `--ui-server` `13.28 MiB` empty / `85.27 MiB` warm, `Bloodhush.app` Stealth `0.0%` idle CPU / `31 MiB` empty footprint; `docs/benchmarks/results.json` M5 Max `79.0×` RT / `0.67%` WER on `59.53s` clip vs prior `b9ba549` `101.3×` RT / `138.3 MiB` on `61.10s` clip).
-11. **Privacy & clipboard safety.** 100% offline transcription, zero telemetry. Paste must mark transient/concealed types, guard restore with `changeCount`, and fall back cleanly to clipboard-only + visible notice when Accessibility permission is absent.
+10. **Honest platform & benchmark labeling.** Only **macOS `arm64`** is verified on real hardware. **Linux `x86_64`** is built and tested by CI and has a file in the release; it was tried on Ubuntu 24.04 in a virtual machine, never on a real PC. It needs glibc 2.39 and has no global key, tray, floating display or paste at the cursor: keep `has_global_shortcuts` and the UI honest about that. **Windows `x86_64`** has no release file: `cargo test` crashes there (see §7). On both, `run_desktop` falls back to localhost HTTP/SSE + `lede_shim_open_url` in the browser when the native WebView returns `LEDE_ERR_UNSUPPORTED`. Quote only measured numbers, from [`docs/benchmarks/results.json`](docs/benchmarks/results.json) (Apple M5 Max, CPU only, synthetic voice): `59.53 s` clip in `819.6 ms` (`72.6×` real time), `125.4 MiB` peak, `0.67%` WER; binary `4,826,982 B` (`4.83 MB`); `--self-test` `5.83 ms`; `--ui-server` first answer `52.6 ms` / `12.95 MiB` empty, `51.7 ms` / `76.95 MiB` with models. The `v1.0.0` disk image is `2,207,308 B` (`2.21 MB`). Public copy compares sizes, prices and accounts with other dictation apps only as [`docs/benchmarks/peers.md`](docs/benchmarks/peers.md) has them, with their source and day, never speed or mistakes, always shows what the others do better, and says that neither Telegram, the TinyASR authors nor the Blood team made or endorses the app.
+11. **Privacy & clipboard safety.** 100% offline transcription, zero telemetry. Paste must mark transient/concealed types, guard restore with `changeCount`, and fall back cleanly to clipboard-only + visible notice when Accessibility permission is absent. The old clipboard comes back only when macOS allows pasting into the app in front; `native/host/src/paste_policy.rs` decides (macOS 27.3: Always, Ask First and not listed; the last two look the same to an app).
 12. **Local commits only.** Never run `git push` unless the user explicitly asks.
 
 ## 3. Exact Build, Lint, Test & Run Commands
@@ -43,13 +43,17 @@ make lint         # blood lint (0 findings)
 
 # Tests (run after modifying the corresponding surface)
 make test         # cargo test (native/host + tinyasr release) + blood test + node --check ui/js/*.js
-make test-rust    # host (47/47) + vendor/tinyasr --release --features c-api --target-dir target (39/39)
-make test-blood   # blood test                           (v1.0.0: 114/114)
-make test-asan    # blood test --asan                    (v1.0.0: 114/114)
+make test-rust    # host (54/54) + vendor/tinyasr --release --features c-api --target-dir target (39/39)
+make test-blood   # blood test                           (1.0.1: 139/139)
+make test-asan    # blood test --asan                    (1.0.1: 139/139)
 make test-ui      # node --check ui/js/*.js              (v1.0.0: 12/12 files)
+PLAYWRIGHT=<path to playwright-core> node tests/ui/check.mjs   # the page: lost app, many tabs, Quit, Linux, full disk. Not in CI: playwright-core would be a new dependency
+bash tests/linux/check.sh out/bloodhush   # on Linux, also in CI: open twice, crash, another user, Quit
+
+# Work on ui/ without the app: any plain file server on ui/, then index.html?sample (labelled as made up)
 
 # Website static check (not in Makefile)
-python3 design/instruments/tools/bundle.py && git diff --exit-code -- website/index.html
+python3 design/instruments/tools/bundle.py && git diff --exit-code -- website
 
 # Build, package & smoke-test
 make build        # blood build lede_app.main -o out/bloodhush (macOS arm64)
@@ -84,22 +88,25 @@ For UI/website edits, always verify balanced CSS braces, LF line endings (no CRL
 | `packages/lede_core/` | Unified JSON-RPC 2.0 controller, Auto-LID, local rewrite orchestration, `AsrEngine`/`DesktopHost` fakes, `--emit cdylib` C ABI |
 | `packages/host_ffi/` | Safe poll-only C99 FFI bindings (`AsrEngine.Live`, `DesktopHost.Live`) + staged `native/` |
 | `packages/lede_app/` | Desktop shell (single-instance `bloodhush.lock`, Linux/Win HTTP+browser fallback & auto UI-dir discovery), CLI (`--self-test`, `--doctor`, `--download-model`, `--transcribe`, `--ui-server`) |
-| `native/host/` | Unified Rust `staticlib` (`lede_host` `1.0.0`), sparse-vendored `vendor/tinyasr/`, `src/{lib,asr,audio,media,download,http_bridge,rewrite,shim}.rs`, `objc/macos_{internal.h,ui.m,audio.m,paste.m}`, `platform/{mod,macos,linux,windows}.rs` |
+| `native/host/` | Unified Rust `staticlib` (`lede_host` `1.0.1`), sparse-vendored `vendor/tinyasr/`, `src/{lib,asr,audio,media,download,http_bridge,rewrite,shim}.rs`, `objc/macos_{internal.h,ui.m,audio.m,paste.m}`, `platform/{mod,macos,linux,windows}.rs` |
 | `scripts/` | `set-repo.sh` (public address, `--check`), `third-party.py` (licence texts, rerun after a `Cargo.lock` change), `verify-abi.py`, `stage-native.{sh,ps1}`, `package-macos.sh`, `package-linux.sh`, `package-windows.ps1`, `benchmark.sh` |
 | `ui/` | Zero-build 5-section Studio (`index.html`), 6-preset HUD (`hud.html`), `styles/`, `js/` (`earcons.js`, modular `brand.js`) |
 | `website/` | The deployed site: `index.html` is generated from `design/instruments/landing.{html,js}` by `design/instruments/tools/bundle.py`. Never edit it by hand |
 | `design/instruments/ear/` | TinyASR as WebAssembly for the website (`build.sh`, `fetch.sh`, `check.mjs`, `kit/ear.js`). Its own crate, never part of `native/host` |
 | `design/instruments/` | Design rules, drawing kit, interactive pieces, website source, browser checks (`tools/check.mjs`) |
 | `.github/workflows/` | `ci.yml` (`verify-abi.py`, `entitlements.plist`, website bundle up to date, `cdylib`, `otool -L`/`ldd`, `--doctor --plain`), `release.yml` (temp macOS keychain + `if: always()` cleanup, Homebrew cask render, `gh release create`), `pages.yml` |
-| `docs/` | Research (`blood-feasibility.md`, `tinyasr-and-platform.md`), design (`blood-design-system.md`, `macos-simplification-spec.md`, `github-pages-inspiration.md`, `ui-ux-spec.md`, `app-ui-audit.md`, `website-ui-audit.md`), benchmarks (`results.{md,json}`) |
+| `docs/` | Start at [`docs/README.md`](docs/README.md): it says which papers are current and which are history. Research (`blood-feasibility.md`, `tinyasr-and-platform.md`), design (`blood-design-system.md`, `macos-simplification-spec.md`, `github-pages-inspiration.md`, `ui-ux-spec.md`, `app-ui-audit.md`, `website-ui-audit.md`), benchmarks (`results.{md,json}`) |
 | `Notes/` | The maintainers' own notes, ignored by git and never published: `memory/` (`MEMORY.md`, `EPISODIC.md`, `episodes/`), `marketing/`, `changelogs/` (the long ones up to 1.0.0), `history.bundle` (git history before the public repository) |
 | `CHANGELOG.md` | Root changelog; paired with [`packages/CHANGELOG.md`](packages/CHANGELOG.md), [`native/host/CHANGELOG.md`](native/host/CHANGELOG.md), [`ui/CHANGELOG.md`](ui/CHANGELOG.md), and [`website/CHANGELOG.md`](website/CHANGELOG.md) |
 
 ## 5. Key Cross-Cutting Contracts
 
 - **TinyASR v10:** Single canonical language code per session via `core_models.canonical_tinyasr_lang`; `last_json` cached in Rust session/file wrappers so `LEDE_ERR_BUF_TOO_SMALL` retries are lossless; preserve prior partial text when sub-chunk ticks return `[]` (`AsrStepResult.has_partial`); merge up to 64 deduplicated context phrases without clobbering `description`/`caption`; handle `replace` full-session reflow and `word.join` spacing (CJK, Khmer, `\n`/`\n\n`).
-- **macOS start:** `lede_shim_prewarm` asks for permissions, CoreAudio and the window title in the background. Never run `CGEventTapCreate` and `CGPreflightListenEventAccess` at the same time: the permission falsely reads as denied. `lede_shim_hotkey_start` does not wait for its listener.
+- **macOS start:** `lede_shim_prewarm` asks for permissions, CoreAudio and the window title in the background. Never run `CGEventTapCreate` and `CGPreflightListenEventAccess` at the same time: the permission falsely reads as denied. `lede_shim_hotkey_start` does not wait for its listener. Whether keys may be heard: `CGPreflightListenEventAccess` keeps an old "no", and only a `KeyDown` tap is refused without the permission, so `lede_hears_keys_locked` tries one.
 - **Audio, File Decode & `--doctor`:** `native/host/src/media.rs` provides streaming `lede_asr_media_{open,read,close}` (guaranteed close on EOF/error/cancel/`shutdown_all()`, `<=480_000`-sample LID prefetch) alongside 12-byte `RIFF....WAVE` header peek. `--doctor [--json | --plain]` is strictly read-only, zero-PII, never calls `init_shim()` or touches `bloodhush.lock`, and `--plain` outputs strictly 7-bit ASCII. `packaging/macos/entitlements.plist` permits ONLY `com.apple.security.device.audio-input: true` (0 Hardened Runtime `cs.*` exceptions).
+- **Never invent text:** the sample engine in `ui/js/ipc.js` runs only with `?sample` in the address and no app answering `/rpc`. A page that loses the app goes `offline` and says so. One lost request is not enough for that, and coming back takes the state from the app (`takeState`).
+- **Quit** always goes through `LedeController.request_quit`: it saves a running dictation first and answers false when it cannot, or once while a recording is transcribed. Asked again within two seconds, the answer stays no (double click, held Cmd+Q). A Quit from macOS (Quit & Reopen, logging out) is a suspended Apple event, answered when the app ends or refuses; `applicationShouldTerminate` itself always cancels, because the main loop is Blood's.
+- **Browser pages (Linux):** only the page used last holds `/events` (a browser allows six connections per address). It takes them back 300 ms after its focus and never while the pointer is down: drawing anew would lose that click. The server answers only the uid that started it (`/proc/net/tcp`).
 - **HTTP Bridge & Cross-Window Sync:** `POST /rpc` replies synchronously with `HTTP/1.1 200 OK` (falls back to `202 Accepted` + SSE `/events` only on timeout). Both macOS `WKWebView`s share `defaultDataStore`; `state.getSnapshot` is authoritative for `hudVisible`, `customHud`, and `rewriteConfig` (`ui.hud_visibility_changed`, `ui.custom_hud_changed`). In `ui/js/ipc.js`, per-window IDs prevent collisions and `msg.error` carries `noFallback = true`.
 - **UI Safety & Zero-Glitch Streaming:** Escape all dynamic HTML via shared `escapeHtml` (`ui/js/asr-controls.js`). Patch live partials in-place (`patchDictateLive`/`patchLive`) without replacing `<canvas>`. Always destroy prior `SpectrumRenderer` before rebuilding HUD DOM (0 leaked RAF loops, 0% idle CPU). Apply `set_hud_anchor` before `set_hud_geometry`, keep macOS HUD frame changes synchronous, and never restart audio capture on preset switch. `ui/js/earcons.js` runs in Studio only, returns early when `store.getState().nativeEarcons` is true, and awaits `ctx.resume()` before scheduling tones.
 
@@ -114,3 +121,25 @@ For UI/website edits, always verify balanced CSS braces, LF line endings (no CRL
    - Sync root [`CHANGELOG.md`](CHANGELOG.md) (`[Unreleased]` or release version) AND every affected per-surface changelog (`packages/`, `native/host/`, `ui/`, `website/`).
    - Keep this file under 24 KB (`wc -c AGENTS.md < 24000`).
 3. **Never touch unowned paths** when working in a swarm slice; verify claims against the live repo before recording them in docs or memory.
+
+## 7. Releasing, and what is still open
+
+**Website:** a push to `main` that touches `website/**` deploys it (`pages.yml`). Edit `design/instruments/landing.{html,js}`, run `bundle.py`, commit both. The speech model files are not in git: run `design/instruments/ear/fetch.sh` before `tools/check.mjs own`, otherwise that group reports "all 0 passed" and has tested nothing.
+
+**Release:**
+1. Set the version in `packages/lede_app/package.blood`, `native/host/Cargo.toml` (and its `Cargo.lock`), `LEDE_VERSION` in `packages/lede_app/src/main.blood` and two lines of `cli_tests.blood`, and move `[Unreleased]` in the changelogs. Run `scripts/set-repo.sh --check`.
+2. Trial run: start `release.yml` by hand with an empty tag. It builds everything and publishes nothing. Download `release-dist`, check `SHA256SUMS.txt`, run `--self-test` and one `--transcribe` with a temporary `HOME`.
+3. Push the tag `vX.Y.Z`. It must match the app version. Only the Mac build is required: if Linux or Windows fails, the release appears without that file, and links to it are dead. Check every asset link afterwards.
+4. For the website: set `VERSION` and `COUNT` in `design/instruments/tools/proof.py`, go through `FAILS` and `UNKNOWN`, `softwareVersion` in `tools/still/head.html`, `website/llms.txt`, and the disk image size (`landing.js`, `tools/check.mjs`, `design/instruments/README.md`). Then the three commands in its README, and `node tools/check.mjs`.
+
+Builds are signed ad hoc and not notarized. Commit with a GitHub noreply address.
+
+**Open after `1.0.1`:**
+- Windows: `cargo test` in `native/host` ends with `0xc0000005`. `shim::tests::ctx_null_doctor_shims_safe` never finishes in either log; listing audio devices on a runner without any is the first suspect, not proven. CI on `main` stays red until this is fixed. Do not switch the test off.
+- Linux: built on `ubuntu-24.04`, so it needs glibc 2.39. An older base image is not tried. An uploaded recording that was not transcribed stays in `~/.cache/app.bloodhush.desktop/uploads` when the app is killed.
+- Floating display: live text that widens the pill moves it sideways for a single frame now and then. Only the look.
+- Dynamic Notch: for about half a second after the pointer has crossed it, and while the pointer rests within 12 points of its sides, its window is still large and takes clicks around it.
+- Tried only in virtual Macs (15.7.7 and 27.3) with a computer voice: download, first open, permissions, dictation, update. The owner tried the last build on 2026-12-31 and was content; nothing was written down about languages or apps. The website was never tried with real microphones, phones or desktop Safari.
+- The app starts with a damaged history or settings file but does not say so. Deleting a text needs a little free space on the disk.
+- After every update macOS drops the permissions, because the signature is ad hoc.
+- GitHub Pages has a soft limit of 100 GB a month, about 2,800 first uses of the speech model on the website.

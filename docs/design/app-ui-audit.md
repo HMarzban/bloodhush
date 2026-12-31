@@ -1,5 +1,7 @@
 # Lede Desktop App UI (`ui/`) — Visual & UX Audit Report
 
+> **History.** Written before 1.0.0 and not kept up to date. [What is current](../README.md).
+
 > **Audit Date:** 2026-12-30  
 > **Baseline Commit:** `e05f005`  
 > **Harness:** `./out/lede --ui-server --port 0 --ui-dir ./ui` (isolated temp `HOME`) + Headless Chrome CDP (`1280×860 @2x` Studio, `820×300 @2x` standalone `hud.html`)  

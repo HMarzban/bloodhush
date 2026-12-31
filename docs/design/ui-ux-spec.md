@@ -1,5 +1,7 @@
 # TinyASR Desktop — UI & UX Architecture Specification
 
+> **History.** Written before 1.0.0 and not kept up to date. [What is current](../README.md).
+
 > **Status:** Wave 0 Canonical Design Spec (v1.0)
 > **Scope:** Cross-platform offline dictation & transcription desktop application (macOS, Windows, Linux) powered by `dkaraush/tinyasr` and orchestrated by a Blood core.
 > **Brand Token:** References to `{{APP_NAME}}` bind to the final name selected in `ui/js/brand.js`.
@@ -151,7 +153,7 @@ Every dictation hotkey supports five distinct physical ergonomics—so users nev
 
 | Trigger Mode | Physical Gesture | Behavior | Best For |
 |---|---|---|---|
-| **Hybrid Smart** *(Default)* | **Tap** (`< 220 ms`) OR **Hold** (`>= 220 ms`) | Quick tap starts hands-free continuous dictation (tap again to stop). Holding longer than `220 ms` records while held and commits immediately on release. | 90% of users — effortless switch between short replies & long paragraphs. |
+| **Hybrid Smart** *(Default)* | **Tap** (`< 220 ms`) OR **Hold** (`>= 220 ms`) | Quick tap starts hands-free continuous dictation (tap again to stop). Holding longer than `220 ms` records while held and commits immediately on release. There is no shortest tap: a brush of the key starts too (the `120 ms` limit is only in Hold-to-Talk). | 90% of users — effortless switch between short replies & long paragraphs. |
 | **Hold-to-Talk (PTT)** | Press & hold -> speak -> release | Strict walkie-talkie behavior; accidental taps `< 120 ms` are ignored (debounced) to prevent phantom activations. | Fast chat, IDE prompts, noisy rooms. |
 | **Tap-to-Toggle** | Press once to start, press again to stop | Hands-free dictation until toggled off or optional auto-silence timeout (`0 = off`, `3–30 s`). | Long emails, accessibility, RSI/ergonomic comfort. |
 | **Double-Tap Modifier** | Tap single modifier twice within `320 ms` (e.g., `Right ⌥ × 2`, `Right Ctrl × 2`, `Fn × 2`) | Zero app shortcut collisions! Supports **Double-Tap & Hold** (PTT) or **Double-Tap** (Toggle). | Power users whose chord keys are saturated by IDE/WM shortcuts. |

@@ -40,6 +40,8 @@ enum {
     LEDE_INJECT_COPIED_ELEVATED =  2, /* Windows UIPI: target window is elevated */
     LEDE_INJECT_COPIED_WAYLAND  =  3, /* Wayland compositor policy: copied to clipboard */
     LEDE_INJECT_SECURE_INPUT    =  5, /* macOS Secure Input active: copied with TransientType */
+    LEDE_INJECT_TRIED           =  6, /* macOS 27.3: Cmd+V pressed without a yes for this app, so macOS may ask; the text stays on the clipboard */
+    LEDE_INJECT_OWN_WINDOW      =  7, /* macOS: this app itself is in front; the text stays on the clipboard */
     LEDE_ERR_INVALID_ARG        = -1,
     LEDE_ERR_BUF_TOO_SMALL      = -2,
     LEDE_ERR_PERMISSION_DENIED  = -3,
@@ -78,7 +80,8 @@ enum {
     LEDE_PERM_UNKNOWN      = 0,
     LEDE_PERM_GRANTED      = 1,
     LEDE_PERM_DENIED       = 2,
-    LEDE_PERM_NOT_REQUIRED = 3
+    LEDE_PERM_NOT_REQUIRED = 3,
+    LEDE_PERM_CHOSEN_APPS  = 4  /* macOS 27.3: Accessibility for some apps only ("Choose Apps") */
 };
 
 /* ---- WebView targets ---- */
