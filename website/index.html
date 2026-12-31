@@ -1562,7 +1562,7 @@ window.SHAPES={"mark":["M2 2h2v10l-2 2zM5 4h2v5h5v2H5zM8 2h2v4h4v2H8z","M2 14l2-
 <script data-p="landing.js">/* The landing page. The headline is the engine's own transcript of the clip, so holding the key really dictates it. */
 (() => {
   // The one thing to fill in when the release is public. Without it the buttons say so instead of leading nowhere.
-  const SITE = { repo: "https://github.com/HMarzban/bloodhush", files: { mac: "Bloodhush-macos-arm64.dmg", linux: "bloodhush-linux-x86_64.tar.gz", windows: "bloodhush-windows-x86_64.zip" } };
+  const SITE = { repo: "https://github.com/HMarzban/bloodhush", files: { mac: "Bloodhush-macos-arm64.dmg", linux: "bloodhush-linux-x86_64.tar.gz" } };
   const $ = (id) => document.getElementById(id), { clamp, lerp, hash, ease, calm, move } = Ink, S = SPEECH, W = S.words, N = W.length;
   const esc = (s) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`), root = document.documentElement;
   Frames.sheet($("sheet"));
@@ -1804,13 +1804,13 @@ const top = (r.top - o.top) / 2, floor = Math.min(top + h - size * 4, o.height /
   net(); addEventListener("online", net); addEventListener("offline", net); try { new PerformanceObserver(net).observe({ type: "resource" }); } catch { /* old browser: the first count stands */ }
 
   /* ================= take it ================= */
-  const link = (f) => `${SITE.repo.replace(/\/+$/, "")}/releases/latest/download/${f}`, MIB = 2 ** 20, CORE = (1936861 + 3877996 + 714826) / MIB, APP = 2187130 / MIB;
+  const link = (f) => `${SITE.repo.replace(/\/+$/, "")}/releases/latest/download/${f}`, MIB = 2 ** 20, CORE = (1936861 + 3877996 + 714826) / MIB, APP = 2207320 / MIB;
   $("state").textContent = SITE.repo ? "one app and one language pack, nothing to sign up for." : "one app and one language pack, nothing to sign up for. it is not released yet.";
   const get = (k, main) => (SITE.repo ? `<a class="btn ${main}" href="${link(SITE.files[k])}">download</a>` : `<button class="btn ${main}" type="button" disabled>not out yet</button>`);
   Things.mount($("mac"), "laptop", { size: 240, near: $("take") });
-  $("files").innerHTML = get("mac", "main") + "<span>for mac: apple silicon, macos 15 or later, 2.19&nbsp;MB.</span>";
-  $("others").innerHTML = "linux and windows, x86_64: built, but never run on a real machine." + (SITE.repo ? ` <a href="${link(SITE.files.linux)}">linux</a> <a href="${link(SITE.files.windows)}">windows</a>` : "");
-  $("toget").textContent = SITE.repo ? "get bloodhush" : "see the download"; $("offer").textContent = "free and open source. 2.19 MB for mac, plus your language." + (SITE.repo ? "" : " not out yet.");
+  $("files").innerHTML = get("mac", "main") + "<span>for mac: apple silicon, macos 15 or later, 2.21&nbsp;MB.</span>";
+  $("others").innerHTML = "linux, x86_64: built, but never run on a real desktop." + (SITE.repo ? ` <a href="${link(SITE.files.linux)}">linux file</a>` : "") + " windows: not ready yet.";
+  $("toget").textContent = SITE.repo ? "get bloodhush" : "see the download"; $("offer").textContent = "free and open source. 2.21 MB for mac, plus your language." + (SITE.repo ? "" : " not out yet.");
   let shown = 0, roll = 0;
   const bill = () => {
     const k = Tongue.pack(Tongue.byHand ? Tongue.now.id : Tongue.wants.find((w) => Tongue.pack(w)) || "en") || Tongue.pack("en"), names = [...new Set(k[2].map((l) => LANGS.names[l][0].replace(/ \(.*/, "")))], pack = k[1] / MIB, to = APP + CORE + pack;

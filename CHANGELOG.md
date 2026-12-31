@@ -12,5 +12,5 @@ The first public release. Bloodhush is a dictation app written in Blood 0.0.28 t
 - 75 languages in 38 packs, language detection, and a second pass that corrects the text.
 - Recordings to plain text, Markdown, subtitles or JSON.
 - Text cleanup for code, terminal, chat, mail and meetings, with a dictionary, snippets and context phrases.
-- A disk image for macOS 15 or later on Apple silicon, signed ad hoc and not notarized. The Linux and Windows builds have not been tried on a real machine.
+- A disk image for macOS 15 or later on Apple silicon, signed ad hoc and not notarized. The Linux build has not been tried on a real desktop. There is no Windows build yet: its tests crash.
 - A website where the same engine runs in the browser.

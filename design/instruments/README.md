@@ -104,7 +104,7 @@ Since 2026-12-31 the app is Bloodhush: name, bundle (`app.bloodhush.desktop`), c
 - 75 languages, 94 script and dialect variants, in 38 packs. A pack is 28.73 to 37.89 MiB compressed.
 - Packs: English, Russian and Ukrainian 31.85 MiB; Persian 34.16 MiB; Arabic 29.84 MiB; French and German 30.78 MiB.
 - Core: Silero VAD 1.85 MiB (hears whether someone is speaking), TinyLID 3.70 MiB (hears which of 78 languages), TinyPAR 0.68 MiB (splits paragraphs). Together 6.23 MiB.
-- v1.0.0 as Bloodhush, macOS arm64: binary 4.83 MB, disk image 2.19 MB (2,187,130 bytes, 2.09 MiB).
+- v1.0.0 as Bloodhush, macOS arm64: binary 4.83 MB, disk image 2.21 MB (2,207,320 bytes, 2.11 MiB, built by GitHub Actions).
 - 73× real time and 125.4 MiB peak memory on an Apple M5 Max, CPU only, 59.53 s synthetic clip, 819.6 ms, 0.67% of words wrong.
 - Technical names, 7.33 s clip: 41.18% of words wrong, 5.88% with the names in the vocabulary.
 - Shortcut: right Option by default on macOS. Under 220 ms is a tap and latches recording on until the next tap. 220 ms or longer is a hold and records until release. Two taps within 320 ms count as a double tap. Escape cancels.

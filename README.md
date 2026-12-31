@@ -38,7 +38,9 @@ If a language does not download, check the connection and the free space on the 
 
 ### Linux and Windows
 
-The code for both is here, but nobody has tried it on a real machine yet. Without a native window, the app opens in your browser on `127.0.0.1`. Reports are welcome.
+There is a Linux file in the release (`bloodhush-linux-x86_64.tar.gz`). It is built and tested by GitHub Actions, but nobody has tried it on a real desktop yet. Without a native window, the app opens in your browser on `127.0.0.1`. Reports are welcome.
+
+There is no Windows file yet: the code is here, but its tests crash on Windows.
 
 ## What goes over the network
 

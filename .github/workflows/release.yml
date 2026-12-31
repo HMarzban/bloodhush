@@ -371,8 +371,9 @@ jobs:
 
           ### Download
           - **Mac with Apple silicon, macOS 15 or later:** `Bloodhush-macos-arm64.dmg`
+          - **Linux, x86_64:** `bloodhush-linux-x86_64.tar.gz`. It was built and tested by GitHub Actions, but never tried on a real desktop.
 
-          If files for Linux or Windows are attached, they were built but never tried on a real machine.
+          Windows is not ready yet.
 
           ### Opening it the first time
           This build is not notarized by Apple, so macOS stops it once.
