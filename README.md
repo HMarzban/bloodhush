@@ -6,7 +6,7 @@
 
 Hold a key, speak, let go: the text appears at your cursor. The speech is turned into text on your own computer. There is no account and no telemetry, and after the language download it works without internet.
 
-- **75 languages** and 94 scripts and dialects, from Persian and Arabic to Japanese. One download of about 29 to 38 MiB each.
+- **75 languages** and 94 scripts and dialects, from Spanish and Arabic to Japanese. One download of about 29 to 38 MiB each.
 - **It can tell which language you speak** and switch by itself.
 - **It writes down recordings** too: MP3, M4A, FLAC, WAV and more on a Mac, as plain text, Markdown, subtitles or JSON.
 - **It knows where you type:** code, terminal, chat, mail, meetings, or word for word.

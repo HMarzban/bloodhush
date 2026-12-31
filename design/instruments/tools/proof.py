@@ -97,20 +97,20 @@ type | Default 6 profiles | code, chat, mail, terminal: it knows which one is in
 type | Post-processor removes fillers | "um" goes. the umbrella stays.
 type | Post-processor handles self-correction | "on Friday, no, on Thursday" ends on Thursday.
 type | Code/Terminal ASCII | in code the quotes stay straight and no full stop is added.
-type | Dictionary replaces a Persian | your own words are replaced in Persian text, but not inside other words.
+type | Dictionary replaces a Persian | your own words are replaced in right-to-left text too, but not inside other words.
 type | Whole-word matching treats CJK | in Chinese and Japanese it knows where a word ends.
 type | Whole-word matching accepts curly | curly quotes do not hide a word from your dictionary.
 type | replace_phrase and word | a letter is never cut in half.
 type | Spoken punctuation is gated | say "question mark", and it writes one only if you asked for that.
 type | auto_paragraph splits | a long text gets paragraphs. those it already has are kept.
-type | Persian/Arabic spacing | Persian and Arabic keep their own spaces and commas.
+type | Persian/Arabic spacing | right-to-left text keeps its own spaces and commas.
 type | build_tinyasr_context | the engine gets the right names for the app you are in.
 type | Dictionary and Voice Snippet | your dictionary is still there tomorrow.
 file | supported_media_extensions | it knows which sound files each system can read.
 type | inject_text_keep | asked to type nothing, it types nothing and says why.
 type | active_app_gen | it asks again which app is in front instead of remembering.
 type | rewrite_worker_async | the rewriter works in the background and can be cancelled.
-type | rewrite_text_succeeds | Persian, emoji and quotes come back from the rewriter unharmed.
+type | rewrite_text_succeeds | other scripts, emoji and quotes come back from the rewriter unharmed.
 
 lang | Live Auto-LID | it waits until it is 70% sure which language you speak.
 lang | Importing TinyLID | add the language detector, and it works at once. delete it, and it is gone.
@@ -147,7 +147,7 @@ file | Deleting a term | delete a word, and it is gone from the safety copy too.
 file | Quitting saves a text that waits | a text still waiting for the rewriter is saved when you quit.
 file | Multi-token scored | you find old texts by a few words from them.
 file | StoreService.FsLayer | the history works with whatever disk it is given.
-file | History search over Persian | search works in Persian and Chinese too.
+file | History search over Persian | search works in other scripts too.
 file | Legacy settings.json | settings from an older version open.
 file | LocalStore.open_readonly | looking does not write.
 file | O(1) append_transcript | two thousand texts open in the right order.
@@ -210,7 +210,7 @@ lock | the_owner_of_a_connection | on Linux it asks who is calling. somebody els
 lock | a_refusal_arrives | a stranger is refused, and gets to hear it.
 lock | http_bridge_enforces | a web page that pretends to be the app is turned away.
 lock | http_bridge_upload_rejects | another website cannot hand it a file.
-lock | http_bridge_upload_enforces | too big, too many, or not sound: refused. Persian file names are fine.
+lock | http_bridge_upload_enforces | too big, too many, or not sound: refused. file names in other scripts are fine too.
 lock | http_bridge_upload_partial | a transfer that breaks off leaves nothing behind.
 lock | http_bridge_stop | when it stops, it cleans up its own files and no others.
 lock | http_bridge_rpc_oversize | a message that is far too long is refused.
