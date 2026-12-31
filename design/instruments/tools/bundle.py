@@ -40,7 +40,7 @@ def bundle(source, target, fonts=False):
     own = set(re.findall(CSS, page) + re.findall(JS, page))
     inside = {p for d in docs.values() for p in re.findall(CSS, d) + re.findall(JS, d)}
     pack = UNPACK % safe(dict(shared={p: t for p, t in shared.items() if p in inside - own}, docs=docs, brand=brand))
-    page = page.replace('data-ear="../../website/ear/"', 'data-ear="ear/"').replace('data-film="../../website/film/"', 'data-film="film/"')
+    page = page.replace('data-ear="../../website/ear/"', 'data-ear="ear/"')
     page = re.sub(r'href="(brand/icon-32\.png)"', lambda m: f'href="{data(m[1])}"', page)
     page = re.sub(CSS, lambda m: f'<style data-p="{m[1]}">' + shared[m[1]] + "</style>", page)
     page = re.sub(JS, lambda m: ("<script>" + pack + "</script>\n" if m[1] == "kit/frames.js" else "") + f'<script data-p="{m[1]}">' + shared[m[1]] + "</script>", page)

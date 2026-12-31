@@ -54,6 +54,7 @@
       const seam = z < 0.03 && z > -0.02 && Math.abs(square(x, y, 0.78, 0.08)) < 0.025 ? 0.3 : 1;
       return v * seam * lerp(z > 0.235 ? 1.7 : 0.24, z > 0.235 ? 1.7 : 1, clamp(0.5 + d / soft / 2));
     });
+    if (p.cap) p.lit = p.cap; // a cap of its own colour
     blit(g.cap, g.cy - lift * CE * g.S, (v, x, y, z) => (y < -0.6 && z < 0.62 ? v * (0.62 + 0.6 * z) : v));
   };
   window.Keycap = { REST, DOWN, PLATE, CE, bake, capShape, bedShape, draw };

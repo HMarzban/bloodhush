@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>the picture for GitHub</title>
+<!-- 1280 x 640, one dot is two pixels, so that the grain still shows when the picture is small. The key is held, the voice is in the
+     window, and the name stands on the paper. Same machine as "at work" (kit/press.js). tools/card.mjs takes it. -->
+<link rel="stylesheet" href="../kit/ink.css">
+<link rel="stylesheet" href="../kit/sheet.css">
+<style>
+body::before{display:none}html,body{overflow:hidden;background:#0a0a0a;height:100%}
+#glow{position:absolute;inset:0;background:radial-gradient(46% 60% at 8% 100%,#dc1f3a30,#0000 70%),radial-gradient(60% 50% at 60% 0,#dc1f3a1c,#0000 70%)}
+#machine{position:absolute;left:0;top:-60px;width:640px;transform:scale(2);transform-origin:0 0}#machine canvas{image-rendering:pixelated}#machine p{display:none}
+.on{position:absolute;white-space:nowrap;font-variant-ligatures:none}
+#name{left:262px;top:236px;--ink:#d51d38;--red:#141210}.on svg{display:block;overflow:visible}
+#what{left:428px;top:446px;font:400 33px/44px var(--mono);color:#141210}
+#say{left:762px;top:83px;font:400 34px/44px var(--mono);color:#fff}
+</style>
+</head>
+<body>
+<div id="glow"></div><div id="machine"></div>
+<div id="say" class="on">say it out loud.</div>
+<div id="name" class="on"></div>
+<div id="what" class="on">a dictation app for Mac,<br>written in Blood.</div>
+<script src="../kit/ink.js"></script>
+<script src="../kit/key.js"></script>
+<script src="../brand/shapes.js"></script>
+<script src="../kit/word.js"></script>
+<script src="../kit/place.js"></script>
+<script src="../kit/press.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+document.fonts.ready.then(() => {
+  Word($("name"), { height: 166 });
+  const press = Press($("machine"), { down: 1.249, up: 8.028, text: 8.15, end: 10.9 }, { wide: false, rim: 14, f: 17, l: 22, x0: 58, x1: 634, post: 15, hx: 92, hw: 508, hh: 84, top: 36, rest: 48, sheet: 116, pad: 22, ty: 0, by: 0, foot: 316, fall: 0, S: 56, kx: 92, ky: 326, h: 374, wave: { y: 35, bars: 40 }, wire: [220, 342, 260, 346, 330, 338] }); press.show(6.2);
+  requestAnimationFrame(() => requestAnimationFrame(() => { document.body.dataset.ready = 1; }));
+});
+</script>
+</body>
+</html>
