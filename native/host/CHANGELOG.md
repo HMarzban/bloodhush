@@ -15,6 +15,8 @@
 
 - Windows: no crash (`0xc0000005`) when the thread that asked first for sound devices has ended. On a computer without any, COM unloaded the library that the next question jumped into.
 - Linux: opening the microphone takes 7 to 9 ms instead of 19 to 34, measured in a virtual machine.
+- Linux: a copied password keeps the mark that tells clipboard managers not to store it, when it comes back after a dictation.
+- Windows: keys that write something leave the key thread without their name, as on Linux, unless Ctrl, Alt or Win is held.
 
 ## [1.0.1] - 2027-01-01
 

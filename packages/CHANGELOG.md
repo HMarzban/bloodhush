@@ -17,6 +17,11 @@
 - `lede_core`: the live line of the floating display shows its newest words, also on the Mac.
 - `lede_core`: the first notice speaks of the language and not of a helper model.
 - `lede_core`: a chosen microphone counts at once, unless a dictation still uses another.
+- `lede_core`: the key pressed again right after letting go puts the first paste off, and both texts arrive in order.
+- `lede_core`: quitting saves a running dictation before anything can refuse. An end that the system demands is never refused.
+- `core_store`: a recording that did not finish is kept with its text so far (`unfinishedFile`, optional; older entries stay valid).
+- `core_store`, `lede_core`: the search goes through the whole history; snippets match without regard to capitals and end marks; settings that had to be made anew are told once.
+- `lede_core`: no internal error type reaches the screen.
 
 ## [1.0.1] - 2027-01-01
 

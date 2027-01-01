@@ -14,6 +14,10 @@
 - With the theme System or Light, no dark picture flashes at the start.
 - After the page was loaded again, the floating display does not show the last result once more.
 - The label of the Kinetic Orb is centred in right-to-left layout.
+- Files: a finished recording shows its text.
+- The guide keeps the keyboard inside and closes with Esc. It is ready only with a language.
+- The window and the floating display share the chosen language.
+- Style: the preview and the colour slider show what will be.
 
 ## [1.0.1] - 2027-01-01
 

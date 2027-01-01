@@ -26,6 +26,13 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Chan
 - Linux: the app runs on Ubuntu 22.04 and Debian 12. Before, it needed Ubuntu 24.04 or Debian 13.
 - **Security: the app takes its pages only from its own place.** Before, a folder `ui` in the folder it was started in won, and a stranger's page there could control the app. This was so on every system. An app opened by a double click on the Mac was not affected.
 - The first click on Stop counts, also while the live text changes.
+- **No lost words when the key is pressed again at once.** Both texts arrive, in their order.
+- Linux and Windows: logging out or shutting down saves a running dictation. A recording that was cut off stays in History as "Not finished", with its text so far.
+- Snippets work when the recognizer writes the trigger with a capital letter or a full stop.
+- The search in History looks at every entry, not only at the newest 50.
+- Errors are in plain words and say what to do. A missing language is called by its name.
+- "Test Shortcut" no longer starts a dictation.
+- When the settings file was damaged and had to be made anew, the app says so.
 - "Bloodhush did not answer in time" no longer appears while a file dialog is open.
 - The website on paper, its light theme: after a reload the drawings were too pale to see.
 
