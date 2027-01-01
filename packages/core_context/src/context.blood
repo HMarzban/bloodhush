@@ -571,12 +571,117 @@ priv fn apply_filler_removal(text: str) -> str {
     s
 }
 
+/// Small letters, each at the same byte offset as in `s`: a letter whose small form has another length stays.
+priv fn fold_case(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0u64
+    while i < s.len() {
+        let next = next_char_start(s, i)
+        let one = s[i..next].clone()
+        let low = if s.byte(i) < 128u8 { std.text.ascii_lower_str(one) } else { std.text.lower(one) }
+        out.push_str(if low.len() == one.len() { low } else { one })
+        i = next
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+/// How many letters must be put in, taken out or changed to get from one to the other.
+priv fn letters_apart(a: [std.text.Char], b: [std.text.Char]) -> u64 {
+    let row: Vec<u64> = []
+    for j in 0u64..b.len + 1u64 { row.push(j) }
+    for i in 0u64..a.len {
+        let diagonal = row[0u64]
+        row[0u64] = i + 1u64
+        for j in 0u64..b.len {
+            let above = row[j + 1u64]
+            let change = diagonal + if a[i] == b[j] { 0u64 } else { 1u64 }
+            row[j + 1u64] = std.num.min(change, std.num.min(above, row[j]) + 1u64)
+            diagonal = above
+        }
+    }
+    row[b.len]
+}
+
+priv fn letters_of(s: str) -> Vec<std.text.Char> {
+    let out: Vec<std.text.Char> = []
+    let low = fold_case(s)
+    let i: u64 = 0u64
+    while i < low.len() {
+        let c = std.text.decode_char(low, i).c
+        if is_word_scalar(c) || is_unspaced_script(c) { out.push(c) }
+        i = next_char_start(low, i)
+    }
+    out
+}
+
+/// The recognizer knows the replacements and may write one by itself, in its own capitals: "harbour" for HARBOUR.
+/// May every such word be spelled as the person typed it? Yes when both forms are nearly the same word, and when the
+/// replacement is no ordinary word (GitHub, Claude Code). No for "information technology" -> IT: "it" stays "it".
+priv fn respells(t: core_protocol.DictionaryTerm) -> bool {
+    if t.case_sensitive { return false }
+    let typed = t.replacement.trim()
+    let was_small = false
+    let i: u64 = 0u64
+    while i < typed.len() {
+        let c = std.text.decode_char(typed, i).c
+        let next = next_char_start(typed, i)
+        if !is_word_scalar(c) || (c >= 48u32 && c <= 57u32) { return true }
+        let one = typed[i..next].clone()
+        let small = fold_case(one) == one
+        if was_small && !small { return true }
+        was_small = small
+        i = next
+    }
+    let said = letters_of(t.spoken)
+    let written = letters_of(typed)
+    // Long texts are no single word, and the table of letters would grow
+    if said.len() > 64u64 || written.len() > 64u64 { return false }
+    letters_apart(said.view_of(), written.view_of()) <= std.num.max(1u64, std.num.min(said.len(), written.len()) / 4u64)
+}
+
+/// Where `what` stands next, at or after `from`; the length of `hay` when it does not.
+priv fn next_match(hay: str, what: str, from: u64, whole_word: bool) -> u64 {
+    let total = hay.len()
+    let at = from
+    while what != "" && at < total {
+        let found = try { hay.find_from(what, at)? } catch { std.NotFound {} => total }
+        if found >= total { return total }
+        if !whole_word || (word_boundary_before(hay, found) && word_boundary_after(hay, found + what.len())) { return found }
+        at = next_char_start(hay, found)
+    }
+    total
+}
+
+/// One pass for both forms: where the replacement already stands, its words are not replaced a second time.
+priv fn apply_term(text: str, folded: str, t: core_protocol.DictionaryTerm) -> Option<str> {
+    let hay = if t.case_sensitive { text.clone() } else { folded.clone() }
+    let said = if t.case_sensitive { t.spoken.clone() } else { fold_case(t.spoken) }
+    let written = if respells(t) { fold_case(t.replacement) } else { "" }
+    let total = text.len()
+    let at_said = next_match(hay, said, 0u64, t.whole_word)
+    let at_written = next_match(hay, written, 0u64, t.whole_word)
+    if at_said >= total && at_written >= total { return .None }
+    let out = std.bytes.Bytes.with_capacity(total + 16u64)
+    let pos: u64 = 0u64
+    while at_said < total || at_written < total {
+        let already = at_written <= at_said
+        out.push_str(text[pos..if already { at_written } else { at_said }])
+        out.push_str(t.replacement)
+        pos = if already { at_written + written.len() } else { at_said + said.len() }
+        if at_said < pos { at_said = next_match(hay, said, pos, t.whole_word) }
+        if at_written < pos { at_written = next_match(hay, written, pos, t.whole_word) }
+    }
+    out.push_str(text[pos..total])
+    (try out.to_str()).ok()
+}
+
 priv fn apply_dictionary(
     text: str,
     terms: [core_protocol.DictionaryTerm],
     profile_id: str,
 ) -> str {
     let s = text.clone()
+    let folded = fold_case(s)
     for t in terms {
         if t.spoken == "" { continue }
         let in_scope = match t.scope_profile_id {
@@ -584,8 +689,10 @@ priv fn apply_dictionary(
             .Some(scope) => scope == "" || scope == profile_id
         }
         if !in_scope { continue }
-        let rule = MatchRule { case_sensitive: t.case_sensitive, whole_word: t.whole_word }
-        s = replace_phrase(s, t.spoken, t.replacement, rule)
+        if apply_term(s, folded, t) is .Some(next) {
+            s = next
+            folded = fold_case(s)
+        }
     }
     s
 }

@@ -443,3 +443,21 @@ test "build_tinyasr_context_phrases caps, deduplicates, and scopes by profile" {
     assert capped[1u64] == "BloodLang"
     assert capped[63u64] == "Term61"
 }
+
+priv fn with_term(spoken: str, replacement: str, text: str) -> str {
+    let chat = match_profile(default_profiles().view_of(), "", "", "", .Some("chat"))
+    post_process(text, chat, [core_protocol.DictionaryTerm { id: "t", spoken: spoken.clone(), replacement: replacement.clone() }], [])
+}
+
+test "A term is spelled as the person typed it, also when the recognizer wrote it by itself" {
+    assert with_term("harbor", "HARBOUR", "The harbour was quiet, and the harbor too.") == "The HARBOUR was quiet, and the HARBOUR too."
+    assert with_term("harbor", "HARBOUR", "The harbourmaster slept.") == "The harbourmaster slept."
+    assert with_term("get hub", "GitHub", "It is on github now.") == "It is on GitHub now."
+    assert with_term("cloud code", "Claude Code", "Ask claude code.") == "Ask Claude Code."
+    assert with_term("мюнхен", "МЮНХЕН", "Wir sind in Мюнхен.") == "Wir sind in МЮНХЕН."
+    // Where it stands already, its words are not replaced again
+    assert with_term("weather", "Weather Report", "The weather report is late.") == "The Weather Report is late."
+    // An ordinary word that only looks like the replacement is left alone
+    assert with_term("information technology", "IT", "Give it to us.") == "Give it to us."
+    assert with_term("ms teams", "Teams", "Two teams played.") == "Two teams played."
+}
