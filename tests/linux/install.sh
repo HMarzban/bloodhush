@@ -126,7 +126,8 @@ keep
 
 # ---- remove, with the copy that the installer left ----
 mkdir -p "$HOME/.config/autostart"; touch "$HOME/.config/autostart/app.bloodhush.desktop.desktop"
-mkdir -p "$HOME/.cache/app.bloodhush.desktop/uploads"; touch "$HOME/.cache/app.bloodhush.desktop/uploads/a.wav"
+cache="$HOME/.cache/app.bloodhush.desktop"
+mkdir -p "$cache/downloads" "$cache/uploads/run-1"; echo 1 > "$cache/downloads/half.tzf"; echo sound > "$cache/uploads/run-1/a.wav"
 export GSETTINGS_BACKEND=keyfile # the settings of this HOME, without a session
 keys=org.gnome.settings-daemon.plugins.media-keys; at=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings
 has_gnome=$(gsettings list-keys $keys 2>/dev/null | grep -x custom-keybindings)
@@ -141,6 +142,15 @@ check "which are untouched" untouched
 if [ -n "$has_gnome" ]; then
   check "its key in GNOME is gone, the others stay" test "$(gsettings get $keys custom-keybindings)" = "['$at/custom0/']"
 else echo "     no GNOME here: its key is not checked"; fi
+check "a recording in the cache stays" test "$(cat "$cache/uploads/run-1/a.wav")" = sound
+check "and it says where" says "still in $cache/uploads" "$said"
+check "the rest of the cache is gone" test "$(ls "$cache")" = uploads
+# Once more, with no recording there
+rm "$cache/uploads/run-1/a.wav"
+bash "$new/install.sh" > /dev/null 2>&1
+said=$(bash "$share/bloodhush/install.sh" --uninstall 2>&1)
+check "without a recording the whole cache goes" test ! -e "$cache"
+check "and nothing is said about it" not says "recordings" "$said"
 left=$(find "$HOME" -path "$own" -prune -o \( -type f -o -type l \) -print | grep -i bloodhush)
 check "nothing else is left" test -z "$left" || echo "$left"
 exit "$failed"

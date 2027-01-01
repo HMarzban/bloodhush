@@ -77,6 +77,8 @@ Did you install 1.0.1 with its `install.sh`? Remove it before you install the `.
 
 Settings, languages and the history of your texts are in `~/.local/share/app.bloodhush.desktop`, or under `XDG_DATA_HOME` if it is set. What can be made again is in `~/.cache/app.bloodhush.desktop`. Nothing is sent anywhere.
 
+With `--ui-server`, the app works on a copy of each recording you choose and deletes it when it ends. If it was killed, the copy stays in `~/.cache/app.bloodhush.desktop/uploads`. You can delete it.
+
 ## Remove
 
 1. Press **Quit** in the menu of the icon.

@@ -8,6 +8,7 @@ config="${XDG_CONFIG_HOME:-${HOME}/.config}"
 app="${data}/bloodhush"            # the program, replaced by every update
 own="${data}/app.bloodhush.desktop" # settings, languages, history: never touched here
 id="app.bloodhush.desktop"
+cache="${XDG_CACHE_HOME:-${HOME}/.cache}/${id}"
 launcher="${data}/applications/${id}.desktop"
 command_link="${HOME}/.local/bin/bloodhush"
 
@@ -70,11 +71,20 @@ case "${1:-}" in
     forget_key
     remove_files
     rm -f "${config}/autostart/${id}.desktop"
-    rm -rf "${XDG_CACHE_HOME:-${HOME}/.cache}/${id}"
+    # Everything there can be made again, but not the copies of recordings that a killed app left
+    if [[ -n "$(find "${cache}/uploads" -type f -print -quit 2>/dev/null)" ]]; then
+      find "${cache}" -mindepth 1 -maxdepth 1 ! -name uploads -exec rm -rf {} +
+    else
+      rm -rf "${cache}"
+    fi
     refresh_menus
     say "Bloodhush is removed."
     if [[ -d "${own}" ]]; then
       say "Your settings, languages and texts are still in ${own}"
+      say "Delete that folder if you do not want them any more."
+    fi
+    if [[ -d "${cache}" ]]; then
+      say "Copies of recordings you transcribed are still in ${cache}/uploads"
       say "Delete that folder if you do not want them any more."
     fi
     exit 0
