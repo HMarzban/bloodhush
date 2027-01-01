@@ -28,6 +28,9 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Chan
 - The first click on Stop counts, also while the live text changes.
 - **No lost words when the key is pressed again at once.** Both texts arrive, in their order.
 - Linux and Windows: logging out or shutting down saves a running dictation. A recording that was cut off stays in History as "Not finished", with its text so far.
+- Linux and Windows: locking the screen ends a running dictation and keeps its text in History. The key does nothing while the screen is locked. A meeting goes on.
+- "Launch at Login" shows what the system really does, also when somebody changed it in the system settings.
+- Words you teach in Vocabulary are taken as typed. The system no longer corrects them.
 - Snippets work when the recognizer writes the trigger with a capital letter or a full stop.
 - The search in History looks at every entry, not only at the newest 50.
 - Errors are in plain words and say what to do. A missing language is called by its name.

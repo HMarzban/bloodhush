@@ -22,6 +22,8 @@
 - `core_store`: a recording that did not finish is kept with its text so far (`unfinishedFile`, optional; older entries stay valid).
 - `core_store`, `lede_core`: the search goes through the whole history; snippets match without regard to capitals and end marks; settings that had to be made anew are told once.
 - `lede_core`: no internal error type reaches the screen.
+- `lede_core`: a locked screen ends a dictation as a log-out does, with its text in History only (Linux, Windows). A meeting goes on.
+- `lede_core`: `ui.launchAtLogin` is what the system says. It is read after the start and when the window comes to the front, never during a dictation.
 
 ## [1.0.1] - 2027-01-01
 

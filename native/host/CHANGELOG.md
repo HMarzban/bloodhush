@@ -17,6 +17,9 @@
 - Linux: opening the microphone takes 7 to 9 ms instead of 19 to 34, measured in a virtual machine.
 - Linux: a copied password keeps the mark that tells clipboard managers not to store it, when it comes back after a dictation.
 - Windows: keys that write something leave the key thread without their name, as on Linux, unless Ctrl, Alt or Win is held.
+- Windows: the app's own shortcuts with Ctrl, Alt or Win do not reach the app in front. "System default" is in the list of microphones. A window remembered from a larger screen opens inside the one that is there.
+- Windows: the keys do nothing on the lock screen. Linux on X11: the same.
+- Linux: a log-out saves the running dictation also when the display server goes away first.
 
 ## [1.0.1] - 2027-01-01
 
