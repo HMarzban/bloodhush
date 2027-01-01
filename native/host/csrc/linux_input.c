@@ -586,6 +586,7 @@ typedef struct Job {
     struct Job *next;
     void (*run)(struct Job *);
     bool done;
+    bool alone; /* nobody waits for it: the thread frees it */
 } Job;
 
 static struct {
@@ -1045,6 +1046,10 @@ static void *clip_main(void *arg) {
         if (j) {
             j->run(j);
             x.flush(g_clip.x.c);
+            if (j->alone) {
+                free(j);
+                continue;
+            }
             pthread_mutex_lock(&g_clip.mu);
             j->done = true;
             pthread_cond_broadcast(&g_clip.finished);
@@ -2548,6 +2553,41 @@ static void copy_job(Job *job) {
 int32_t lede_linux_copy(const char *text) {
     PasteJob p = {.job.run = copy_job, .text = text, .rc = LEDE_ERR_UNSUPPORTED};
     return clip_do(&p.job) ? p.rc : LEDE_ERR_UNSUPPORTED;
+}
+
+static xcb_window_t clip_owner(void) {
+    xcb_get_selection_owner_reply_t *r =
+        x.get_selection_owner_reply(g_clip.x.c, x.get_selection_owner(g_clip.x.c, AT(CLIPBOARD)), NULL);
+    xcb_window_t owner = r ? r->owner : 0;
+    free(r);
+    return owner;
+}
+
+static void adopt_job(Job *job) {
+    (void)job;
+    xcb_window_t owner = clip_owner();
+    if (!owner || owner == g_clip.win) return;
+    Content *c = clip_snapshot();
+    if (c && clip_owner() == owner) clip_own(c);
+    else content_drop(c);
+}
+
+/* Something was copied in our own window. This thread takes it over: GTK serves it on the main thread, and that one waits
+ * during a paste, so the paste would ask a clipboard that cannot answer. Does not wait. */
+void lede_linux_clip_adopt(void) {
+    Job *j = calloc(1, sizeof *j);
+    if (!j) return;
+    *j = (Job){.run = adopt_job, .alone = true};
+    pthread_mutex_lock(&g_clip.mu);
+    if (clip_start_locked()) {
+        Job **p = &g_clip.first;
+        while (*p) p = &(*p)->next;
+        *p = j;
+        j = NULL;
+        wake_fd(g_clip.fd);
+    }
+    pthread_mutex_unlock(&g_clip.mu);
+    free(j);
 }
 
 /* The app in front: 1 when somebody told. */

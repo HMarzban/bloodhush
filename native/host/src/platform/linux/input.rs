@@ -25,6 +25,8 @@ unsafe extern "C" {
     fn lede_linux_paste_ask(parent: core::ffi::c_ulong) -> i32;
     fn lede_linux_paste(text: *const c_char, restore_delay_ms: u32, flags: u32) -> i32;
     fn lede_linux_copy(text: *const c_char) -> i32;
+    #[cfg(test)]
+    fn lede_linux_clip_adopt();
     fn lede_linux_front_app(app: *mut c_char, name: *mut c_char, title: *mut c_char, each: usize, pid: *mut u32) -> i32;
     fn lede_linux_input_data_dir(path: *const c_char);
     fn lede_linux_input_shutdown();
@@ -551,13 +553,14 @@ w.connect("focus-in-event", lambda *a: print("ready", flush=True))
 w.show_all(); Gtk.selection_owner_set(w, Gdk.SELECTION_CLIPBOARD, 0); Gtk.main()
 "#;
 
-    /// Prints what the clipboard says about keeping its text.
-    const HINT: &str = r#"
+    /// Prints the text on the clipboard, and what it says about keeping it.
+    const CLIPBOARD: &str = r#"
 import gi
 gi.require_version("Gtk", "3.0"); gi.require_version("Gdk", "3.0")
 from gi.repository import Gtk, Gdk
-told = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).wait_for_contents(Gdk.Atom.intern("x-kde-passwordManagerHint", False))
-print(told.get_data().decode() if told else "nothing")
+clip = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+told = clip.wait_for_contents(Gdk.Atom.intern("x-kde-passwordManagerHint", False))
+print(clip.wait_for_text(), told.get_data().decode() if told else "no hint")
 "#;
 
     fn until(what: &str, mut is: impl FnMut() -> bool) {
@@ -611,10 +614,18 @@ print(told.get_data().decode() if told else "nothing")
         thread::sleep(Duration::from_millis(300));
         press("key ctrl+a ctrl+v");
         until("the old clipboard", || *text.lock().unwrap() == "older");
-        let hint = Command::new("python3").args(["-I", "-c", HINT]).stderr(Stdio::null()).output().unwrap();
-        assert_eq!(String::from_utf8_lossy(&hint.stdout), "secret\n", "a password is still marked as one");
+        let clipboard = || {
+            let out = Command::new("python3").args(["-I", "-c", CLIPBOARD]).stderr(Stdio::null()).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        assert_eq!(clipboard(), "older secret", "a password is still marked as one");
+        press("key ctrl+a x ctrl+a ctrl+c");
+        until("a copy in the field", || clipboard() == "x no hint");
+        unsafe { lede_linux_clip_adopt() };
+        thread::sleep(Duration::from_millis(300));
         field.kill().unwrap();
         field.wait().unwrap();
+        assert_eq!(clipboard(), "x no hint", "taken over, so it outlives its owner");
 
         until("no window in front", || unsafe {
             let mut out = [[0 as c_char; 256]; 3];

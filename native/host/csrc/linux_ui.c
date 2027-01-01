@@ -48,10 +48,10 @@ const uint8_t *lede_internal_icon(int32_t index, size_t *len_out);
     X(gdk_set_allowed_backends) X(gdk_set_program_class) X(gdk_rgba_parse) X(gdk_display_get_default) \
     X(gdk_display_get_default_seat) X(gdk_seat_get_pointer) X(gdk_device_get_position) X(gdk_display_get_monitor_at_point) X(gdk_display_get_monitor_at_window) \
     X(gdk_monitor_get_geometry) X(gdk_monitor_get_workarea) X(gdk_screen_get_default) X(gdk_screen_get_rgba_visual) \
-    X(gdk_window_get_state) X(gdk_property_change) X(gdk_window_raise) X(gdk_window_move_resize) X(gdk_atom_intern_static_string) \
+    X(gdk_window_get_state) X(gdk_property_change) X(gdk_window_raise) X(gdk_window_move_resize) X(gdk_atom_intern_static_string) X(gdk_selection_owner_get) \
     X(gdk_drag_context_list_targets) X(gdk_drag_status) X(gdk_pixbuf_new_from_stream) \
     /* GTK */ \
-    X(gtk_disable_setlocale) X(gtk_init_check) X(gtk_window_new) X(gtk_window_set_title) X(gtk_window_set_default_size) \
+    X(gtk_disable_setlocale) X(gtk_init_check) X(gtk_clipboard_get) X(gtk_window_new) X(gtk_window_set_title) X(gtk_window_set_default_size) \
     X(gtk_window_set_geometry_hints) X(gtk_window_set_position) X(gtk_window_set_icon_list) X(gtk_window_set_startup_id) \
     X(gtk_window_present_with_time) X(gtk_window_deiconify) X(gtk_window_iconify) X(gtk_window_maximize) \
     X(gtk_window_unmaximize) X(gtk_window_begin_move_drag) X(gtk_window_move) X(gtk_window_resize) X(gtk_widget_get_allocated_width) X(gtk_widget_get_allocated_height) X(gtk_window_get_position) \
@@ -702,6 +702,11 @@ static gboolean lede_on_state(GtkWidget *window, GdkEventWindowState *event, gpo
     return FALSE;
 }
 
+static void lede_on_copy(GtkClipboard *clipboard, GdkEvent *event, gpointer data) {
+    (void)clipboard; (void)event; (void)data;
+    if (G.gdk_selection_owner_get(G.gdk_atom_intern_static_string("CLIPBOARD"))) lede_linux_clip_adopt(); /* one of our windows */
+}
+
 int32_t lede_linux_open_studio(void *queues, const char *ui_dir, int32_t width, int32_t height, const char *title,
                                const char *startup_id) {
     if (lede_linux_gtk_ready() != LEDE_UI_READY) return LEDE_ERR_UNSUPPORTED;
@@ -741,6 +746,7 @@ int32_t lede_linux_open_studio(void *queues, const char *ui_dir, int32_t width, 
         LEDE_ON(window, "notify::scale-factor", lede_on_screen);
         LEDE_ON(G.gdk_screen_get_default(), "monitors-changed", lede_on_screen);
         LEDE_ON(G.gdk_screen_get_default(), "size-changed", lede_on_screen);
+        LEDE_ON(G.gtk_clipboard_get(G.gdk_atom_intern_static_string("CLIPBOARD")), "owner-change", lede_on_copy);
         LEDE_ON(g_studio.page, "drag-motion", lede_on_drag_motion);
         LEDE_ON(g_studio.page, "drag-leave", lede_on_drag_leave);
         LEDE_ON(g_studio.page, "drag-drop", lede_on_drag_drop);

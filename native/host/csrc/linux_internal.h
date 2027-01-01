@@ -35,3 +35,6 @@ void *lede_linux_symbol(const char *name);
 void lede_linux_wake(void);
 /* The XID of the Studio window, or 0. The display (HUD) is not managed by the window manager and never has the focus. */
 unsigned long lede_linux_own_window(void);
+
+/* Implemented in linux_input.c. Something was copied in a window of ours: takes the clipboard over from GTK. */
+void lede_linux_clip_adopt(void);
