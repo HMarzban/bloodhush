@@ -359,18 +359,19 @@ test "Single-instance try_lock_path enforces contention and allows re-acquisitio
     }
 }
 
-test "The port of the browser page is kept for the next start, and a damaged file is ignored" {
-    provide { std.sys.MemFs } {
-        std.sys.Fs.make_dir_all("/data")?
-        assert read_ui_port("/data") is .None
-        save_ui_port("/data", 43117u16)?
-        assert read_ui_port("/data") == .Some(43117u16)
-        let damaged: Vec<str> = ["", "http://evil", "80", "70000", "-1"]
-        for text in damaged {
-            std.sys.Fs.write("/data/ui.port", std.bytes.of_str(text))?
-            assert read_ui_port("/data") is .None
-        }
-    }
+test "--toggle and --quit are commands for the running app" {
+    assert parse_args(["--toggle"]) == CliMode.Toggle { ui_dir: .None }
+    assert parse_args(["--toggle", "--ui-dir", "x"]) == CliMode.Toggle { ui_dir: .Some("x") }
+    assert parse_args(["--quit"]) == CliMode.Quit
+    assert parse_args(["--toggle", "--quit"]) is CliMode.Invalid { .. }
+    assert parse_args(["--doctor", "--toggle"]) is CliMode.Invalid { .. }
+}
+
+test "Without a window the message says what to do and names no browser" {
+    let text = no_window_message(-7i32)
+    assert text.contains("-7")
+    assert text.contains("desktop session")
+    assert !text.contains("http") && !text.contains("browser")
 }
 
 test "First start under the new name moves the old data folder once, and never over a new one" {
@@ -409,9 +410,30 @@ test "split_cli_context_phrases handles comma-separated phrases vs plain text" {
     assert plain.len() == 0u64
 }
 
-/// The window system of a test: Quit from the menu bar (command) or Cmd+Q (return code), and what was shown.
-layer QuitShim: host_ffi.LiveShimCtrl {
-    let tray: std.sync.Shared<std.sync.Mutex<bool>> = std.sync.Shared.new_mutex(true)
+/// The commands that wait for the main loop, and how often a second start must knock before somebody answers.
+pub service ShimScript {
+    fn queue(id: u32, at_ms: u64)
+    fn answer_after(tries: u32, otherwise: i32)
+    fn sent() -> Vec<u32>
+    fn studio_shown() -> u32
+}
+
+priv struct ShimScriptState {
+    queue: Vec<host_ffi.TrayCommand> = []
+    tries_left: u32 = 0u32
+    refusal: i32 = 0i32
+    sent: Vec<u32> = []
+    shown: u32 = 0u32
+}
+
+/// The window system of a test: commands of the tray (queue) or Cmd+Q (return code), and what was shown.
+layer ScriptShim: host_ffi.LiveShimCtrl, ShimScript {
+    let state: std.sync.Shared<std.sync.Mutex<ShimScriptState>> = std.sync.Shared.new_mutex(ShimScriptState {})
+
+    fn queue(id: u32, at_ms: u64) { state.with_mutex { mut st => st.queue.push(host_ffi.TrayCommand { id, at_ms }) } }
+    fn answer_after(tries: u32, otherwise: i32) { state.with_mutex { mut st => st.tries_left = tries; st.refusal = otherwise } }
+    fn sent() -> Vec<u32> { state.with_mutex { mut st => st.sent.clone() } }
+    fn studio_shown() -> u32 { state.with_mutex { mut st => st.shown } }
 
     fn init_shim(app_id: str, ui_dir: str) -> bool { true }
     fn prewarm() {}
@@ -421,36 +443,89 @@ layer QuitShim: host_ffi.LiveShimCtrl {
     fn monotonic_ms() -> u64 { 0u64 }
     fn pump_events(timeout_ms: u32) -> i32 { if timeout_ms == 1u32 { 1i32 } else { 0i32 } }
     fn poll_ipc_json() -> Option<str> { .None }
-    fn poll_tray_cmd() -> Option<u32> {
-        let quit = tray.with_mutex { mut waits => std.mem.replace(mut waits, false) }
-        if quit { .Some(host_ffi.LEDE_TRAY_CMD_QUIT) } else { .None }
+    fn poll_tray_cmd() -> Option<host_ffi.TrayCommand> {
+        state.with_mutex { mut st => (try st.queue.remove(0u64)).ok() }
     }
     fn create_studio_window(width: i32, height: i32, title: str) -> i32 { 0i32 }
-    fn show_studio(visible: bool) -> i32 { 0i32 }
+    fn show_studio(visible: bool) -> i32 { state.with_mutex { mut st => st.shown += 1u32 }; 0i32 }
     fn create_hud_window(x: i32, y: i32, width: i32, height: i32) -> i32 { 0i32 }
     fn set_hud(visible: bool, click_through: bool, x: i32, y: i32, width: i32, height: i32) -> i32 { 0i32 }
     fn tray_init(tooltip: str) -> i32 { 0i32 }
     fn http_start(port_hint: u16) -> Option<u16> { .None }
     fn http_stop() {}
     fn http_respond(json_payload: str) -> bool { false }
-    fn open_url(url: str) -> bool { false }
+    fn control_send(cmd_id: u32) -> i32 {
+        state.with_mutex { mut st =>
+            if st.tries_left > 0u32 {
+                st.tries_left -= 1u32
+                return st.refusal
+            }
+            st.sent.push(cmd_id)
+            host_ffi.LEDE_OK
+        }
+    }
     fn download_start_to_path(url: str, dest_path: str, expected_sha256: Option<str>) -> Option<u64> { .None }
     fn download_poll_raw(job_id: u64) -> host_ffi.LedeDownloadStatusC { host_ffi.LedeDownloadStatusC {} }
 }
 
 test "Quit from the menu bar and Cmd+Q save the running dictation before the app ends" {
     for by_key in [false, true] {
-        provide { std.sys.MemFs, std.sys.Clock.Fixed, lede_core.AsrEngine.Fake, lede_core.DesktopHost.Fake, QuitShim } {
+        provide { std.sys.MemFs, std.sys.Clock.Fixed, lede_core.AsrEngine.Fake, lede_core.DesktopHost.Fake, ScriptShim } {
             std.sys.Fs.make_dir_all("/bloodhush-app-data/models")?
             std.sys.Fs.write("/bloodhush-app-data/models/en-ru-uk.tzf", std.bytes.of_str("TZF"))?
             std.sys.Fs.write("/bloodhush-app-data/models/silero_vad.onnx", std.bytes.of_str("VAD"))?
             let ctrl = lede_core.LedeController.init()?
-            if by_key { assert host_ffi.LiveShimCtrl.poll_tray_cmd() is .Some(_) }
+            if !by_key { ShimScript.queue(host_ffi.LEDE_TRAY_CMD_QUIT, 0u64) }
             lede_core.FakeAsrCtrl.set_next_final_text("keep this text")
             let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
-            assert serve_events(mut ctrl, if by_key { 1u32 } else { 0u32 }, false, "") is .None
+            assert serve_events(mut ctrl, if by_key { 1u32 } else { 0u32 }) is .None
             let saved = core_store.load_history_fs("/bloodhush-app-data").records
             assert saved.len() == 1u64
         }
+    }
+}
+
+test "The commands of the tray, the desktop's shortcut and a second start reach the dictation" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, lede_core.AsrEngine.Fake, lede_core.DesktopHost.Fake, ScriptShim } {
+        std.sys.Fs.make_dir_all("/bloodhush-app-data/models")?
+        std.sys.Fs.write("/bloodhush-app-data/models/en-ru-uk.tzf", std.bytes.of_str("TZF"))?
+        std.sys.Fs.write("/bloodhush-app-data/models/silero_vad.onnx", std.bytes.of_str("VAD"))?
+        let ctrl = lede_core.LedeController.init()?
+
+        ShimScript.queue(host_ffi.LEDE_TRAY_CMD_OPEN_STUDIO, 0u64)
+        assert serve_events(mut ctrl, 0u32) is .Some(_)
+        assert ShimScript.studio_shown() == 1u32
+
+        ShimScript.queue(host_ffi.LEDE_TRAY_CMD_TOGGLE_DICTATION, 0u64)
+        assert serve_events(mut ctrl, 0u32) is .Some(_)
+        assert lede_core.FakeHostCtrl.audio_running()
+        ShimScript.queue(host_ffi.LEDE_TRAY_CMD_TOGGLE_DICTATION, 0u64)
+        assert serve_events(mut ctrl, 0u32) is .Some(_)
+        assert !lede_core.FakeHostCtrl.audio_running()
+        assert lede_core.FakeHostCtrl.injected_texts().len() == 1u64
+
+        // Both halves of a hold wait together, because opening the microphone took long. Their own times count.
+        ShimScript.queue(host_ffi.LEDE_TRAY_CMD_DICTATE_DOWN, 5_000u64)
+        ShimScript.queue(host_ffi.LEDE_TRAY_CMD_DICTATE_UP, 7_000u64)
+        assert serve_events(mut ctrl, 0u32) is .Some(_)
+        assert lede_core.FakeHostCtrl.injected_texts().len() == 2u64
+
+        // And a tap stays a tap
+        ShimScript.queue(host_ffi.LEDE_TRAY_CMD_DICTATE_DOWN, 9_000u64)
+        ShimScript.queue(host_ffi.LEDE_TRAY_CMD_DICTATE_UP, 9_080u64)
+        assert serve_events(mut ctrl, 0u32) is .Some(_)
+        assert lede_core.FakeHostCtrl.audio_running()
+    }
+}
+
+test "A second start waits for an app that is just starting, and not for a system without this way" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ScriptShim } {
+        ShimScript.answer_after(2u32, host_ffi.LEDE_ERR_DEVICE_UNAVAIL)
+        assert hand_over(host_ffi.LEDE_TRAY_CMD_OPEN_STUDIO, 5u32) == host_ffi.LEDE_OK
+        assert ShimScript.sent() == [host_ffi.LEDE_TRAY_CMD_OPEN_STUDIO]
+        ShimScript.answer_after(9u32, host_ffi.LEDE_ERR_DEVICE_UNAVAIL)
+        assert hand_over(host_ffi.LEDE_TRAY_CMD_OPEN_STUDIO, 1u32) == host_ffi.LEDE_ERR_DEVICE_UNAVAIL
+        ShimScript.answer_after(1u32, host_ffi.LEDE_ERR_UNSUPPORTED)
+        assert hand_over(host_ffi.LEDE_TRAY_CMD_OPEN_STUDIO, 5u32) == host_ffi.LEDE_ERR_UNSUPPORTED
     }
 }

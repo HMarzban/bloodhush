@@ -85,6 +85,13 @@ pub struct ShortcutKeyEvent {
 }
 
 @derive(std.Json, Eq, Show)
+pub struct KeyModeChangedEvent {
+    @std.Json(rename_all: "camelCase") pub key_mode: core_protocol.KeyMode
+    pub key_label: str
+    pub global_shortcuts: bool
+}
+
+@derive(std.Json, Eq, Show)
 pub struct UiPrefsChangedEvent {
     pub ui: core_protocol.UiPreferences
 }
@@ -462,6 +469,8 @@ pub struct LedeController {
     pub fsm: core_shortcuts.ShortcutFsm
     pub permissions: core_protocol.PermissionsSnapshot
     priv has_pasted: bool = false
+    pub key_mode: core_protocol.KeyMode = core_protocol.KeyMode.None
+    pub key_label: str = ""
     pub dictation: core_protocol.DictationSnapshot
     pub models: core_protocol.ModelsSnapshot
     pub audio: core_protocol.AudioSnapshot
@@ -810,6 +819,8 @@ pub fn LedeController.hydrate(mut ctrl: LedeController) needs { DesktopHost } {
     if ctrl.hydrated { return }
     ctrl.hydrated = true
     ctrl.permissions = DesktopHost.permissions_status()
+    ctrl.key_mode = DesktopHost.key_mode()
+    ctrl.key_label = desktop_key_label(ctrl.key_mode)
     ctrl.audio.system_audio_supported = !(ctrl.permissions.system_audio is core_protocol.PermissionState.Unsupported)
     ctrl.audio.mic_devices = DesktopHost.list_audio_devices()
 
@@ -1012,7 +1023,9 @@ pub fn LedeController.snapshot(ctrl: LedeController) -> core_protocol.AppStateSn
         audio: ctrl.audio.clone()
         supported_media_extensions: core_protocol.supported_media_extensions_for_platform(ctrl.platform)
         native_earcons: ctrl.platform is core_protocol.Platform.Macos
-        global_shortcuts: core_protocol.has_global_shortcuts(ctrl.platform)
+        global_shortcuts: core_protocol.has_global_shortcuts(ctrl.key_mode)
+        key_mode: ctrl.key_mode
+        key_label: ctrl.key_label.clone()
         has_pasted: ctrl.has_pasted
     }
 }
@@ -2837,8 +2850,7 @@ priv fn dispatch_rpc(
         }
 
         "shortcut.openWaylandPortal" => {
-            let aid = j_str(params, "actionId") ?? "dictate.primary"
-            let ok = DesktopHost.open_wayland_portal(aid)
+            let ok = DesktopHost.setup_desktop_key()
             let ob = new_obj()
             ob.push("ok", std.json.Value.Bool { value: ok })
             core_protocol.RpcResponse.ok(move id, ob.finish())
@@ -3413,6 +3425,7 @@ pub fn LedeController.tick(
     ctrl.hydrate()
     tick_permissions(mut ctrl, now_ms)
     rearm_keys_when_free(mut ctrl)
+    tick_key_mode(mut ctrl, now_ms)
     tick_hud_auto_hide(mut ctrl, now_ms)
     tick_active_app(mut ctrl, now_ms)
     tick_key_events(mut ctrl, now_ms)
@@ -3520,6 +3533,64 @@ priv fn tick_hud_auto_hide(mut ctrl: LedeController, now_ms: u64) needs { Deskto
     }
 }
 
+/// The label of the desktop's own shortcut. With `Raw` the app's bindings say what the key is.
+priv fn desktop_key_label(mode: core_protocol.KeyMode) -> str needs { DesktopHost } {
+    if mode is core_protocol.KeyMode.DesktopHold || mode is core_protocol.KeyMode.DesktopToggle {
+        DesktopHost.key_label()
+    } else {
+        ""
+    }
+}
+
+/// The person can allow, change or take back the shortcut in the desktop's settings at any time.
+priv fn tick_key_mode(mut ctrl: LedeController, now_ms: u64) needs { std.sys.Fs, std.sys.Clock, DesktopHost, AsrEngine } {
+    // While a new shortcut is recorded the listener is off on purpose
+    if ctrl.fsm.capturing { return }
+    let mode = DesktopHost.key_mode()
+    // Nobody changes the keys in the middle of a dictation, and this runs every 16 ms then
+    let label = if ctrl.dictating && mode == ctrl.key_mode { ctrl.key_label.clone() } else { desktop_key_label(mode) }
+    if mode == ctrl.key_mode && label == ctrl.key_label { return }
+    let held_by_desktop = ctrl.key_mode is core_protocol.KeyMode.DesktopHold
+    ctrl.key_mode = mode
+    ctrl.key_label = label.clone()
+    emit_notif<KeyModeChangedEvent>("shortcut.key_mode_changed", KeyModeChangedEvent {
+        key_mode: mode
+        key_label: label
+        global_shortcuts: core_protocol.has_global_shortcuts(mode)
+    })
+    if held_by_desktop && !(mode is core_protocol.KeyMode.DesktopHold) {
+        let action = ctrl.fsm.release_desktop_key()
+        run_key_action(mut ctrl, move action, now_ms)
+    }
+}
+
+/// The desktop's shortcut went down or up. `at_ms` is when that happened, not when the app got to read it: opening the
+/// microphone can take longer than a tap.
+pub fn LedeController.desktop_key(
+    mut ctrl: LedeController,
+    is_down: bool,
+    at_ms: u64,
+    now_ms: u64,
+) needs { std.sys.Fs, std.sys.Clock, DesktopHost, AsrEngine } {
+    ctrl.hydrate()
+    let action = ctrl.fsm.on_desktop_key(is_down, at_ms)
+    run_key_action(mut ctrl, move action, now_ms)
+}
+
+/// Start, or stop and insert: the tray's Dictate and `bloodhush --toggle`.
+pub fn LedeController.toggle_dictation(
+    mut ctrl: LedeController,
+    now_ms: u64,
+) needs { std.sys.Fs, std.sys.Clock, DesktopHost, AsrEngine } {
+    ctrl.hydrate()
+    if ctrl.dictating {
+        let _ = stop_dictation_internal(mut ctrl, true, false, now_ms)
+    } else if ctrl.pending_rewrite is .None {
+        ctrl.fsm.reset_session()
+        let _ = start_dictation_internal(mut ctrl, "mic", .None, now_ms)
+    }
+}
+
 priv fn tick_key_events(
     mut ctrl: LedeController,
     now_ms: u64,
@@ -3531,45 +3602,53 @@ priv fn tick_key_events(
             continue
         }
         let action = ctrl.fsm.on_key(ev)
-        match move action {
-            core_shortcuts.FsmAction.None => {}
-            core_shortcuts.FsmAction.PromoteToToggle => {}
-            core_shortcuts.FsmAction.CapturedKey { is_down, key_code, active_keys } => {
-                let elapsed = if now_ms >= ctrl.capture_start_ms { now_ms - ctrl.capture_start_ms } else { 0u64 }
-                emit_notif<ShortcutKeyEvent>("shortcut.key_event", ShortcutKeyEvent {
-                    event_type: if is_down { "down" } else { "up" }
-                    key_code: key_code.clone()
-                    glyph: glyph_for_key(key_code)
-                    active_keys: active_keys.clone()
-                    elapsed_ms: elapsed
-                })
-                if is_down && active_keys.len() > 0u64 {
-                    let mode = if active_keys.len() == 1u64 {
-                        core_protocol.TriggerMode.Hybrid
-                    } else {
-                        core_protocol.TriggerMode.Chord
-                    }
-                    let report = core_shortcuts.check_conflict(
-                        ctrl.platform,
-                        active_keys.view_of(),
-                        mode,
-                        DesktopHost.has_altgr_layout(),
-                    )
-                    emit_notif<core_protocol.ConflictReport>("shortcut.conflict_report", report)
+        run_key_action(mut ctrl, move action, now_ms)
+    }
+}
+
+priv fn run_key_action(
+    mut ctrl: LedeController,
+    move action: core_shortcuts.FsmAction,
+    now_ms: u64,
+) needs { std.sys.Fs, std.sys.Clock, DesktopHost, AsrEngine } {
+    match move action {
+        core_shortcuts.FsmAction.None => {}
+        core_shortcuts.FsmAction.PromoteToToggle => {}
+        core_shortcuts.FsmAction.CapturedKey { is_down, key_code, active_keys } => {
+            let elapsed = if now_ms >= ctrl.capture_start_ms { now_ms - ctrl.capture_start_ms } else { 0u64 }
+            emit_notif<ShortcutKeyEvent>("shortcut.key_event", ShortcutKeyEvent {
+                event_type: if is_down { "down" } else { "up" }
+                key_code: key_code.clone()
+                glyph: glyph_for_key(key_code)
+                active_keys: active_keys.clone()
+                elapsed_ms: elapsed
+            })
+            if is_down && active_keys.len() > 0u64 {
+                let mode = if active_keys.len() == 1u64 {
+                    core_protocol.TriggerMode.Hybrid
+                } else {
+                    core_protocol.TriggerMode.Chord
                 }
+                let report = core_shortcuts.check_conflict(
+                    ctrl.platform,
+                    active_keys.view_of(),
+                    mode,
+                    DesktopHost.has_altgr_layout(),
+                )
+                emit_notif<core_protocol.ConflictReport>("shortcut.conflict_report", report)
             }
-            core_shortcuts.FsmAction.StartDictation { .. } => {
-                let _ = start_dictation_internal(mut ctrl, "mic", .None, now_ms)
-            }
-            core_shortcuts.FsmAction.CommitDictation { send_return } => {
-                let _ = stop_dictation_internal(mut ctrl, true, send_return, now_ms)
-            }
-            core_shortcuts.FsmAction.CancelDictation => {
-                let _ = stop_dictation_internal(mut ctrl, false, false, now_ms)
-            }
-            core_shortcuts.FsmAction.FireAction { action_id } => {
-                handle_hotkey_action(mut ctrl, action_id, now_ms)
-            }
+        }
+        core_shortcuts.FsmAction.StartDictation { .. } => {
+            let _ = start_dictation_internal(mut ctrl, "mic", .None, now_ms)
+        }
+        core_shortcuts.FsmAction.CommitDictation { send_return } => {
+            let _ = stop_dictation_internal(mut ctrl, true, send_return, now_ms)
+        }
+        core_shortcuts.FsmAction.CancelDictation => {
+            let _ = stop_dictation_internal(mut ctrl, false, false, now_ms)
+        }
+        core_shortcuts.FsmAction.FireAction { action_id } => {
+            handle_hotkey_action(mut ctrl, action_id, now_ms)
         }
     }
 }

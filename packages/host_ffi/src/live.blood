@@ -262,6 +262,13 @@ pub fn doctor_host_snapshot() -> DoctorHostSnapshot needs { HostRaw } {
     }
 }
 
+/// A command of the tray, the desktop or a second start, and when it came (ms, only good for differences).
+@derive(Eq, Copy, Show)
+pub struct TrayCommand {
+    pub id: u32
+    pub at_ms: u64
+}
+
 pub service LiveShimCtrl {
     fn init_shim(app_id: str, ui_dir: str) -> bool
     fn prewarm()
@@ -271,7 +278,7 @@ pub service LiveShimCtrl {
     fn monotonic_ms() -> u64
     fn pump_events(timeout_ms: u32) -> i32
     fn poll_ipc_json() -> Option<str>
-    fn poll_tray_cmd() -> Option<u32>
+    fn poll_tray_cmd() -> Option<TrayCommand>
     fn create_studio_window(width: i32, height: i32, title: str) -> i32
     fn show_studio(visible: bool) -> i32
     fn create_hud_window(x: i32, y: i32, width: i32, height: i32) -> i32
@@ -280,7 +287,8 @@ pub service LiveShimCtrl {
     fn http_start(port_hint: u16) -> Option<u16>
     fn http_stop()
     fn http_respond(json_payload: str) -> bool
-    fn open_url(url: str) -> bool
+    /// Hands a command to the copy of the app that already runs. Needs no `init_shim` and no display.
+    fn control_send(cmd_id: u32) -> i32
     fn download_start_to_path(url: str, dest_path: str, expected_sha256: Option<str>) -> Option<u64>
     fn download_poll_raw(job_id: u64) -> LedeDownloadStatusC
 }
@@ -292,6 +300,17 @@ priv fn map_perm_state(code: i32) -> core_protocol.PermissionState {
         LEDE_PERM_NOT_REQUIRED => core_protocol.PermissionState.NotRequired
         LEDE_PERM_CHOSEN_APPS => core_protocol.PermissionState.ChosenApps
         _ => core_protocol.PermissionState.NotDetermined
+    }
+}
+
+/// An unknown or failed answer is "nobody listens": the page then offers the button, which always works.
+pub fn key_mode_from_code(code: i32) -> core_protocol.KeyMode {
+    match code {
+        LEDE_KEYS_RAW => core_protocol.KeyMode.Raw
+        LEDE_KEYS_DESKTOP_HOLD => core_protocol.KeyMode.DesktopHold
+        LEDE_KEYS_DESKTOP_TOGGLE => core_protocol.KeyMode.DesktopToggle
+        LEDE_KEYS_DESKTOP_SETUP => core_protocol.KeyMode.DesktopSetup
+        _ => core_protocol.KeyMode.None
     }
 }
 
@@ -366,11 +385,12 @@ pub layer DesktopHost.Live: lede_core.DesktopHost, LiveShimCtrl needs { HostRaw,
         res
     }
 
-    fn poll_tray_cmd() -> Option<u32> {
+    fn poll_tray_cmd() -> Option<TrayCommand> {
         let .Some(ctx) = state.with_mutex { mut st => st.ctx } else { return .None }
-        let cmd: u32 = 0u32
-        let rc = HostRaw.shim_tray_poll_command(ctx, mut cmd)
-        if rc == 1i32 { .Some(cmd) } else { .None }
+        let id: u32 = 0u32
+        let at_ms: u64 = 0u64
+        let rc = HostRaw.shim_tray_poll_command(ctx, mut id, mut at_ms)
+        if rc == 1i32 { .Some(TrayCommand { id, at_ms }) } else { .None }
     }
 
     fn create_studio_window(width: i32, height: i32, title: str) -> i32 {
@@ -434,11 +454,8 @@ pub layer DesktopHost.Live: lede_core.DesktopHost, LiveShimCtrl needs { HostRaw,
         }
     }
 
-    fn open_url(url: str) -> bool {
-        provide { std.mem.Arena } {
-            let c_url = std.ffi.CStr.from_str(url) catch { std.Malformed { .. } => return false }
-            HostRaw.shim_open_url(c_url) == LEDE_OK
-        }
+    fn control_send(cmd_id: u32) -> i32 {
+        HostRaw.shim_control_send(cmd_id)
     }
 
     fn download_start_to_path(url: str, dest_path: str, expected_sha256: Option<str>) -> Option<u64> {
@@ -643,8 +660,20 @@ pub layer DesktopHost.Live: lede_core.DesktopHost, LiveShimCtrl needs { HostRaw,
         out
     }
 
-    fn open_wayland_portal(_action_id: str) -> bool {
-        false
+    fn key_mode() -> core_protocol.KeyMode {
+        with_ctx(state, move core_protocol.KeyMode.None) { ctx => key_mode_from_code(HostRaw.shim_key_mode(ctx)) }
+    }
+
+    fn key_label() -> str {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else { return "" }
+        let buf = Vec.filled<u8>(128u64, 0u8)
+        let rc = HostRaw.shim_key_label(ctx, mut buf)
+        if rc <= 0i32 { return "" }
+        cbuf_to_str(buf.view_of(), rc.to_u64())
+    }
+
+    fn setup_desktop_key() -> bool {
+        with_ctx(state, move false) { ctx => HostRaw.shim_key_setup(ctx) == LEDE_OK }
     }
 
     fn inject_text(text: str, mode: core_protocol.InjectionMode, restore_delay_ms: u32, keep_on_clipboard: bool) -> lede_core.InjectOutcome {

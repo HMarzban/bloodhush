@@ -175,3 +175,64 @@ test "All 11 default per-action bindings exist across every platform" {
     assert wayland[10u64].keys == ["MetaLeft", "ShiftLeft", "KeyL"]
     assert wayland[10u64].portal_managed
 }
+
+priv fn desktop_fsm(mode: core_protocol.TriggerMode) -> ShortcutFsm {
+    let bindings = default_bindings(core_protocol.Platform.LinuxWayland, false)
+    bindings[0u64].mode = mode
+    ShortcutFsm.new(move bindings)
+}
+
+test "The desktop's key: hold to talk, or tap to go on and tap to stop" {
+    for mode in [core_protocol.TriggerMode.Hybrid, core_protocol.TriggerMode.Chord, core_protocol.TriggerMode.DoubleTap] {
+        let fsm = desktop_fsm(mode)
+        assert fsm.on_desktop_key(true, 1_000u64) is FsmAction.StartDictation { .. }
+        // A held key may repeat, on some desktops every 30 ms
+        assert fsm.on_desktop_key(true, 1_500u64) is FsmAction.None
+        assert fsm.on_desktop_key(true, 1_530u64) is FsmAction.None
+        assert fsm.on_desktop_key(false, 1_900u64) == FsmAction.CommitDictation { send_return: false }
+        assert fsm.on_desktop_key(false, 1_950u64) is FsmAction.None
+
+        assert fsm.on_desktop_key(true, 3_000u64) is FsmAction.StartDictation { .. }
+        assert fsm.on_desktop_key(false, 3_090u64) is FsmAction.PromoteToToggle
+        assert fsm.on_desktop_key(true, 9_000u64) == FsmAction.CommitDictation { send_return: false }
+        assert fsm.on_desktop_key(false, 9_090u64) is FsmAction.None
+        assert fsm.session is ActiveSessionState.Idle
+        assert fsm.active_keys.len() == 0u64
+    }
+}
+
+test "An up of the desktop's key that never comes: the next press ends the recording, and holding it starts nothing" {
+    let fsm = desktop_fsm(core_protocol.TriggerMode.Hybrid)
+    assert fsm.on_desktop_key(true, 1_000u64) is FsmAction.StartDictation { .. }
+    assert fsm.on_desktop_key(true, 20_000u64) == FsmAction.CommitDictation { send_return: false }
+    fsm.reset_session()
+    assert fsm.on_desktop_key(true, 20_030u64) is FsmAction.None
+    assert fsm.on_desktop_key(false, 20_100u64) is FsmAction.None
+
+    // The recording was ended with the button meanwhile: the next press is the start of a new one
+    assert fsm.on_desktop_key(true, 30_000u64) is FsmAction.StartDictation { .. }
+    fsm.reset_session()
+    assert fsm.on_desktop_key(true, 30_030u64) is FsmAction.None
+    assert fsm.on_desktop_key(true, 50_000u64) is FsmAction.StartDictation { .. }
+}
+
+test "The desktop's key keeps hold only and press only, and nothing is lost when the desktop takes it back" {
+    let hold = desktop_fsm(core_protocol.TriggerMode.Hold)
+    assert hold.on_desktop_key(true, 1_000u64) is FsmAction.StartDictation { .. }
+    assert hold.on_desktop_key(false, 1_050u64) is FsmAction.CancelDictation
+
+    let toggle = desktop_fsm(core_protocol.TriggerMode.Toggle)
+    assert toggle.on_desktop_key(true, 1_000u64) is FsmAction.StartDictation { .. }
+    assert toggle.on_desktop_key(false, 4_000u64) is FsmAction.None
+    assert toggle.on_desktop_key(true, 5_000u64) is FsmAction.CommitDictation { .. }
+
+    let gone = desktop_fsm(core_protocol.TriggerMode.Hybrid)
+    assert gone.release_desktop_key() is FsmAction.None
+    assert gone.on_desktop_key(true, 1_000u64) is FsmAction.StartDictation { .. }
+    assert gone.release_desktop_key() is FsmAction.CommitDictation { .. }
+    assert gone.on_desktop_key(false, 1_400u64) is FsmAction.None
+
+    // While a new shortcut is recorded the key is not a dictation
+    gone.begin_capture()
+    assert gone.on_desktop_key(true, 2_000u64) is FsmAction.None
+}

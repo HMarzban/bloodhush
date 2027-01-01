@@ -2263,3 +2263,69 @@ test "In the Menu Bar style a text that was only copied puts a sign in the menu 
         assert FakeHostCtrl.tray_status() == TrayStatus.Listening
     }
 }
+
+test "The host says who hears the key, and the page is told when that changes" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        FakeHostCtrl.set_platform(core_protocol.Platform.LinuxWayland, false)
+        FakeHostCtrl.set_key_mode(core_protocol.KeyMode.DesktopSetup, "")
+        let ctrl = LedeController.init()?
+        let snap = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"state.getSnapshot\",\"params\":{}}")
+        assert snap.contains("\"keyMode\":\"desktop_setup\"")
+        assert snap.contains("\"globalShortcuts\":false")
+
+        let asked = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shortcut.openWaylandPortal\",\"params\":{}}")
+        assert asked.contains("\"ok\":true")
+        assert FakeHostCtrl.key_setup_calls() == 1u64
+
+        // The person said yes in the dialog of the desktop
+        FakeHostCtrl.clear_outbound_messages()
+        FakeHostCtrl.set_key_mode(core_protocol.KeyMode.DesktopHold, "Ctrl+Alt+Space")
+        ctrl.tick(1_000u64)
+        ctrl.tick(1_016u64)
+        let told: Vec<str> = []
+        for m in FakeHostCtrl.outbound_messages() {
+            if m.contains("shortcut.key_mode_changed") { told.push(m.clone()) }
+        }
+        assert told.len() == 1u64
+        assert told[0u64].contains("\"keyMode\":\"desktop_hold\"")
+        assert told[0u64].contains("\"keyLabel\":\"Ctrl+Alt+Space\"")
+        assert told[0u64].contains("\"globalShortcuts\":true")
+        assert ctrl.snapshot().key_label == "Ctrl+Alt+Space"
+
+        // Another key chosen in the desktop's settings
+        FakeHostCtrl.set_key_mode(core_protocol.KeyMode.DesktopHold, "F9")
+        ctrl.tick(2_000u64)
+        assert ctrl.snapshot().key_label == "F9"
+
+        // Recording a new shortcut switches the listener off for a moment: that is no news
+        ctrl.fsm.begin_capture()
+        FakeHostCtrl.set_key_mode(core_protocol.KeyMode.None, "")
+        ctrl.tick(3_000u64)
+        assert ctrl.snapshot().global_shortcuts
+    }
+}
+
+test "The desktop's key records while it is held, and a key that is taken back ends the recording with its text" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        std.sys.Fs.make_dir_all("/bloodhush-app-data/models")?
+        std.sys.Fs.write("/bloodhush-app-data/models/en-ru-uk.tzf", std.bytes.of_str("TZF"))?
+        std.sys.Fs.write("/bloodhush-app-data/models/silero_vad.onnx", std.bytes.of_str("VAD"))?
+        FakeHostCtrl.set_platform(core_protocol.Platform.LinuxWayland, false)
+        FakeHostCtrl.set_key_mode(core_protocol.KeyMode.DesktopHold, "Ctrl+Alt+Space")
+        let ctrl = LedeController.init()?
+
+        ctrl.desktop_key(true, 1_000u64, 1_000u64)
+        assert FakeHostCtrl.audio_running()
+        ctrl.desktop_key(true, 1_400u64, 1_400u64)
+        ctrl.desktop_key(false, 2_500u64, 2_500u64)
+        assert !FakeHostCtrl.audio_running()
+        assert FakeHostCtrl.injected_texts().len() == 1u64
+
+        ctrl.desktop_key(true, 5_000u64, 5_000u64)
+        assert FakeHostCtrl.audio_running()
+        FakeHostCtrl.set_key_mode(core_protocol.KeyMode.None, "")
+        ctrl.tick(6_000u64)
+        assert !FakeHostCtrl.audio_running()
+        assert FakeHostCtrl.injected_texts().len() == 2u64
+    }
+}

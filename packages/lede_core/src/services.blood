@@ -245,7 +245,11 @@ pub service DesktopHost {
     fn register_hotkeys(bindings: [core_protocol.KeyBinding]) -> bool
     fn clear_hotkeys()
     fn poll_key_events() -> Vec<core_shortcuts.RawKeyEvent>
-    fn open_wayland_portal(action_id: str) -> bool
+    /// Who listens for the key. It can change while the app runs, and the host wakes the main loop then.
+    fn key_mode() -> core_protocol.KeyMode
+    fn key_label() -> str
+    /// Asks the desktop for a shortcut. It may show a dialog of its own; the answer comes later through `key_mode`.
+    fn setup_desktop_key() -> bool
     fn inject_text(text: str, mode: core_protocol.InjectionMode, restore_delay_ms: u32, keep_on_clipboard: bool) -> InjectOutcome
     fn clipboard_set(text: str) -> bool
     fn active_app(force_refresh: bool) -> ActiveAppInfo
@@ -767,6 +771,9 @@ priv struct FakeHostState {
     key_queue: Vec<core_shortcuts.RawKeyEvent>
     registered_hotkeys_count: u64
     hotkey_register_calls: u64
+    key_mode: Option<core_protocol.KeyMode>
+    key_label: str
+    key_setup_calls: u64
     opened_settings_kinds: Vec<str>
     active_app: ActiveAppInfo
     active_app_force_refresh_calls: u64
@@ -835,6 +842,9 @@ priv fn default_fake_host_state() -> FakeHostState {
         key_queue: []
         registered_hotkeys_count: 0u64
         hotkey_register_calls: 0u64
+        key_mode: .None
+        key_label: ""
+        key_setup_calls: 0u64
         opened_settings_kinds: []
         active_app: ActiveAppInfo {
             app_id: "com.tinyspeck.slackmacgap"
@@ -910,6 +920,8 @@ pub service FakeHostCtrl {
     fn tray_tooltip_history() -> Vec<str>
     fn opened_studio_routes() -> Vec<str>
     fn hotkey_register_calls() -> u64
+    fn set_key_mode(mode: core_protocol.KeyMode, label: str)
+    fn key_setup_calls() -> u64
     fn opened_settings_kinds() -> Vec<str>
     fn hud_visible() -> bool
     fn hud_visible_history() -> Vec<bool>
@@ -1054,6 +1066,17 @@ pub layer DesktopHost.Fake: DesktopHost, FakeHostCtrl {
 
     fn hotkey_register_calls() -> u64 {
         state.with_mutex { mut st => st.hotkey_register_calls }
+    }
+
+    fn set_key_mode(mode: core_protocol.KeyMode, label: str) {
+        state.with_mutex { mut st =>
+            st.key_mode = .Some(mode)
+            st.key_label = label.clone()
+        }
+    }
+
+    fn key_setup_calls() -> u64 {
+        state.with_mutex { mut st => st.key_setup_calls }
     }
 
     fn opened_settings_kinds() -> Vec<str> {
@@ -1268,8 +1291,22 @@ pub layer DesktopHost.Fake: DesktopHost, FakeHostCtrl {
         }
     }
 
-    fn open_wayland_portal(_action_id: str) -> bool {
-        true
+    fn key_mode() -> core_protocol.KeyMode {
+        state.with_mutex { mut st =>
+            let of_platform = if st.platform is core_protocol.Platform.Macos { core_protocol.KeyMode.Raw } else { core_protocol.KeyMode.None }
+            st.key_mode ?? of_platform
+        }
+    }
+
+    fn key_label() -> str {
+        state.with_mutex { mut st => st.key_label.clone() }
+    }
+
+    fn setup_desktop_key() -> bool {
+        state.with_mutex { mut st =>
+            st.key_setup_calls += 1u64
+            true
+        }
     }
 
     fn inject_text(text: str, _mode: core_protocol.InjectionMode, restore_delay_ms: u32, keep_on_clipboard: bool) -> InjectOutcome {

@@ -6,6 +6,12 @@ pub const DEFAULT_HOLD_THRESHOLD_MS: u32 = 220u32
 pub const DEFAULT_DOUBLE_TAP_WINDOW_MS: u32 = 320u32
 pub const DEFAULT_PTT_DEBOUNCE_MS: u32 = 120u32
 
+/// The one shortcut that the desktop holds for the app. Which keys it has is the desktop's business.
+pub const DESKTOP_KEY: str = "DesktopKey"
+/// A held shortcut may repeat its "down", on every desktop well below a second. After a longer silence "down" is a new press,
+/// and the "up" before it was lost.
+pub const DESKTOP_KEY_REPEAT_MS: u64 = 1_500u64
+
 @derive(Eq, Show)
 pub struct RawKeyEvent {
     pub is_down: bool
@@ -62,6 +68,8 @@ pub struct ShortcutFsm {
     priv dt_first_up_ms: u64 = 0u64
     priv dt_second_down_ms: u64 = 0u64
     priv chord_latched_action: str = ""
+    priv desktop_held: bool = false
+    priv desktop_down_ms: u64 = 0u64
 }
 
 pub fn ShortcutFsm.new(move bindings: Vec<core_protocol.KeyBinding>) -> ShortcutFsm {
@@ -221,6 +229,71 @@ pub fn ShortcutFsm.on_key(mut fsm: ShortcutFsm, ev: RawKeyEvent) -> FsmAction {
         }
     }
 
+    FsmAction.None
+}
+
+/// The binding of `dictate.primary` for the key of the desktop: its timing stays, its keys do not matter. The desktop knows
+/// down and up of one shortcut, so a double tap or a chord becomes "hold, or tap to go on".
+priv fn desktop_binding(bindings: [core_protocol.KeyBinding]) -> core_protocol.KeyBinding {
+    let found = for b in bindings {
+        if b.action_id == "dictate.primary" { break Option.Some(b.clone()) }
+    } else {
+        .None
+    }
+    let base = found ?? core_protocol.KeyBinding {
+        action_id: "dictate.primary"
+        mode: core_protocol.TriggerMode.Hybrid
+        keys: []
+        display_label: ""
+    }
+    base.keys = [DESKTOP_KEY]
+    base.mode = match base.mode {
+        core_protocol.TriggerMode.Hold => core_protocol.TriggerMode.Hold
+        core_protocol.TriggerMode.Toggle => core_protocol.TriggerMode.Toggle
+        _ => core_protocol.TriggerMode.Hybrid
+    }
+    base
+}
+
+priv fn desktop_step(mut fsm: ShortcutFsm, is_down: bool, at_ms: u64) -> FsmAction {
+    fsm.active_keys.clear()
+    if is_down { fsm.active_keys.push(DESKTOP_KEY.clone()) }
+    let binding = desktop_binding(fsm.bindings.view_of())
+    let action = handle_primary(mut fsm, binding, RawKeyEvent { is_down, key_code: DESKTOP_KEY, timestamp_ms: at_ms })
+    // `desktop_held` remembers the key: nothing else may wait for an "up" that can get lost
+    fsm.active_keys.clear()
+    action
+}
+
+/// The shortcut of the desktop went down or up: hold to talk, or tap to start and tap to stop, as with a real key.
+/// An "up" that never comes does not leave the recording running for good: the next press ends it.
+pub fn ShortcutFsm.on_desktop_key(mut fsm: ShortcutFsm, is_down: bool, at_ms: u64) -> FsmAction {
+    if fsm.capturing { return FsmAction.None }
+    if !is_down {
+        if !fsm.desktop_held { return FsmAction.None }
+        fsm.desktop_held = false
+        return desktop_step(mut fsm, false, at_ms)
+    }
+    let was_held = fsm.desktop_held
+    let quiet_ms = if at_ms >= fsm.desktop_down_ms { at_ms - fsm.desktop_down_ms } else { 0u64 }
+    fsm.desktop_held = true
+    fsm.desktop_down_ms = at_ms
+    if was_held {
+        if quiet_ms < DESKTOP_KEY_REPEAT_MS { return FsmAction.None }
+        let late_up = desktop_step(mut fsm, false, at_ms)
+        if !(late_up is FsmAction.None) { return late_up }
+    }
+    desktop_step(mut fsm, true, at_ms)
+}
+
+/// The desktop took its shortcut back, perhaps while it was held. What was said is kept: nobody will tell the "up" any more.
+pub fn ShortcutFsm.release_desktop_key(mut fsm: ShortcutFsm) -> FsmAction {
+    if !fsm.desktop_held { return FsmAction.None }
+    fsm.desktop_held = false
+    if fsm.session is ActiveSessionState.HybridHolding || fsm.session is ActiveSessionState.PttHolding {
+        fsm.session = ActiveSessionState.Idle
+        return FsmAction.CommitDictation { send_return: false }
+    }
     FsmAction.None
 }
 

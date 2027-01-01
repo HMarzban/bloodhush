@@ -377,7 +377,8 @@ int32_t           lede_shim_cleanup_upload(lede_shim_ctx *ctx, const char *path_
 int32_t           lede_shim_tray_init(lede_shim_ctx *ctx, const char *tooltip_utf8);
 int32_t           lede_shim_tray_set_state(lede_shim_ctx *ctx, int32_t tray_state,
                                            const char *tooltip_utf8);
-int32_t           lede_shim_tray_poll_command(lede_shim_ctx *ctx, uint32_t *cmd_id_out);
+/* 1: a command, with the moment it came on the clock of lede_shim_monotonic_sec, in ms. 0: none. */
+int32_t           lede_shim_tray_poll_command(lede_shim_ctx *ctx, uint32_t *cmd_id_out, uint64_t *at_ms_out);
 
 /* Audio capture (16 kHz mono f32 [-1, 1] SPSC ring + 16-band spectrum/RMS) & native earcons.
  * lede_shim_audio_list_devices_json allows ctx == NULL for --doctor. */

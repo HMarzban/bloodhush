@@ -217,3 +217,12 @@ test "doctor_host_snapshot succeeds ctx-free without init_shim" {
         assert snap.permissions.wayland_global_shortcuts == core_protocol.PermissionState.NotApplicable
     }
 }
+
+test "Who hears the key: every native code has its meaning, and a failed answer means nobody" {
+    assert key_mode_from_code(LEDE_KEYS_RAW) == core_protocol.KeyMode.Raw
+    assert key_mode_from_code(LEDE_KEYS_DESKTOP_HOLD) == core_protocol.KeyMode.DesktopHold
+    assert key_mode_from_code(LEDE_KEYS_DESKTOP_TOGGLE) == core_protocol.KeyMode.DesktopToggle
+    assert key_mode_from_code(LEDE_KEYS_DESKTOP_SETUP) == core_protocol.KeyMode.DesktopSetup
+    assert key_mode_from_code(LEDE_KEYS_NONE) == core_protocol.KeyMode.None
+    assert key_mode_from_code(LEDE_ERR_UNSUPPORTED) == core_protocol.KeyMode.None
+}

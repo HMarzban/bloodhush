@@ -165,9 +165,24 @@ pub fn is_loopback_http_url(url: str) -> bool {
     true
 }
 
-/// Only the Mac has a listener for keys so far (`hotkey_start` in `native/host/src/platform/`).
-pub fn has_global_shortcuts(platform: Platform) -> bool {
-    platform is Platform.Macos
+/// Who listens for the dictation key while another app is in front. The host knows (`lede_shim_key_mode`).
+@derive(std.Json, Eq, Copy, Show)
+pub enum KeyMode {
+    /// Nobody: dictation starts with the button.
+    @std.Json(rename_all: "snake_case") None
+    /// The app hears every key itself, and its own shortcuts hold.
+    Raw
+    /// The desktop holds one shortcut for the app and tells when it goes down and up.
+    DesktopHold
+    /// The desktop only tells that its shortcut was pressed: press to start, press to stop.
+    DesktopToggle
+    /// The desktop can give the app a shortcut once the person has said yes.
+    DesktopSetup
+}
+
+/// Whether a key starts a dictation while another app is in front.
+pub fn has_global_shortcuts(mode: KeyMode) -> bool {
+    mode is KeyMode.Raw || mode is KeyMode.DesktopHold || mode is KeyMode.DesktopToggle
 }
 
 /// Canonical supported audio/media file extensions (without leading dots) for each platform.
@@ -577,6 +592,9 @@ pub struct AppStateSnapshot {
     pub native_earcons: bool = false
     /// Whether a key works while another app is in front. Without it, dictation starts with the button.
     pub global_shortcuts: bool = false
+    pub key_mode: KeyMode = KeyMode.None
+    /// The shortcut that the desktop holds for the app, in words for people. Empty when the app hears the keys itself.
+    pub key_label: str = ""
     /// Whether a text was ever pasted. Without the permission now, macOS took it back, as it does after an update.
     pub has_pasted: bool = false
 }
@@ -612,12 +630,14 @@ pub fn AppStateSnapshot.initial(platform: Platform) -> AppStateSnapshot {
             wayland_global_shortcuts: PermissionState.NotApplicable
         }
     }
+    let key_mode = if platform is Platform.Macos { KeyMode.Raw } else { KeyMode.None }
     AppStateSnapshot {
         platform
         permissions: perms
         supported_media_extensions: supported_media_extensions_for_platform(platform)
         native_earcons: platform is Platform.Macos
-        global_shortcuts: has_global_shortcuts(platform)
+        global_shortcuts: has_global_shortcuts(key_mode)
+        key_mode
     }
 }
 

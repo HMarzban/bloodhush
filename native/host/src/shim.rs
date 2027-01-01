@@ -46,7 +46,8 @@ pub struct LedeKeyEvent {
 /// with `&mut LedeShimCtx` on the main thread and preventing shutdown UAF.
 pub struct ShimQueues {
     pub ipc_inbox: Arc<Mutex<VecDeque<String>>>,
-    pub tray_cmds: Mutex<VecDeque<u32>>,
+    /// Command and the moment it came: the main thread may be busy opening the microphone meanwhile.
+    pub tray_cmds: Mutex<VecDeque<(u32, u64)>>,
     pub key_events: Mutex<VecDeque<LedeKeyEvent>>,
 }
 
@@ -120,7 +121,7 @@ pub unsafe extern "C" fn lede_internal_push_tray_cmd(queues_ptr: *mut c_void, cm
     if let Ok(mut q) = queues.tray_cmds.lock()
         && q.len() < 256
     {
-        q.push_back(cmd_id);
+        q.push_back((cmd_id, monotonic_elapsed_ms()));
     }
 }
 
@@ -609,18 +610,20 @@ pub unsafe extern "C" fn lede_shim_tray_set_state(
 pub unsafe extern "C" fn lede_shim_tray_poll_command(
     ctx: *mut LedeShimCtx,
     cmd_id_out: *mut u32,
+    at_ms_out: *mut u64,
 ) -> i32 {
     let Some(c) = ctx.as_ref() else {
         return LEDE_ERR_INVALID_ARG;
     };
-    if cmd_id_out.is_null() {
+    if cmd_id_out.is_null() || at_ms_out.is_null() {
         return LEDE_ERR_INVALID_ARG;
     }
     let Ok(mut q) = c.queues.tray_cmds.lock() else {
         return 0;
     };
-    if let Some(cmd) = q.pop_front() {
+    if let Some((cmd, at_ms)) = q.pop_front() {
         *cmd_id_out = cmd;
+        *at_ms_out = at_ms;
         1
     } else {
         0
@@ -1320,6 +1323,29 @@ mod tests {
         let samples = decode_wav_bytes_16k(&wav).expect("valid wav");
         assert_eq!(samples.len(), 160);
         assert!((samples[80] - 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_tray_command_keeps_the_moment_it_came() {
+        let app = CString::new("app.bloodhush.desktop").unwrap();
+        let ui = CString::new(".").unwrap();
+        let ctx = unsafe { lede_shim_init(app.as_ptr(), ui.as_ptr()) };
+        let queues = unsafe { (*ctx).queues_raw } as *mut c_void;
+        unsafe { lede_internal_push_tray_cmd(queues, crate::LEDE_TRAY_CMD_DICTATE_DOWN) };
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        unsafe { lede_internal_push_tray_cmd(queues, crate::LEDE_TRAY_CMD_DICTATE_UP) };
+        // Read late, as when the microphone took its time to open
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        let (mut cmd, mut down_at, mut up_at) = (0u32, 0u64, 0u64);
+        assert_eq!(unsafe { lede_shim_tray_poll_command(ctx, &mut cmd, &mut down_at) }, 1);
+        assert_eq!(cmd, crate::LEDE_TRAY_CMD_DICTATE_DOWN);
+        assert_eq!(unsafe { lede_shim_tray_poll_command(ctx, &mut cmd, &mut up_at) }, 1);
+        assert_eq!(cmd, crate::LEDE_TRAY_CMD_DICTATE_UP);
+        assert!(up_at - down_at >= 29, "{down_at} {up_at}");
+        assert!(lede_internal_now_ms() - up_at >= 59);
+        assert_eq!(unsafe { lede_shim_tray_poll_command(ctx, &mut cmd, &mut up_at) }, 0);
+        assert!(unsafe { lede_shim_tray_poll_command(ctx, &mut cmd, core::ptr::null_mut()) } < 0);
+        unsafe { lede_shim_shutdown(ctx) };
     }
 
     #[test]

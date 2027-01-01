@@ -259,7 +259,7 @@ pub shareable extern service HostRaw {
 
     fn shim_tray_init(ctx: ShimCtxHandle, tooltip_utf8: std.ffi.CStr) -> i32 = "lede_shim_tray_init"
     fn shim_tray_set_state(ctx: ShimCtxHandle, tray_state: i32, tooltip_utf8: std.ffi.CStr) -> i32 = "lede_shim_tray_set_state"
-    fn shim_tray_poll_command(ctx: ShimCtxHandle, mut cmd_id_out: u32) -> i32 = "lede_shim_tray_poll_command"
+    fn shim_tray_poll_command(ctx: ShimCtxHandle, mut cmd_id_out: u32, mut at_ms_out: u64) -> i32 = "lede_shim_tray_poll_command"
 
     fn shim_audio_list_devices_json(ctx: Option<ShimCtxHandle>, mut out: [u8]) -> i32 = "lede_shim_audio_list_devices_json"
     fn shim_audio_start_mic(ctx: ShimCtxHandle, device_id_or_null: Option<std.ffi.CStr>, mic_policy: i32, mut resolved_id_out: [u8]) -> i32 = "lede_shim_audio_start_mic"
