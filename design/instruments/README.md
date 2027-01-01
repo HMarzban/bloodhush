@@ -87,7 +87,7 @@ What it says, in this order: the first screen, `work`, `tinyasr`, `languages`, `
 node tools/still/make.mjs && python3 tools/still/apply.py && python3 tools/bundle.py   # PLAYWRIGHT=<playwright-core>
 ```
 
-The one card for every shared link is `website/press.png` (`node tools/card.mjs`, from `tools/preview.html`): the press of `work`, with the name on the paper. The site, the README and GitHub show the same picture.
+The one card for every shared link is `website/press.png` (`node tools/card.mjs`, from `tools/preview.html`): the press of `work`, with the name on the paper. The site and GitHub show the same picture. The README shows the film instead: `docs/film/preview.webp`, linked to `website/film.mp4`.
 
 Another address: `scripts/set-repo.sh OWNER/NAME` types it into every file that needs it and builds the site again. `--check` stops the Pages and release workflows when it is missing.
 

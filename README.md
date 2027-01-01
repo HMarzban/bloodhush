@@ -1,12 +1,20 @@
 # Bloodhush
 
-[![A red key, held down, and a printing press on a red cable. On its paper stands the name Bloodhush: a dictation app for Mac, written in Blood.](website/press.png)](https://hmarzban.github.io/bloodhush/)
+<a href="https://hmarzban.github.io/bloodhush/film.mp4">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/film/still.jpg">
+    <img src="docs/film/preview.webp" width="100%" alt="Scenes from the Bloodhush film, without sound. A printing press stamps the words: Stop typing. Hold a key. Say it. Let go. It hears a sentence, guesses, and prints it: Dear keyboard, it's not you, it's me. I found someone who listens. At the end a small round red figure says shh and puts the cursor into the name Bloodhush.">
+  </picture>
+</a>
+
+**[Watch the film with sound](https://hmarzban.github.io/bloodhush/film.mp4)** (49 seconds) · [Website](https://hmarzban.github.io/bloodhush/) · [Download for Mac](https://github.com/HMarzban/bloodhush/releases/latest)
 
 **A dictation app written in [Blood](https://blood-lang.org/). It hears with [TinyASR](https://github.com/dkaraush/tinyasr), the small open speech engine whose models Telegram publishes.**
 
 Hold a key, speak, let go: the text appears at your cursor. The speech is turned into text on your own computer. There is no account and no telemetry, and after the language download it works without internet.
 
 - **75 languages** and 94 scripts and dialects, from Spanish and Arabic to Japanese. One download of about 29 to 38 MiB each.
+- **Fast:** 59.5 seconds of speech become text in 0.82 seconds, on the processor alone (a computer voice, on an Apple M5 Max).
 - **It can tell which language you speak** and switch by itself.
 - **It writes down recordings** too: MP3, M4A, FLAC, WAV and more on a Mac, as plain text, Markdown, subtitles or JSON.
 - **It knows where you type:** code, terminal, chat, mail, meetings, or word for word.
@@ -110,10 +118,12 @@ What each version contains and its known problems are in the [changelog](CHANGEL
 
 Blood only ever polls the native library, so no foreign thread calls into Blood code. On an Apple M5 Max, a clip of 59.5 seconds takes 0.82 seconds and 125 MiB of memory, on the processor alone. The clip is a computer voice.
 
+The film is written in Blood too, with [Bloodshot](https://github.com/anomalyco/bloodshot). Its voice is a computer voice ([Kokoro](https://huggingface.co/hexgrad/Kokoro-82M)). The guesses in the window of the press are what Bloodhush 1.0.1 wrote for that voice, cut off at each moment; the press itself is a drawing, not a recording of the screen.
+
 Inside the code the app is called `lede`, its earlier name.
 
 ## Licence
 
 Bloodhush is under the [Apache License 2.0](LICENSE). It contains a changed copy of TinyASR (Apache 2.0); [`NOTICE`](NOTICE) lists the changes. The TinyASR models are Apache 2.0, Silero VAD is MIT, and the fonts of the website are under the [SIL Open Font License](website/OFL.txt). The other licences are in [`THIRD-PARTY-LICENSES.txt`](packaging/THIRD-PARTY-LICENSES.txt).
 
-Bloodhush is an independent project. It is not made, endorsed or supported by Telegram, the authors of TinyASR or the makers of the Blood language.
+Bloodhush is an independent project. It is not made, endorsed or supported by Telegram, the authors of TinyASR or the makers of the Blood language. The small red figure in the film is our own model, a nod to the character in the film of the Blood language.

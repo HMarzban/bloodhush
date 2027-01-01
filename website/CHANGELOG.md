@@ -2,9 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+- `film.mp4`: the film that the README links to, 49 seconds with sound. The page itself does not load it.
+
 ### Changed
 - "At work" is a drawn press instead of a film of a Mac window. Its key can be held by hand, with a pointer, a finger or the space bar: let go, and what was heard until then is printed.
-- One picture for every shared link, for GitHub and for the README: the same press, with the name on the paper.
+- One picture for every shared link and for GitHub: the same press, with the name on the paper.
 
 ## [1.0.1] - 2027-01-01
 
