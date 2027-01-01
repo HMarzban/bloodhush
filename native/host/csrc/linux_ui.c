@@ -601,8 +601,9 @@ int32_t lede_linux_open_studio(void *queues, const char *ui_dir, int32_t width, 
         G.g_unix_signal_add(SIGINT, lede_on_terminate, NULL);
         G.g_unix_signal_add(SIGHUP, lede_on_terminate, NULL);
 
-        lede_follow_scheme();
         lede_make_page(&g_studio, LEDE_BOOT_STUDIO);
+        G.webkit_web_view_load_uri((WebKitWebView *)g_studio.page, g_studio.uri); /* its process starts while the window is made */
+        lede_follow_scheme();
 
         GtkWindow *window = (GtkWindow *)(g_studio.window = G.gtk_window_new(GTK_WINDOW_TOPLEVEL));
         if (!title || !title[0]) title = "Bloodhush";
@@ -622,7 +623,6 @@ int32_t lede_linux_open_studio(void *queues, const char *ui_dir, int32_t width, 
         LEDE_ON(g_studio.page, "drag-leave", lede_on_drag_leave);
         LEDE_ON(g_studio.page, "drag-drop", lede_on_drag_drop);
         LEDE_ON(g_studio.page, "drag-data-received", lede_on_drag_data);
-        G.webkit_web_view_load_uri((WebKitWebView *)g_studio.page, g_studio.uri);
         G.gtk_widget_show(g_studio.page);
         G.gtk_widget_realize(g_studio.window);
         lede_set_ground(&(GdkRGBA){ 0.0392, 0.0392, 0.0392, 1.0 });
