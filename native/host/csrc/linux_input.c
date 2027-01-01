@@ -2707,7 +2707,7 @@ static bool press_x11(int how) {
     int group = 0;
     uint64_t until = now() + MODIFIER_MS;
     while (held_modifiers(&group)) { /* the person still holds the key of the dictation */
-        if (now() >= until) return false;
+        if (now() >= until || lede_internal_press_waits()) return false;
         clip_sleep(5);
     }
     const Keymap *m = keymap();
@@ -2817,7 +2817,7 @@ static void paste_job(Job *job) {
         /* Nobody tells a Wayland app which keys are held. The shortcut of the desktop was pressed a moment ago: give the
          * fingers time to leave it. */
         uint64_t last = atomic_load(&g_bus.pressed_at);
-        if (last && now() < last + 250) clip_sleep((unsigned)(last + 250 - now()));
+        while (last && now() < last + 250 && !lede_internal_press_waits()) clip_sleep(10);
     } else {
         pressed = false;
     }
@@ -2832,8 +2832,22 @@ static void paste_job(Job *job) {
     }
     g_clip.taken = g_clip.taken_front = 0;
     bool by_sym = false;
-    if (wayland) pressed = press_wayland(&remote, how, &by_sym);
-    else pressed = press_x11(how);
+    bool later = lede_internal_press_waits();
+    if (!later) {
+        if (wayland) pressed = press_wayland(&remote, how, &by_sym);
+        else pressed = press_x11(how);
+        later = !pressed && lede_internal_press_waits();
+    }
+    if (later) { /* the person already speaks the next text, with the key held: Ctrl+V would not arrive, and end that recording */
+        if (remote.ok) {
+            PressJob only_close = {.job.run = remote_press_job, .session = remote.session};
+            bus_post(&only_close.job);
+            CLIP_WAIT(atomic_load(&only_close.job.done), 0);
+        }
+        if (g_clip.before) clip_restore();
+        p->rc = LEDE_INJECT_LATER;
+        return;
+    }
     TALK("pressed: %d way %d after %llu ms", pressed, how, (unsigned long long)(now() - began));
     if (ours) { /* a field of our own window takes the text too, but where it went only the person can see */
         p->rc = LEDE_INJECT_OWN_WINDOW;

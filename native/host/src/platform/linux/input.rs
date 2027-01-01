@@ -123,6 +123,9 @@ struct HeldKey {
 const SILENCE_MS: u64 = 250;
 /// A tap is told as one this long, whenever it turns out to have been one.
 const TAP_MS: u64 = 80;
+/// No finger taps twice this fast. A key that was let go and pressed again within `SILENCE_MS` looks held for a moment, and
+/// its new press is only seen in its first repeats.
+const TWO_TAPS_MS: u64 = 120;
 /// When the first repeat of a held key comes, in milliseconds after the press: at the earliest, and at the latest.
 type Delay = (u64, u64);
 /// What desktops and people set, where nobody says it. GNOME starts with 500, KDE and Sway with 600, an X server with 660.
@@ -143,7 +146,8 @@ impl HeldKey {
         let mut out = Vec::new();
         if self.down_at.is_some() {
             // The first repeat cannot come before the delay is over: until then it is a second tap
-            if now < self.deadline(delay) && (self.repeats > 0 || now + 100 >= self.last + delay.0) {
+            let repeat = self.repeats > 0 || now < self.last + TWO_TAPS_MS || now + 100 >= self.last + delay.0;
+            if now < self.deadline(delay) && repeat {
                 self.repeats += 1;
                 self.last = now;
                 return out;
@@ -344,6 +348,15 @@ mod tests {
     fn a_late_repeat_does_not_cut_the_dictation() {
         let held: Vec<u64> = std::iter::once(100).chain((640..1200).step_by(30)).chain((1400..1900).step_by(30)).collect();
         assert_eq!(play(&held), [(DOWN, 100), (UP, 1880)]);
+    }
+
+    #[test]
+    fn a_key_pressed_again_at_once_is_one_more_press() {
+        // Let go after 1480 and pressed again at 1630: that one looks like a late repeat, the next comes 500 ms later
+        let held: Vec<u64> = std::iter::once(100).chain((600..1500).step_by(30)).chain([1630]).chain((2130..3000).step_by(30)).collect();
+        for delay in [(500, 500), ANY_DELAY] {
+            assert_eq!(play_with(&held, delay), [(DOWN, 100), (UP, 1630), (DOWN, 2130), (UP, 2970)], "{delay:?}");
+        }
     }
 
     #[test]

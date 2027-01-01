@@ -13,6 +13,8 @@ void lede_internal_push_tray_cmd(void *rust_ctx, uint32_t cmd_id);
 void lede_internal_push_key_event(void *rust_ctx, uint8_t kind, uint8_t is_repeat, uint16_t raw_keycode,
                                   uint32_t modifiers, uint64_t timestamp_ms);
 uint64_t lede_internal_now_ms(void);
+/* The dictation key went down again while we paste: give up, put the clipboard back, return LEDE_INJECT_LATER */
+bool lede_internal_press_waits(void);
 void lede_internal_bump_active_app_gen(void);
 
 #define LEDE_LINUX_APP_ID "app.bloodhush.desktop"
