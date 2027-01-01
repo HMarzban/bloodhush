@@ -309,11 +309,19 @@ static void lede_on_message(WebKitUserContentManager *manager, WebKitJavascriptR
 /* Dark or light as the desktop says. GTK 3 and WebKitGTK do not read GNOME's switch themselves */
 static bool g_dark;
 
+static gboolean lede_recolour_tray(gpointer data) {
+    (void)data;
+    lede_linux_tray_recolour();
+    return G_SOURCE_REMOVE;
+}
+
 static void lede_on_scheme(GSettings *desktop, const char *key, gpointer data) {
     (void)data;
     GtkSettings *gtk = G.gtk_settings_get_default();
     char *scheme = G.g_settings_get_string(desktop, key);
-    g_dark = scheme && !strcmp(scheme, "prefer-dark");
+    bool dark = scheme && !strcmp(scheme, "prefer-dark");
+    if (dark != g_dark) G.g_timeout_add(1500, lede_recolour_tray, NULL); /* when the panel has its new colours */
+    g_dark = dark;
     if (g_dark) G.g_object_set(gtk, "gtk-application-prefer-dark-theme", TRUE, NULL);
     else G.gtk_settings_reset_property(gtk, "gtk-application-prefer-dark-theme");
     G.g_free(scheme);

@@ -38,3 +38,19 @@ unsigned long lede_linux_own_window(void);
 
 /* Implemented in linux_input.c. Something was copied in a window of ours: takes the clipboard over from GTK. */
 void lede_linux_clip_adopt(void);
+
+/* Implemented in linux_wl_clip.c, all for the clip thread of linux_input.c: the clipboard of Wayland desktops with the protocol
+ * "data control". Types are names like "text/plain". */
+bool lede_wl_clip_open(void);
+bool lede_wl_clip_own(const char *const *types, int count);
+bool lede_wl_clip_told(void);
+int lede_wl_clip_types(char *const **types);
+uint8_t *lede_wl_clip_read(const char *type, uint64_t until_ms, size_t limit, size_t *len);
+int lede_wl_clip_begin(bool *news);
+void lede_wl_clip_end(bool readable);
+/* And what it asks back, in linux_input.c: the bytes of one type, and "somebody else copied something" */
+const uint8_t *lede_clip_give(const char *type, size_t *len);
+void lede_clip_lost(void);
+
+/* Implemented in linux_tray.c. Makes the panel colour the icon again. */
+void lede_linux_tray_recolour(void);

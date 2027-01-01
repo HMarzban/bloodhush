@@ -273,6 +273,13 @@ static gboolean tell_state(gpointer data) {
     return FALSE;
 }
 
+/* Plasma 5 keeps the picture it has coloured for a light panel when the panel turns dark */
+static gboolean tell_icon(gpointer data) {
+    (void)data;
+    if (g_bus) emit("NewIcon", NULL);
+    return FALSE;
+}
+
 static void on_registered(GObject *bus, GAsyncResult *res, gpointer data) {
     (void)data;
     GVariant *ok = T.g_dbus_connection_call_finish((GDBusConnection *)bus, res, NULL);
@@ -449,6 +456,9 @@ int32_t lede_linux_tray_start(void) {
     g_started = true;
     return LEDE_OK;
 }
+
+/* The desktop went from light to dark or back */
+void lede_linux_tray_recolour(void) { post(tell_icon); }
 
 /* 1 when a desktop shows the item now */
 int32_t lede_linux_tray_shown(void) { return atomic_load(&g_shown); }
