@@ -37,7 +37,8 @@ const uint8_t *lede_internal_icon(int32_t index, size_t *len_out);
     X(g_slist_length) X(g_slist_free) X(g_strsplit) X(g_strfreev) X(g_malloc0) \
     /* GObject and GIO */ \
     X(g_signal_connect_data) X(g_object_new) X(g_object_unref) X(g_object_set) X(g_type_check_instance_is_a) \
-    X(g_memory_input_stream_new_from_data) \
+    X(g_memory_input_stream_new_from_data) X(g_settings_schema_source_get_default) X(g_settings_schema_source_lookup) \
+    X(g_settings_schema_has_key) X(g_settings_schema_unref) X(g_settings_new) X(g_settings_get_string) \
     /* cairo */ \
     X(cairo_region_create_rectangle) X(cairo_region_destroy) \
     /* GDK */ \
@@ -57,6 +58,8 @@ const uint8_t *lede_internal_icon(int32_t index, size_t *len_out);
     X(gtk_widget_set_visual) X(gtk_widget_set_app_paintable) X(gtk_widget_queue_draw) \
     X(gtk_widget_input_shape_combine_region) X(gtk_drag_get_data) X(gtk_drag_finish) X(gtk_selection_data_get_data) \
     X(gtk_selection_data_get_length) X(gtk_file_chooser_native_new) X(gtk_native_dialog_run) \
+    X(gtk_settings_get_default) X(gtk_settings_reset_property) X(gtk_window_set_titlebar) X(gtk_header_bar_new) X(gtk_header_bar_set_title) X(gtk_header_bar_set_show_close_button) \
+    X(gtk_widget_set_name) X(gtk_css_provider_new) X(gtk_css_provider_load_from_data) X(gtk_style_context_add_provider_for_screen) \
     X(gtk_file_chooser_set_select_multiple) X(gtk_file_chooser_set_do_overwrite_confirmation) \
     X(gtk_file_chooser_set_current_name) X(gtk_file_chooser_add_filter) X(gtk_file_chooser_get_filenames) \
     X(gtk_file_chooser_get_filename) X(gtk_file_filter_new) X(gtk_file_filter_set_name) X(gtk_file_filter_add_pattern) \
@@ -297,13 +300,65 @@ static void lede_on_message(WebKitUserContentManager *manager, WebKitJavascriptR
     G.g_free(text);
 }
 
-/* What is seen before the page is drawn, and at the edge while the window is made larger; and the title bar of the desktop,
-   which GNOME and its relatives draw dark for a window that says so */
+/* Dark or light as the desktop says. GTK 3 and WebKitGTK do not read GNOME's switch themselves */
+static void lede_on_scheme(GSettings *desktop, const char *key, gpointer data) {
+    (void)data;
+    GtkSettings *gtk = G.gtk_settings_get_default();
+    char *scheme = G.g_settings_get_string(desktop, key);
+    if (scheme && !strcmp(scheme, "prefer-dark")) G.g_object_set(gtk, "gtk-application-prefer-dark-theme", TRUE, NULL);
+    else G.gtk_settings_reset_property(gtk, "gtk-application-prefer-dark-theme");
+    G.g_free(scheme);
+}
+
+static void lede_follow_scheme(void) {
+    const char *name = "org.gnome.desktop.interface", *key = "color-scheme";
+    GSettingsSchemaSource *source = G.g_settings_schema_source_get_default();
+    GSettingsSchema *schema = source ? G.g_settings_schema_source_lookup(source, name, TRUE) : NULL;
+    if (!schema) return;
+    if (G.g_settings_schema_has_key(schema, key)) {
+        GSettings *desktop = G.g_settings_new(name); /* kept: it tells of every change */
+        LEDE_ON(desktop, "changed::color-scheme", lede_on_scheme);
+        lede_on_scheme(desktop, key, NULL);
+    }
+    G.g_settings_schema_unref(schema);
+}
+
+/* The title bar belongs to the desktop. GNOME draws it as light or dark as the whole session and not as the window asks, a
+   white bar over a dark page; there it is GTK's header bar, with the same buttons in the same places */
+static GtkCssProvider *g_bar;
+
+static void lede_make_bar(const char *title) {
+    const char *desktop = getenv("XDG_CURRENT_DESKTOP");
+    if (!desktop || !strstr(desktop, "GNOME")) return;
+    GtkWidget *bar = G.gtk_header_bar_new();
+    G.gtk_widget_set_name(bar, "bloodhush-bar");
+    G.gtk_header_bar_set_title((GtkHeaderBar *)bar, title);
+    G.gtk_header_bar_set_show_close_button((GtkHeaderBar *)bar, TRUE);
+    G.gtk_widget_show(bar);
+    g_bar = G.gtk_css_provider_new();
+    G.gtk_style_context_add_provider_for_screen(G.gdk_screen_get_default(), (GtkStyleProvider *)g_bar,
+                                                GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    G.gtk_window_set_titlebar((GtkWindow *)g_studio.window, bar);
+}
+
+/* What is seen before the page is drawn, and at the edge while the window is made larger; and the title bar */
 static void lede_set_ground(const GdkRGBA *c) {
     G.webkit_web_view_set_background_color((WebKitWebView *)g_studio.page, c);
+    bool dark = 0.3 * c->red + 0.6 * c->green + 0.1 * c->blue < 0.5;
+    if (g_bar) {
+        int ink = dark ? 255 : 0;
+        char *css = G.g_strdup_printf(
+            "#bloodhush-bar { background: rgb(%d,%d,%d); color: rgba(%d,%d,%d,.85); min-height: 38px; padding: 0 8px;"
+            " border: none; box-shadow: none; text-shadow: none; }"
+            "#bloodhush-bar:backdrop { color: rgba(%d,%d,%d,.5); }"
+            "#bloodhush-bar button.titlebutton { color: inherit; }",
+            (int)(c->red * 255 + .5), (int)(c->green * 255 + .5), (int)(c->blue * 255 + .5), ink, ink, ink, ink, ink, ink);
+        G.gtk_css_provider_load_from_data(g_bar, css, -1, NULL);
+        G.g_free(css);
+    }
     GdkWindow *win = lede_xid(&g_studio) ? G.gtk_widget_get_window(g_studio.window) : NULL;
     if (!win) return;
-    const char *variant = 0.3 * c->red + 0.6 * c->green + 0.1 * c->blue < 0.5 ? "dark" : "light";
+    const char *variant = dark ? "dark" : "light"; /* for the desktops that listen */
     G.gdk_property_change(win, G.gdk_atom_intern_static_string("_GTK_THEME_VARIANT"), G.gdk_atom_intern_static_string("UTF8_STRING"),
                           8, GDK_PROP_MODE_REPLACE, (const guchar *)variant, (gint)strlen(variant));
 }
@@ -546,10 +601,13 @@ int32_t lede_linux_open_studio(void *queues, const char *ui_dir, int32_t width, 
         G.g_unix_signal_add(SIGINT, lede_on_terminate, NULL);
         G.g_unix_signal_add(SIGHUP, lede_on_terminate, NULL);
 
+        lede_follow_scheme();
         lede_make_page(&g_studio, LEDE_BOOT_STUDIO);
 
         GtkWindow *window = (GtkWindow *)(g_studio.window = G.gtk_window_new(GTK_WINDOW_TOPLEVEL));
-        G.gtk_window_set_title(window, title && title[0] ? title : "Bloodhush");
+        if (!title || !title[0]) title = "Bloodhush";
+        G.gtk_window_set_title(window, title);
+        lede_make_bar(title);
         GdkRectangle room = { 0, 0, 1024, 768 };
         GdkMonitor *monitor = lede_monitor();
         if (monitor) G.gdk_monitor_get_workarea(monitor, &room);
