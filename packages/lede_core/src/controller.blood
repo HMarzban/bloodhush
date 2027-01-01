@@ -512,6 +512,8 @@ pub struct LedeController {
     priv hud_hide_at_ms: u64 = 0u64
     priv hud_auto_shown: bool = false
     priv hud_hidden_by_stealth: bool = false
+    /// The display is up only because the style is Notch, which always shows it; nobody asked for it with "Show HUD"
+    priv hud_up_for_notch: bool = false
     priv last_visual_preset: core_protocol.HudPreset = core_protocol.HudPreset.GlassPill
     priv capture_start_ms: u64 = 0u64
     priv last_app_id: str = ""
@@ -821,8 +823,10 @@ pub fn LedeController.open() -> LedeController needs { std.sys.Fs, DesktopHost }
     } else {
         store.settings.ui.preset
     }
+    let hud_up_for_notch = store.settings.ui.preset is core_protocol.HudPreset.NotchIsland // the app shows it at the start
 
     let ctrl = LedeController {
+        hud_up_for_notch
         platform
         data_notice: move data_notice
         store: move store
@@ -1549,6 +1553,19 @@ priv fn apply_hud_preset_transition(mut ctrl: LedeController, next_preset: core_
         set_hud_visible_internal(mut ctrl, false)
     } else {
         ctrl.last_visual_preset = next_preset
+        if next_preset is core_protocol.HudPreset.NotchIsland {
+            if ctrl.hud_auto_shown || (!ctrl.hud_visible && !ctrl.hud_hidden_by_stealth) { ctrl.hud_up_for_notch = true }
+        } else if ctrl.hud_up_for_notch {
+            // It came with the notch and goes with it; during a dictation only when that has ended, as always
+            ctrl.hud_up_for_notch = false
+            ctrl.hud_hidden_by_stealth = false
+            ctrl.hud_hide_at_ms = 0u64
+            sync_hud_preset_layout(next_preset)
+            let in_use = ctrl.dictating || ctrl.pending_rewrite is .Some(_)
+            ctrl.hud_auto_shown = in_use
+            set_hud_visible_internal(mut ctrl, in_use)
+            return
+        }
         let should_show = ctrl.hud_visible
             || ctrl.hud_hidden_by_stealth
             || (next_preset is core_protocol.HudPreset.NotchIsland)
@@ -2687,6 +2704,7 @@ priv fn dispatch_rpc(
             ctrl.hud_hide_at_ms = 0u64
             ctrl.hud_auto_shown = false
             ctrl.hud_hidden_by_stealth = false
+            ctrl.hud_up_for_notch = false
             set_hud_visible_internal(mut ctrl, effective_vis)
             let ob = new_obj()
             ob.push("ok", std.json.Value.Bool { value: true })

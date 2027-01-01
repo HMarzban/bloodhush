@@ -2783,3 +2783,41 @@ test "the window and the display hear of a language that was chosen in the other
         }
     }
 }
+
+test "the display that came with the notch goes with it, and one that was asked for stays" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        let choose = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ui.setPreferences\",\"params\":{\"preset\":"
+        let _ = ctrl.handle_rpc_json("$choose\"notch-island\"}}")
+        assert FakeHostCtrl.hud_visible()
+        let _ = ctrl.handle_rpc_json("$choose\"glass-pill\"}}")
+        assert !FakeHostCtrl.hud_visible()
+
+        // Also by way of the Menu Bar style, and when the app started with the notch
+        for p in ["notch-island", "stealth", "kinetic-orb"] { let _ = ctrl.handle_rpc_json("$choose\"$p\"}}") }
+        assert !FakeHostCtrl.hud_visible()
+        let _ = ctrl.handle_rpc_json("$choose\"notch-island\"}}")
+        let next = LedeController.init()?
+        next.hud_visible = true // as the app does it at the start
+        let _ = next.handle_rpc_json("$choose\"glass-pill\"}}")
+        assert !FakeHostCtrl.hud_visible()
+
+        // During a dictation it stays until that has ended
+        let _ = next.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        let _ = next.handle_rpc_json("$choose\"notch-island\"}}")
+        let _ = next.handle_rpc_json("$choose\"studio-dock\"}}")
+        assert FakeHostCtrl.hud_visible()
+        let _ = next.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"dictation.cancel\",\"params\":{}}")
+        assert !FakeHostCtrl.hud_visible()
+
+        // Somebody asked for it
+        for first in ["glass-pill", "notch-island"] {
+            let _ = next.handle_rpc_json("$choose\"$first\"}}")
+            let _ = next.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"ui.showHud\",\"params\":{\"visible\":true}}")
+            for p in ["notch-island", "caption-bar"] { let _ = next.handle_rpc_json("$choose\"$p\"}}") }
+            assert FakeHostCtrl.hud_visible()
+            let _ = next.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"ui.showHud\",\"params\":{\"visible\":false}}")
+        }
+    }
+}
