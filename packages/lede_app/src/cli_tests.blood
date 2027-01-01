@@ -615,3 +615,11 @@ test "A second start waits for an app that is just starting, and not for a syste
         assert hand_over(host_ffi.LEDE_TRAY_CMD_OPEN_STUDIO, 2000u64) == host_ffi.LEDE_ERR_UNSUPPORTED
     }
 }
+
+test "--help on the Mac names no command that does not work there" {
+    for word in ["--toggle", "--quit"] {
+        assert !usage_text(true).contains(word)
+        assert usage_text(false).contains(word)
+    }
+    for on_mac in [true, false] { assert usage_text(on_mac).contains("to the front\n  bloodhush --") }
+}

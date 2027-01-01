@@ -244,9 +244,14 @@ pub fn parse_args(args: [str]) -> CliMode {
     CliMode.Desktop { ui_dir }
 }
 
-priv fn print_usage() needs { std.sys.Stdio } {
-    let msg = "Bloodhush ${LEDE_VERSION} — Say it out loud. It stays here.\n\nUsage:\n  bloodhush [--ui-dir <dir>]                         Open the app, or bring the running one to the front\n  bloodhush --toggle                                 Start or stop a dictation in the running app (for a shortcut of your desktop)\n  bloodhush --quit                                   Quit the running app\n  bloodhush --self-test                              Verify TinyASR v10 + shim + LedeController snapshot\n  bloodhush --doctor [--json | --plain]              Read-only zero-PII host, permission, store & model diagnostics (exit 0/1/2)\n  bloodhush --download-model <pack-id|all-core> [--model-dir <dir>]\n                                                Download (OS TLS), verify SHA-256 & gunzip TinyASR pack(s)\n  bloodhush --transcribe <wav> [--lang en|auto] [--model-dir <dir>] [--profile raw|code|chat|email|terminal|meetings] [--format txt|md|srt|vtt|json]\n                    [--beam 1-4] [--threads 0=auto] [--low-cpu] [--no-para] [--context \"a,b\"] [--context-score 1.3]\n                                                Offline WAV transcription via TinyASR v10 (+ TinyLID for --lang auto, TinyPAR paragraphs)\n  bloodhush --ui-server [--port 0] [--ui-dir ./ui]   Serve the pages on localhost, for development\n  bloodhush --version | --help\n"
-    let _ = try { std.sys.Stdio.write_out(msg)?; true } catch { std.sys.IoError { .. } => false }
+/// `--toggle` and `--quit` are for desktops whose own shortcut starts the dictation. The Mac app has its key.
+pub fn usage_text(on_mac: bool) -> str {
+    let commands = if on_mac { "" } else { "  bloodhush --toggle                                 Start or stop a dictation in the running app (for a shortcut of your desktop)\n  bloodhush --quit                                   Quit the running app\n" }
+    "Bloodhush ${LEDE_VERSION} — Say it out loud. It stays here.\n\nUsage:\n  bloodhush [--ui-dir <dir>]                         Open the app, or bring the running one to the front\n${commands}  bloodhush --self-test                              Verify TinyASR v10 + shim + LedeController snapshot\n  bloodhush --doctor [--json | --plain]              Read-only zero-PII host, permission, store & model diagnostics (exit 0/1/2)\n  bloodhush --download-model <pack-id|all-core> [--model-dir <dir>]\n                                                Download (OS TLS), verify SHA-256 & gunzip TinyASR pack(s)\n  bloodhush --transcribe <wav> [--lang en|auto] [--model-dir <dir>] [--profile raw|code|chat|email|terminal|meetings] [--format txt|md|srt|vtt|json]\n                    [--beam 1-4] [--threads 0=auto] [--low-cpu] [--no-para] [--context \"a,b\"] [--context-score 1.3]\n                                                Offline WAV transcription via TinyASR v10 (+ TinyLID for --lang auto, TinyPAR paragraphs)\n  bloodhush --ui-server [--port 0] [--ui-dir ./ui]   Serve the pages on localhost, for development\n  bloodhush --version | --help\n"
+}
+
+priv fn print_usage(on_mac: bool) needs { std.sys.Stdio } {
+    let _ = try { std.sys.Stdio.write_out(usage_text(on_mac))?; true } catch { std.sys.IoError { .. } => false }
 }
 
 priv fn write_line(s: str) needs { std.sys.Stdio } {
@@ -1010,7 +1015,7 @@ pub fn main() -> u8 {
                 0u8
             }
             CliMode.Help => {
-                print_usage()
+                print_usage(lede_core.DesktopHost.platform() is core_protocol.Platform.Macos)
                 0u8
             }
             CliMode.SelfTest => run_self_test()
