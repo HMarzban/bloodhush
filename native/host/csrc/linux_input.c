@@ -356,8 +356,15 @@ static void tell(uint8_t kind, unsigned key, uint32_t mods) {
     lede_linux_input_wake();
 }
 
-/* A key went down or up on all keyboards together. What the person types stays in this thread: only modifiers, keys that
- * write nothing, keys pressed with or right after a modifier (a double tap must end there), and the release of those. */
+/* Shift, or AltGr where it writes the third sign of a key, makes no shortcut out of a letter. Space writes nothing to hide. */
+static bool is_typing(const Keys *k, unsigned key) {
+    uint32_t writing = LEDE_MOD_LSHIFT | LEDE_MOD_RSHIFT | (k->map.sym[108][0] == 0xfe03 ? LEDE_MOD_RALT : 0);
+    return !(k->mods & ~writing) && !writes_nothing(key) && key != 65;
+}
+
+/* A key went down or up on all keyboards together. What the person types stays in this thread. Only modifiers, keys that
+ * write nothing and keys pressed with a modifier go out. A letter right after a modifier goes out without its name: it only
+ * says that this was no double tap. */
 static void key_changed(Keys *k, unsigned key, bool down) {
     uint32_t mod = modifier_of(&k->map, key);
     uint64_t t = now();
@@ -378,6 +385,12 @@ static void key_changed(Keys *k, unsigned key, bool down) {
         return;
     }
     if (!(k->mods & ~(uint32_t)(LEDE_MOD_LSHIFT | LEDE_MOD_RSHIFT | LEDE_MOD_RALT)) && !moves_nothing(key)) atomic_store(&g_keys.moved_at, t);
+    if (is_typing(k, key)) {
+        if (!k->mods && !(k->mods_at && t - k->mods_at <= 600)) return;
+        tell(LEDE_KEY_DOWN, 0, k->mods);
+        tell(LEDE_KEY_UP, 0, k->mods);
+        return;
+    }
     if (k->mods || writes_nothing(key) || (k->mods_at && t - k->mods_at <= 600)) {
         put_bit(k->told, key, true);
         tell(LEDE_KEY_DOWN, key, k->mods);
