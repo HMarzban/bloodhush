@@ -2,7 +2,8 @@
 
 use super::*;
 
-pub fn tray_init(_handle: &mut PlatformHandle, _tooltip: &str) -> i32 {
+pub fn tray_init(handle: &mut PlatformHandle, _tooltip: &str) -> i32 {
+    control::start(handle._rust_ctx);
     LEDE_ERR_UNSUPPORTED
 }
 
