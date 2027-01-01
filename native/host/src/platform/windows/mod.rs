@@ -266,6 +266,11 @@ impl PlatformOps for WindowsPlatform {
         control::send(cmd_id)
     }
 
+    fn tell(utf8_text: &str) -> i32 {
+        ui::say_problem(utf8_text);
+        LEDE_OK
+    }
+
     fn inject_text(utf8_text: &str, restore_delay_ms: u32, flags: u32) -> i32 {
         paste::inject(utf8_text, restore_delay_ms, flags)
     }

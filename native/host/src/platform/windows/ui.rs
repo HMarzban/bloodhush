@@ -415,7 +415,7 @@ fn monitor_at_pointer() -> (RECT, RECT, f64) {
     }
 }
 
-fn say_problem(text: &str) {
+pub fn say_problem(text: &str) {
     unsafe {
         MessageBoxW(None, &HSTRING::from(text), w!("Bloodhush"), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
     }
