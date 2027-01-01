@@ -225,6 +225,10 @@ impl PlatformOps for LinuxPlatform {
         input::hotkey_stop(handle)
     }
 
+    fn hold_back_chords(chords: &[u32]) -> u32 {
+        input::hold_back_chords(chords)
+    }
+
     fn clipboard_set(utf8_text: &str) -> i32 {
         input::clipboard_set(utf8_text)
     }

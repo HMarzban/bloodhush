@@ -124,7 +124,7 @@ priv fn chord_of(action: str, move keys: Vec<str>, enabled: bool) -> core_protoc
     }
 }
 
-test "chords with Ctrl, Alt or Win are held back on Windows, and nothing else" {
+test "chords with Ctrl, Alt or Win are held back on Windows and X11, and nothing else" {
     let d = 0x44u32 | ((LEDE_MOD_LALT | LEDE_MOD_LSHIFT) << 16u32)
     let list = [
         chord_of("dictate.primary", ["ControlRight"], true),
@@ -140,9 +140,25 @@ test "chords with Ctrl, Alt or Win are held back on Windows, and nothing else" {
     // The dictation key itself may be a chord too
     let own = [chord_of("dictate.primary", ["ControlLeft", "MetaLeft", "Space"], true)]
     assert chords_to_hold_back(core_protocol.Platform.Windows, own[..]) == [0x20u32 | ((LEDE_MOD_LCTRL | LEDE_MOD_LMETA) << 16u32)]
-    for p in [core_protocol.Platform.Macos, core_protocol.Platform.LinuxX11, core_protocol.Platform.LinuxWayland] {
+    let on_x11 = 40u32 | ((LEDE_MOD_LALT | LEDE_MOD_LSHIFT) << 16u32)
+    assert chords_to_hold_back(core_protocol.Platform.LinuxX11, list[..]) == [on_x11]
+    for p in [core_protocol.Platform.Macos, core_protocol.Platform.LinuxWayland] {
         assert chords_to_hold_back(p, list[..]).len() == 0u64
     }
+}
+
+test "a chord that another program has is told by its action" {
+    let x11 = core_protocol.Platform.LinuxX11
+    let list = [
+        chord_of("dictate.primary", ["ControlRight"], true),
+        chord_of("dictate.toggle", ["AltLeft", "ShiftLeft", "KeyD"], true),
+        chord_of("meeting.toggle", ["MetaLeft", "KeyA"], true),
+    ]
+    assert actions_with_taken_chord(x11, list[..], 0i32).len() == 0u64
+    assert actions_with_taken_chord(x11, list[..], 2i32) == ["meeting.toggle"]
+    assert actions_with_taken_chord(x11, list[..], 3i32) == ["dictate.toggle", "meeting.toggle"]
+    // An error is no bit
+    assert actions_with_taken_chord(x11, list[..], -1i32).len() == 0u64
 }
 
 test "Linux evdev and X11 keycodes map to canonical DOM names" {

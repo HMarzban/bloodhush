@@ -636,6 +636,84 @@ priv fn warning_report(platform: core_protocol.Platform, with: str, reason: str)
     }
 }
 
+/// A key that people need to write or to correct what they wrote.
+priv fn is_writing_key(code: str) -> bool {
+    // "Key172" is a key without a name, such as one for the volume
+    if code.starts_with("Key") { return code.len == 4u64 }
+    if code.starts_with("Digit") || code.starts_with("Numpad") || code.starts_with("Bracket") || code.starts_with("Intl") { return true }
+    match code {
+        "Space" | "Enter" | "Tab" | "Backspace" | "Delete" | "Minus" | "Equal" | "Backslash" | "Semicolon" | "Quote" | "Backquote"
+        | "Comma" | "Period" | "Slash" => true
+        _ => false
+    }
+}
+
+/// Alone or with Shift such a key is no shortcut: with Shift + D every capital D would start a dictation.
+pub fn writes_text(keys: [str]) -> bool {
+    let writes = false
+    for k in keys {
+        if is_writing_key(k) { writes = true }
+        if is_modifier_key(k) && k != "ShiftLeft" && k != "ShiftRight" { return false }
+    }
+    writes
+}
+
+/// The name of an action in Settings.
+pub fn action_label(action_id: str) -> str {
+    match action_id {
+        "dictate.primary" => "Dictate"
+        "dictate.toggle" => "Hands-Free"
+        "dictate.command" => "Rewrite Selection"
+        "dictate.send" => "Commit & Return"
+        "dictate.cancel" => "Cancel"
+        "profile.switcher" => "Switch Profile"
+        "ui.cycle_preset" => "Switch HUD"
+        "history.paste_last" => "Paste Last"
+        "meeting.toggle" => "Meeting"
+        "studio.toggle" => "Show Window"
+        "dictate.flipLanguage" => "Flip Language"
+        _ => action_id.clone()
+    }
+}
+
+/// Another action that has these keys already. Two actions on one key: only the first would ever run.
+priv fn action_with(bindings: [core_protocol.KeyBinding], but: str, keys: [str]) -> Option<str> {
+    for b in bindings {
+        if b.enabled && b.action_id != but && keys_exact_match(b.keys.view_of(), keys) { return .Some(b.action_id.clone()) }
+    }
+    .None
+}
+
+/// May `action_id` have these keys? `Blocked` must not be saved. Enter and Esc alone are fine for the two actions that
+/// only listen while somebody speaks.
+pub fn check_binding(
+    platform: core_protocol.Platform,
+    bindings: [core_protocol.KeyBinding],
+    action_id: str,
+    keys: [str],
+) -> core_protocol.ConflictReport {
+    let only_while_speaking = keys.len == 1u64
+        && (action_id == "dictate.send" && keys[0u64] == "Enter" || action_id == "dictate.cancel" && keys[0u64] == "Escape")
+    let report = if writes_text(keys) && !only_while_speaking {
+        let add = match platform {
+            core_protocol.Platform.Macos => "⌘, ⌥ or ⌃"
+            core_protocol.Platform.Windows => "Ctrl, Alt or Win"
+            _ => "Ctrl, Alt or Super"
+        }
+        blocked_report(platform, "A key for writing", "You need it for your text. Add $add, or take a function key.")
+    } else if action_with(bindings, action_id, keys) is .Some(other) {
+        blocked_report(platform, action_label(other), "This action has the key already. Take another key, or change that action first.")
+    } else {
+        check_conflict(platform, keys)
+    }
+    let free: Vec<core_protocol.SuggestedBinding> = []
+    for s in report.suggested_alternatives {
+        if action_with(bindings, action_id, s.keys.view_of()) is .None { free.push(s.clone()) }
+    }
+    report.suggested_alternatives = free
+    report
+}
+
 priv fn is_letter_or_digit(code: str) -> bool {
     code.starts_with("Key") || code.starts_with("Digit")
 }

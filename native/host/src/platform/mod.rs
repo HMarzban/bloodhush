@@ -54,7 +54,10 @@ pub trait PlatformOps {
     fn hotkey_start(handle: &mut Self::Handle) -> i32;
     fn hotkey_stop(handle: &mut Self::Handle) -> i32;
     /// The chords that are not for the app in front as well. Only where the listener is in the way of the keys.
-    fn hold_back_chords(_chords: &[u32]) {}
+    /// Returns a bit for each that another program has already.
+    fn hold_back_chords(_chords: &[u32]) -> u32 {
+        0
+    }
     /// `LEDE_KEYS_*`: who listens for the dictation key while another app is in front.
     fn key_mode(handle: &mut Self::Handle) -> i32;
     fn key_setup(handle: &mut Self::Handle) -> i32;
@@ -198,7 +201,7 @@ pub fn hotkey_start(handle: &mut PlatformHandle) -> i32 {
 pub fn hotkey_stop(handle: &mut PlatformHandle) -> i32 {
     <CurrentPlatform as PlatformOps>::hotkey_stop(handle)
 }
-pub fn hold_back_chords(chords: &[u32]) {
+pub fn hold_back_chords(chords: &[u32]) -> u32 {
     <CurrentPlatform as PlatformOps>::hold_back_chords(chords)
 }
 pub fn key_mode(handle: &mut PlatformHandle) -> i32 {

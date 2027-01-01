@@ -768,8 +768,7 @@ pub unsafe extern "C" fn lede_shim_hotkey_hold_back(ctx: *mut LedeShimCtx, chord
     if ctx.is_null() || (chords.is_null() && n > 0) {
         return LEDE_ERR_INVALID_ARG;
     }
-    platform::hold_back_chords(if n == 0 { &[] } else { std::slice::from_raw_parts(chords, n) });
-    LEDE_OK
+    platform::hold_back_chords(if n == 0 { &[] } else { std::slice::from_raw_parts(chords, n) }) as i32
 }
 
 #[unsafe(no_mangle)]

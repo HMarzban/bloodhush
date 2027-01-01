@@ -517,6 +517,36 @@ test "Linux and Windows settings of 1.0.1 get keys that work there, and what a p
     assert mac.shortcuts[0u64].keys == ["AltRight"]
 }
 
+test "Who comes from 1.0.1 on Linux or Windows is told of the key once, and nobody else" {
+    provide { std.sys.MemFs } {
+        for plat in [core_protocol.Platform.Windows, core_protocol.Platform.LinuxX11, core_protocol.Platform.LinuxWayland, core_protocol.Platform.Macos] {
+            let mac = plat is core_protocol.Platform.Macos
+            let old = PersistedSettings.defaults(plat)
+            assert !old.tell_of_key
+            // A new person sees the guide
+            assert !migrate_settings(mut old, plat) && !old.tell_of_key
+            old.key_defaults = 0u32
+            let _ = migrate_settings(mut old, plat)
+            // The guide was not seen to its end: it comes again
+            assert !old.tell_of_key
+            old.key_defaults = 0u32
+            old.onboarding_completed = true
+            let _ = migrate_settings(mut old, plat)
+            assert old.tell_of_key == !mac
+            old.tell_of_key = false
+            let _ = migrate_settings(mut old, plat)
+            // Told once
+            assert !old.tell_of_key
+        }
+        for by_guide in [true, false] {
+            let store = LocalStore.open("/data", core_protocol.Platform.LinuxX11)?
+            store.settings.tell_of_key = true
+            if by_guide { store.set_onboarding_completed(true)? } else { store.told_of_key()? }
+            assert !LocalStore.open("/data", core_protocol.Platform.LinuxX11)?.settings.tell_of_key
+        }
+    }
+}
+
 /// A disk that fills up in the middle of an append: half of the bytes arrive. Everything else goes on to the real one.
 layer FullDisk: std.sys.Fs needs { std.sys.Fs } {
     fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {

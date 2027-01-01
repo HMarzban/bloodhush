@@ -31,6 +31,8 @@ pub struct PersistedSettings {
     pub snippets: Vec<core_protocol.VoiceSnippet> = []
     /// Which set of default keys this file has had; see `migrate_settings`. 0: written before Linux and Windows heard a key.
     pub key_defaults: u32 = 0u32
+    /// Somebody used 1.0.1 on Linux or Windows, where no key worked, and has not been told yet that one works now.
+    pub tell_of_key: bool = false
 }
 
 pub fn PersistedSettings.defaults(platform: core_protocol.Platform) -> PersistedSettings {
@@ -49,6 +51,7 @@ pub fn PersistedSettings.defaults(platform: core_protocol.Platform) -> Persisted
         dictionary: []
         snippets: []
         key_defaults: KEY_DEFAULTS
+        tell_of_key: false
     }
 }
 
@@ -586,6 +589,13 @@ pub fn LocalStore.set_onboarding_completed(
     done: bool,
 ) needs { std.sys.Fs } fails { StoreError } {
     store.settings.onboarding_completed = done
+    // The guide says it all
+    if done { store.settings.tell_of_key = false }
+    store.save_settings()?
+}
+
+pub fn LocalStore.told_of_key(mut store: LocalStore) needs { std.sys.Fs } fails { StoreError } {
+    store.settings.tell_of_key = false
     store.save_settings()?
 }
 

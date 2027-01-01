@@ -516,6 +516,7 @@ pub struct LedeController {
     priv hud_up_for_notch: bool = false
     priv last_visual_preset: core_protocol.HudPreset = core_protocol.HudPreset.GlassPill
     priv capture_start_ms: u64 = 0u64
+    priv capture_action: str = ""
     priv last_app_id: str = ""
     priv last_window_title: str = ""
     priv last_dl_tray_tooltip: str = ""
@@ -1153,7 +1154,7 @@ pub fn LedeController.snapshot(ctrl: LedeController) -> core_protocol.AppStateSn
     }
 }
 
-priv fn build_snapshot_value(ctrl: LedeController) -> std.json.Value fails { std.json.Bad } {
+priv fn build_snapshot_value(ctrl: LedeController) -> std.json.Value needs { DesktopHost } fails { std.json.Bad } {
     let base = core_protocol.to_json_value<core_protocol.AppStateSnapshot>(ctrl.snapshot())?
     // Attach store collections (`history` capped to 50, `dictionary`, `snippets`) so Studio boots in one RPC.
     match move base {
@@ -1165,6 +1166,8 @@ priv fn build_snapshot_value(ctrl: LedeController) -> std.json.Value fails { std
                 ctrl.store.history.clone()
             }
             ob.push("dataNotice", std.json.Value.Str { value: ctrl.data_notice.clone() })
+            ob.push("keyNews", std.json.Value.Bool { value: ctrl.store.settings.tell_of_key })
+            ob.push("shortcutsTaken", core_protocol.to_json_value<Vec<str>>(DesktopHost.chords_taken())?)
             ob.push("hudVisible", std.json.Value.Bool { value: ctrl.hud_visible })
             ob.push("customHud", core_protocol.to_json_value<core_protocol.CustomHudState>(ctrl.store.settings.custom_hud)?)
             ob.push("rewriteConfig", core_protocol.to_json_value<core_protocol.RewriteConfig>(ctrl.store.settings.rewrite_config)?)
@@ -1960,6 +1963,13 @@ const PASTE_LATER: InjectOutcome = InjectOutcome {
 }
 
 /// What could only be copied: all of it together, because the clipboard holds one text.
+/// The text was for the app that was in front when somebody spoke. It goes into no other one.
+priv fn other_app_notice(platform: core_protocol.Platform, on_clipboard: bool) -> str {
+    if !on_clipboard { return "Another app came to the front. The text is in History." }
+    let keys = if platform is core_protocol.Platform.Macos { "⌘V" } else { "Ctrl+V" }
+    "Another app came to the front. Copied, press $keys where you want the text"
+}
+
 priv struct OnlyCopied {
     text: str = ""
     notice: Option<str> = .None
@@ -1986,7 +1996,7 @@ priv fn paste_waiting(mut ctrl: LedeController) -> OnlyCopied needs { std.sys.Fs
                 injected: false
                 clipboard_only: on_clipboard
                 kind: core_protocol.InjectionOutcomeKind.ClipboardOnly
-                notice: .Some(if on_clipboard { "App changed · Copied" } else { "App changed · Saved to History" })
+                notice: .Some(other_app_notice(ctrl.platform, on_clipboard))
             }
         }
         if res.later {
@@ -2086,14 +2096,14 @@ priv fn finalize_dictation_commit(
                 injected: false
                 clipboard_only: true
                 kind: core_protocol.InjectionOutcomeKind.ClipboardOnly
-                notice: .Some("App changed during rewrite · Copied")
+                notice: .Some(other_app_notice(ctrl.platform, true))
             }
         } else {
             InjectOutcome {
                 injected: false
                 clipboard_only: false
                 kind: core_protocol.InjectionOutcomeKind.Skipped
-                notice: .Some("App changed during rewrite · Saved to history")
+                notice: .Some(other_app_notice(ctrl.platform, false))
             }
         }
     } else {
@@ -2859,6 +2869,13 @@ priv fn dispatch_rpc(
             core_protocol.RpcResponse.ok(move id, j_ok_val())
         }
 
+        "shortcut.newsRead" => {
+            ctrl.store.told_of_key() catch {
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, store_error_text(e))
+            }
+            core_protocol.RpcResponse.ok(move id, j_ok_val())
+        }
+
         "data.noticeRead" => {
             ctrl.data_notice = ""
             core_protocol.RpcResponse.ok(move id, j_ok_val())
@@ -3084,7 +3101,13 @@ priv fn dispatch_rpc(
         "shortcut.beginCapture" => {
             ctrl.fsm.begin_capture()
             ctrl.capture_start_ms = now_ms
-            DesktopHost.clear_hotkeys()
+            ctrl.capture_action = j_str(params, "actionId") ?? ""
+            if ctrl.platform is core_protocol.Platform.LinuxX11 {
+                // The desktop keeps Super from every window, so the app goes on listening. No chord is held back meanwhile
+                let _ = DesktopHost.register_hotkeys([])
+            } else {
+                DesktopHost.clear_hotkeys()
+            }
             core_protocol.RpcResponse.ok(move id, j_ok_val())
         }
 
@@ -3096,7 +3119,8 @@ priv fn dispatch_rpc(
 
         "shortcut.validate" => {
             let keys = j_str_vec(params, "keys") ?? []
-            let report = core_shortcuts.check_conflict(ctrl.platform, keys.view_of())
+            let action_id = j_str(params, "actionId") ?? ""
+            let report = core_shortcuts.check_binding(ctrl.platform, ctrl.store.settings.shortcuts.view_of(), action_id, keys.view_of())
             let rv = core_protocol.to_json_value<core_protocol.ConflictReport>(report) catch {
                 std.json.Bad { .. } => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "conflict encode failed")
             }
@@ -3115,6 +3139,13 @@ priv fn dispatch_rpc(
             let dt_ms = (j_u64(params, "doubleTapWindowMs") ?? core_shortcuts.DEFAULT_DOUBLE_TAP_WINDOW_MS.to_u64()).to_u32()
             let enabled = j_bool(params, "enabled") ?? true
             let portal = j_bool(params, "portalManaged") ?? false
+            // No keys at all: the action has none any more
+            if enabled && keys.len() > 0u64 {
+                let report = core_shortcuts.check_binding(ctrl.platform, ctrl.store.settings.shortcuts.view_of(), action_id, keys.view_of())
+                if report.severity is core_protocol.ConflictSeverity.Blocked {
+                    return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INVALID_PARAMS, "${report.conflict_with ?? ""}: ${report.reason ?? ""}")
+                }
+            }
 
             let kb = core_protocol.KeyBinding {
                 action_id: action_id.clone()
@@ -3983,7 +4014,7 @@ priv fn run_key_action(
                 elapsed_ms: elapsed
             })
             if is_down && active_keys.len() > 0u64 {
-                let report = core_shortcuts.check_conflict(ctrl.platform, active_keys.view_of())
+                let report = core_shortcuts.check_binding(ctrl.platform, ctrl.store.settings.shortcuts.view_of(), ctrl.capture_action, active_keys.view_of())
                 emit_notif<core_protocol.ConflictReport>("shortcut.conflict_report", report)
             }
         }

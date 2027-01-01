@@ -403,7 +403,8 @@ int32_t           lede_shim_play_earcon(lede_shim_ctx *ctx, int32_t earcon_id, f
 int32_t           lede_shim_hotkey_start(lede_shim_ctx *ctx);
 int32_t           lede_shim_hotkey_stop(lede_shim_ctx *ctx);
 /* Chords that the app in front does not get, until the next list or lede_shim_hotkey_stop. Each is the raw_keycode of
- * its key | LEDE_MOD_* << 16. The events come as before. Only Windows needs this, elsewhere it does nothing. */
+ * its key | LEDE_MOD_* << 16. The events come as before. For Windows and X11, elsewhere it does nothing.
+ * Returns LEDE_OK, or a bit for each of the first 30 chords that another program has already (X11): it answers too. */
 int32_t           lede_shim_hotkey_hold_back(lede_shim_ctx *ctx, const uint32_t *chords, size_t n);
 int32_t           lede_shim_key_poll(lede_shim_ctx *ctx, lede_key_event *out);
 int32_t           lede_shim_key_mode(lede_shim_ctx *ctx); /* LEDE_KEYS_*; quick, asked often */

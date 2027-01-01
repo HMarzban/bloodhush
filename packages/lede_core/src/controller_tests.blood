@@ -1469,7 +1469,7 @@ test "W2-B1.3: non-blocking PendingRewrite (Cleaning, Escape/dictation.cancel, f
         assert ctrl.dictation.phase == core_protocol.DictationPhase.Cleaning
         FakeHostCtrl.set_active_app(ActiveAppInfo { app_id: "com.apple.Terminal", app_name: "Terminal" })
         ctrl.tick(250u64) // completes with focus drift!
-        assert ctrl.clipboard_only_notice == .Some("App changed during rewrite · Copied")
+        assert ctrl.clipboard_only_notice == .Some("Another app came to the front. Copied, press ⌘V where you want the text")
         assert FakeHostCtrl.injected_texts().len() == 0u64
         assert FakeHostCtrl.clipboard_texts() == ["Rewritten text."]
         assert ctrl.store.history.len() == 1u64
@@ -2624,8 +2624,8 @@ test "The key pressed again right after letting go: both texts arrive, in order"
 test "A text that had to wait goes into no other app, and what was only copied is copied together" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
         seed_starter_pack()?
-        let ctrl = LedeController.init()?
         FakeHostCtrl.set_platform(core_protocol.Platform.LinuxWayland)
+        let ctrl = LedeController.init()?
         FakeHostCtrl.set_active_app(ActiveAppInfo { app_id: "editor", app_name: "Editor" })
         let later = InjectOutcome { injected: false, kind: core_protocol.InjectionOutcomeKind.Skipped, later: true }
         FakeHostCtrl.set_inject_outcome(later.clone())
@@ -2657,7 +2657,7 @@ test "A text that had to wait goes into no other app, and what was only copied i
         ctrl.tick(11_100u64)
         assert FakeHostCtrl.injected_texts().len() == pasted
         assert FakeHostCtrl.clipboard_texts().contains("Third text")
-        assert ctrl.clipboard_only_notice == .Some("App changed · Copied")
+        assert ctrl.clipboard_only_notice == .Some("Another app came to the front. Copied, press Ctrl+V where you want the text")
     }
 }
 
@@ -2850,5 +2850,65 @@ test "the display that came with the notch goes with it, and one that was asked 
             assert FakeHostCtrl.hud_visible()
             let _ = next.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"ui.showHud\",\"params\":{\"visible\":false}}")
         }
+    }
+}
+
+priv fn save_keys(mut c: LedeController, action: str, keys: str, more: str) -> str needs { std.sys.Fs, std.sys.Clock, AsrEngine, DesktopHost } {
+    c.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"shortcut.save\",\"params\":{\"actionId\":\"$action\",\"mode\":\"chord\",\"keys\":[$keys]$more}}")
+}
+
+test "A key that writes, or that another action has, is not saved" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        FakeHostCtrl.set_platform(core_protocol.Platform.LinuxX11)
+        let ctrl = LedeController.init()?
+        let before = ctrl.store.settings.shortcuts.clone()
+        for keys in ["\"KeyA\"", "\"ShiftLeft\",\"KeyD\""] {
+            let r = save_keys(mut ctrl, "history.paste_last", keys, "")
+            assert r.contains("\"error\"") && r.contains("You need it for your text")
+        }
+        let r = save_keys(mut ctrl, "history.paste_last", "\"ControlRight\"", "")
+        assert r.contains("\"error\"") && r.contains("Dictate: This action has the key already")
+        assert ctrl.store.settings.shortcuts == before && ctrl.fsm.bindings == before
+        for (action, keys) in [("history.paste_last", "\"F8\""), ("dictate.send", "\"Enter\""), ("history.paste_last", "")] {
+            let ok = save_keys(mut ctrl, action, keys, "")
+            assert !ok.contains("\"error\"")
+        }
+        // Off, it is in nobody's way
+        let off = save_keys(mut ctrl, "history.paste_last", "\"ControlRight\"", ",\"enabled\":false")
+        assert !off.contains("\"error\"")
+    }
+}
+
+test "X11: while a shortcut is recorded the app listens itself, because the page never gets Super" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        for (platform, listens) in [(core_protocol.Platform.LinuxX11, 1u64), (core_protocol.Platform.Windows, 0u64), (core_protocol.Platform.Macos, 0u64)] {
+            FakeHostCtrl.set_platform(platform)
+            let ctrl = LedeController.init()?
+            let calls = FakeHostCtrl.hotkey_register_calls()
+            let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"shortcut.beginCapture\",\"params\":{\"actionId\":\"dictate.toggle\"}}")
+            assert FakeHostCtrl.hotkey_register_calls() == calls + listens
+            // Nothing is held back, or the chord that is there now could not be pressed for another action
+            assert FakeHostCtrl.registered_hotkeys_count() == 0u64
+            let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shortcut.endCapture\",\"params\":{}}")
+            assert FakeHostCtrl.registered_hotkeys_count() == 11u64
+        }
+    }
+}
+
+test "The page is told whose key another program has, and the news of the key until it is read" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        FakeHostCtrl.set_platform(core_protocol.Platform.LinuxX11)
+        let ctrl = LedeController.init()?
+        let ask = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"state.getSnapshot\",\"params\":{}}"
+        let first = ctrl.handle_rpc_json(ask)
+        assert first.contains("\"shortcutsTaken\":[]") && first.contains("\"keyNews\":false")
+        FakeHostCtrl.set_chords_taken(["meeting.toggle"])
+        ctrl.store.settings.tell_of_key = true
+        let told = ctrl.handle_rpc_json(ask)
+        assert told.contains("\"shortcutsTaken\":[\"meeting.toggle\"]") && told.contains("\"keyNews\":true")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shortcut.newsRead\",\"params\":{}}")
+        assert ctrl.handle_rpc_json(ask).contains("\"keyNews\":false")
+        let next = LedeController.init()?
+        assert next.handle_rpc_json(ask).contains("\"keyNews\":false")
     }
 }

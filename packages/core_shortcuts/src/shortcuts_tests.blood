@@ -244,3 +244,37 @@ test "The desktop's key keeps hold only and press only, and nothing is lost when
     gone.begin_capture()
     assert gone.on_desktop_key(true, 2_000u64) is FsmAction.None
 }
+
+priv fn is_refused(p: core_protocol.Platform, action: str, keys: str) -> bool {
+    let has = default_bindings(p)
+    check_binding(p, has[..], action, std.text.split(keys, "+")[..]).severity is core_protocol.ConflictSeverity.Blocked
+}
+
+test "A key for writing is no shortcut, alone or with Shift" {
+    for p in [core_protocol.Platform.Macos, core_protocol.Platform.Windows, core_protocol.Platform.LinuxX11, core_protocol.Platform.LinuxWayland] {
+        for keys in ["KeyA", "Digit4", "Space", "Comma", "Numpad7", "NumpadDivide", "BracketLeft", "IntlBackslash", "Tab", "Backspace", "Enter",
+            "ShiftLeft+KeyD", "ShiftRight+Slash", "ShiftLeft+ShiftRight+KeyD"] {
+            assert is_refused(p, "dictate.primary", keys)
+            assert is_refused(p, "history.paste_last", keys)
+        }
+        for keys in ["F8", "ShiftLeft+F8", "Pause", "ScrollLock", "Insert", "ShiftRight", "Key172", "ControlLeft+AltLeft+KeyA", "Mouse4"] {
+            assert !is_refused(p, "history.paste_last", keys)
+        }
+        assert !is_refused(p, "dictate.send", "Enter") && !is_refused(p, "dictate.cancel", "Escape")
+    }
+}
+
+test "One key belongs to one action, and the report names it" {
+    let p = core_protocol.Platform.LinuxX11
+    let has = default_bindings(p)
+    let report = check_binding(p, has[..], "history.paste_last", ["KeyD", "ShiftLeft", "MetaLeft"])
+    assert report.severity is core_protocol.ConflictSeverity.Blocked
+    assert report.conflict_with == .Some("Hands-Free")
+    // The keys offered instead are free: both with the right Ctrl are the dictation key's
+    for s in report.suggested_alternatives { assert s.keys != ["ControlRight"] }
+    assert check_binding(p, has[..], "dictate.primary", ["KeyA"]).suggested_alternatives.len() >= 2u64
+    // Its own key, and the key of an action that is off
+    assert check_binding(p, has[..], "dictate.toggle", ["MetaLeft", "ShiftLeft", "KeyD"]).severity is core_protocol.ConflictSeverity.Clean
+    has[1u64].enabled = false
+    assert check_binding(p, has[..], "history.paste_last", ["MetaLeft", "ShiftLeft", "KeyD"]).severity is core_protocol.ConflictSeverity.Clean
+}

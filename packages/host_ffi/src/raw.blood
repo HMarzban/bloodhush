@@ -651,34 +651,53 @@ priv fn modifier_bit_of(name: str) -> u32 {
     }
 }
 
-/// Our chords that the app in front must not get as well: Notepad answers Alt+Shift+D with its menu, and the paste is
-/// lost there. Only a key together with Ctrl, Alt or Win: a key alone and a modifier alone always go on to the app.
+/// The chord of a binding that the app in front must not get as well, 0 for none: Notepad answers Alt+Shift+D with its menu,
+/// and an editor on X11 writes the D of Super+Shift+D. A key alone, or with Shift, stays with the app too. On a Mac and on
+/// Wayland nothing is held back.
+pub fn chord_to_hold_back(platform: core_protocol.Platform, b: core_protocol.KeyBinding) -> u32 {
+    if !(platform is core_protocol.Platform.Windows) && !(platform is core_protocol.Platform.LinuxX11) { return 0u32 }
+    // Esc and Enter end a dictation, but the app in front gets them too
+    if !b.enabled || b.action_id == "dictate.cancel" || b.action_id == "dictate.send" { return 0u32 }
+    let mods = 0u32
+    let code = 0u32
+    let keys = 0u64
+    for k in b.keys {
+        let bit = modifier_bit_of(k)
+        if bit != 0u32 {
+            mods = mods | bit
+            continue
+        }
+        keys += 1u64
+        for raw in 1u16..256u16 {
+            if keycode_to_name(platform, raw) == k {
+                code = raw.to_u32()
+                break
+            }
+        }
+    }
+    if keys != 1u64 || code == 0u32 || (mods & ~(LEDE_MOD_LSHIFT | LEDE_MOD_RSHIFT)) == 0u32 { return 0u32 }
+    code | (mods << 16u32)
+}
+
 pub fn chords_to_hold_back(platform: core_protocol.Platform, bindings: [core_protocol.KeyBinding]) -> Vec<u32> {
     let out: Vec<u32> = []
-    if !(platform is core_protocol.Platform.Windows) { return out }
     for b in bindings {
-        // Esc and Enter end a dictation, but the app in front gets them too
-        if !b.enabled || b.action_id == "dictate.cancel" || b.action_id == "dictate.send" { continue }
-        let mods = 0u32
-        let code = 0u32
-        let keys = 0u64
-        for k in b.keys {
-            let bit = modifier_bit_of(k)
-            if bit != 0u32 {
-                mods = mods | bit
-                continue
-            }
-            keys += 1u64
-            for vk in 1u16..255u16 {
-                if win32_vk_to_name(vk) == k {
-                    code = vk.to_u32()
-                    break
-                }
-            }
-        }
-        if keys == 1u64 && code != 0u32 && (mods & ~(LEDE_MOD_LSHIFT | LEDE_MOD_RSHIFT)) != 0u32 {
-            out.push(code | (mods << 16u32))
-        }
+        let chord = chord_to_hold_back(platform, b)
+        if chord != 0u32 { out.push(chord) }
+    }
+    out
+}
+
+/// Whose chord another program had first, from the answer of `lede_shim_hotkey_hold_back`: a bit for each chord in the list.
+pub fn actions_with_taken_chord(platform: core_protocol.Platform, bindings: [core_protocol.KeyBinding], taken: i32) -> Vec<str> {
+    let out: Vec<str> = []
+    if taken <= 0i32 { return out }
+    let bit = 1u32
+    for b in bindings {
+        if chord_to_hold_back(platform, b) == 0u32 { continue }
+        if (taken.to_u32() & bit) != 0u32 { out.push(b.action_id.clone()) }
+        bit = bit << 1u32
+        if bit > 0x3fff_ffffu32 { break }
     }
     out
 }

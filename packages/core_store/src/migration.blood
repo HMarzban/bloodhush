@@ -57,6 +57,8 @@ pub fn migrate_settings(
             }
         }
         settings.key_defaults = KEY_DEFAULTS
+        // Whoever has not seen the guide to its end gets it, and it tells of the key
+        settings.tell_of_key = settings.onboarding_completed
         changed = true
     }
 

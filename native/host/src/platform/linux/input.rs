@@ -13,6 +13,7 @@ const APP_ID: &str = "app.bloodhush.desktop";
 unsafe extern "C" {
     fn lede_linux_keys_start(rust_ctx: *mut c_void) -> i32;
     fn lede_linux_keys_stop();
+    fn lede_linux_keys_hold_back(chords: *const u32, n: usize) -> u32;
     fn lede_linux_desktop_keys_start(rust_ctx: *mut c_void) -> i32;
     fn lede_linux_desktop_keys_mute();
     fn lede_linux_desktop_key_mode() -> i32;
@@ -57,6 +58,10 @@ pub fn hotkey_start(handle: &mut PlatformHandle) -> i32 {
         unsafe { lede_linux_input_data_dir(dir.as_ptr()) };
     }
     unsafe { lede_linux_desktop_keys_start(handle._rust_ctx) }
+}
+
+pub fn hold_back_chords(chords: &[u32]) -> u32 {
+    if is_wayland() { 0 } else { unsafe { lede_linux_keys_hold_back(chords.as_ptr(), chords.len()) } }
 }
 
 pub fn hotkey_stop(_handle: &mut PlatformHandle) -> i32 {
@@ -682,6 +687,30 @@ print(clip.wait_for_text(), told.get_data().decode() if told else "no hint")
         let (lines, sink) = (std::io::BufReader::new(field.stdout.take().unwrap()).lines(), Arc::clone(&text));
         thread::spawn(move || lines.map_while(Result::ok).for_each(|l| *sink.lock().unwrap() = l));
         until("the field", || *text.lock().unwrap() == "ready");
+
+        // Super+Shift+D: also written by the app in front, unless it is ours alone. NumLock makes no difference
+        let chord = "keydown 133 keydown 50 key 40 keyup 50 keyup 133";
+        let d = 40 | (0x41 << 16);
+        let told = [(3, 133, 0x40), (3, 50, 0x41), (1, 40, 0x41), (2, 40, 0x41), (3, 50, 0x40), (3, 133, 0)];
+        assert_eq!(hold_back_chords(&[d, 41 | (0x14 << 16)]), 0, "nobody else has them");
+        for lock in ["", "key 77", "key 66", "key 77", "key 66"] {
+            if !lock.is_empty() {
+                press(lock);
+            }
+            press(chord);
+            let heard: Vec<_> = heard().into_iter().filter(|e| e.1 != 66 && e.1 != 77).collect();
+            assert_eq!(heard, told, "we hear it as before");
+            assert_eq!(*text.lock().unwrap(), "ready", "the app in front does not, {lock}");
+        }
+        press("key 41");
+        until("a plain f", || *text.lock().unwrap() == "f");
+        assert_eq!(hold_back_chords(&[40 | (0x40 << 16), d]), 1, "openbox shows the desktop with Super+D, and tells us so");
+        assert_eq!(hold_back_chords(&[]), 0);
+        press(chord);
+        until("no longer ours", || *text.lock().unwrap() == "fD");
+        press("key ctrl+a BackSpace");
+        until("an empty field", || text.lock().unwrap().is_empty());
+        heard();
 
         assert_eq!(inject_text("One.", 100, 0), LEDE_OK);
         assert_eq!(inject_text("Two.", 100, 0), LEDE_OK, "before the old clipboard came back");

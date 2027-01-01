@@ -93,7 +93,7 @@ static void drain_fd(int fd) {
     F(delete_property) F(get_property) F(get_property_reply) F(get_property_value) F(get_property_value_length) \
     F(set_selection_owner) F(get_selection_owner) F(get_selection_owner_reply) F(convert_selection) F(send_event) \
     F(query_keymap) F(query_keymap_reply) F(setup_roots_iterator) F(get_input_focus) F(get_input_focus_reply) \
-    F(grab_keyboard) F(grab_keyboard_reply) F(ungrab_keyboard)
+    F(grab_keyboard) F(grab_keyboard_reply) F(ungrab_keyboard) F(request_check)
 
 #define FIELD(name) __typeof__(&xcb_##name) name;
 static struct { XCB_FUNCTIONS(FIELD) } x;
@@ -355,11 +355,11 @@ static uint32_t modifier_of(const Keymap *m, unsigned key) {
 /* Keys that write no text: they may be a shortcut by themselves. */
 static bool writes_nothing(unsigned key) {
     switch (key) {
-        case 9: case 23: case 36: case 49: case 66: case 78: case 107: case 110: case 112: case 115: case 117: case 118:
-        case 119: case 127: case 135: case 77: case 104: case 106: case 95: case 96:
+        case 9: case 23: case 36: case 66: case 78: case 107: case 110: case 112: case 115: case 117: case 118:
+        case 119: case 127: case 135: case 77: case 104: case 95: case 96:
             return true;
         default:
-            return (key >= 67 && key <= 76) || (key >= 79 && key <= 91) || (key >= 191 && key <= 202);
+            return (key >= 67 && key <= 76) || (key >= 191 && key <= 202);
     }
 }
 
@@ -484,13 +484,229 @@ static void raw_key(Keys *k, unsigned source, unsigned key, bool down) {
     if (is_down(k, key) != was) key_changed(k, key, down);
 }
 
+/* ---- Chords of ours that the app in front does not get ----
+ *
+ * The listening above is only that: a D pressed with Super and Shift is also written. So the last key of such a chord is
+ * asked for (a passive grab), by a connection of its own, because the server hides the raw keys from a client that has one.
+ * GNOME takes Super for itself, and hands the key after it to the window in front, past everything that is asked for at the
+ * root window. So chords with Super are asked for at that window too. */
+
+enum { MAX_CHORDS = 30, XI_PASSIVE_GRAB = 54, XI_PASSIVE_UNGRAB = 55, ALL_MASTERS = 1, KEYCODE = 1 };
+
+static struct {
+    pthread_mutex_t mu;
+    pthread_cond_t finished;
+    uint32_t chord[MAX_CHORDS]; /* the key in the low 16 bits, LEDE_MOD_* above */
+    int count;
+    unsigned asked, answered;
+    uint32_t taken; /* a bit for each chord that another program has */
+    _Atomic uint32_t keys[8]; /* the keys of the chords, for the paste */
+} g_keep = {.mu = PTHREAD_MUTEX_INITIALIZER, .finished = PTHREAD_COND_INITIALIZER};
+
+typedef struct {
+    XConn x;
+    uint32_t chord[MAX_CHORDS];
+    int count;
+    unsigned answered;
+    uint16_t alt, altgr, super, locks[4];
+    xcb_atom_t active;
+    xcb_window_t front;
+} Keeper;
+
+/* Which bit of the eight each key has is up to the keyboard settings. */
+static void keeper_modifiers(Keeper *k) {
+    uint8_t *r = x_reply(&k->x, x_request(&k->x, 119 /* GetModifierMapping */, (uint8_t[4]){0}, 4, true));
+    uint16_t of[256] = {0};
+    for (unsigned i = 0; r && i < 8u * r[1]; i++) of[r[32 + i]] |= (uint16_t)(1u << (i / r[1]));
+    free(r);
+    k->alt = of[64] ? of[64] : XCB_MOD_MASK_1;
+    k->altgr = of[108] ? of[108] : XCB_MOD_MASK_5;
+    k->super = of[133] ? of[133] : XCB_MOD_MASK_4;
+    uint16_t num = of[77] ? of[77] : XCB_MOD_MASK_2;
+    memcpy(k->locks, (uint16_t[4]){0, XCB_MOD_MASK_LOCK, num, XCB_MOD_MASK_LOCK | num}, sizeof k->locks);
+}
+
+static uint16_t keeper_mask(const Keeper *k, uint32_t chord) {
+    uint32_t mods = chord >> 16;
+    return (uint16_t)((mods & (LEDE_MOD_LSHIFT | LEDE_MOD_RSHIFT) ? XCB_MOD_MASK_SHIFT : 0)
+        | (mods & (LEDE_MOD_LCTRL | LEDE_MOD_RCTRL) ? XCB_MOD_MASK_CONTROL : 0) | (mods & LEDE_MOD_LALT ? k->alt : 0)
+        | (mods & LEDE_MOD_RALT ? k->altgr : 0) | (mods & (LEDE_MOD_LMETA | LEDE_MOD_RMETA) ? k->super : 0));
+}
+
+/* False when another program has this chord. Each kind of grab only notices its own kind: GNOME's are of XInput, those of
+ * KDE and Xfce are of the core protocol. What counts is the chord without NumLock and CapsLock: GNOME has Super+Shift+D
+ * with either of them, and does nothing with it. */
+static bool keeper_grab(Keeper *k, xcb_window_t at, uint32_t chord, bool core) {
+    uint16_t mask = keeper_mask(k, chord), key = (uint16_t)chord;
+    bool free_for_us = true;
+    struct {
+        uint8_t major, minor;
+        uint16_t length;
+        uint32_t time, window, cursor, key;
+        uint16_t device, modifiers, mask_len;
+        uint8_t type, mode, paired_mode, owner_events;
+        uint16_t pad;
+        uint32_t events, modifier[4];
+    } req = {.minor = XI_PASSIVE_GRAB, .window = at, .key = key, .device = ALL_MASTERS, .modifiers = 4, .mask_len = 1, .type = KEYCODE,
+             .mode = XCB_GRAB_MODE_ASYNC, .paired_mode = XCB_GRAB_MODE_ASYNC, .events = (1u << 2) | (1u << 3) /* press, release */};
+    for (int i = 0; i < 4; i++) req.modifier[i] = mask | k->locks[i];
+    uint8_t *r = x_reply(&k->x, x_request(&k->x, k->x.xinput, &req, sizeof req, true));
+    uint16_t refused = 0;
+    if (r) memcpy(&refused, r + 8, 2);
+    for (int i = 0; i < refused && i < 4; i++) {
+        uint32_t modifiers;
+        memcpy(&modifiers, r + 32 + 8 * i, 4); /* then a status and three bytes of nothing */
+        if (modifiers == mask) free_for_us = false;
+    }
+    free(r);
+    for (int i = 0; core && i < 4; i++) {
+        uint8_t ask[16] = {0};
+        uint16_t mods = mask | k->locks[i];
+        memcpy(ask + 4, &at, 4);
+        memcpy(ask + 8, &mods, 2);
+        ask[10] = (uint8_t)key;
+        ask[11] = ask[12] = XCB_GRAB_MODE_ASYNC;
+        struct iovec v[3] = {{0}, {0}, {ask, sizeof ask}};
+        const xcb_protocol_request_t what = {.count = 1, .opcode = 33 /* GrabKey */, .isvoid = true};
+        xcb_generic_error_t *error = x.request_check(k->x.c, (xcb_void_cookie_t){x.send_request(k->x.c, XCB_REQUEST_CHECKED, v + 2, &what)});
+        if (error && !i) free_for_us = false;
+        free(error);
+    }
+    return free_for_us;
+}
+
+static void keeper_ungrab(Keeper *k, xcb_window_t at, uint32_t chord, bool core) {
+    struct {
+        uint8_t major, minor;
+        uint16_t length;
+        uint32_t window, key;
+        uint16_t device, modifiers;
+        uint8_t type, pad[3];
+        uint32_t modifier;
+    } req = {.minor = XI_PASSIVE_UNGRAB, .window = at, .key = (uint16_t)chord, .device = ALL_MASTERS, .modifiers = 1, .type = KEYCODE, .modifier = 1u << 31 /* any */};
+    x_request(&k->x, k->x.xinput, &req, sizeof req, false);
+    if (!core) return;
+    uint8_t ask[12] = {0, (uint8_t)chord};
+    uint16_t any = XCB_MOD_MASK_ANY;
+    memcpy(ask + 4, &at, 4);
+    memcpy(ask + 8, &any, 2);
+    x_request(&k->x, 34 /* UngrabKey */, ask, sizeof ask, false);
+}
+
+/* The window in front has changed, or the chords have. */
+static void keeper_front(Keeper *k, bool gone) {
+    xcb_window_t front = 0;
+    xcb_get_property_reply_t *r = gone ? NULL
+        : x.get_property_reply(k->x.c, x.get_property(k->x.c, 0, k->x.root, k->active, XCB_ATOM_WINDOW, 0, 1), NULL);
+    if (r && x.get_property_value_length(r) >= 4) memcpy(&front, x.get_property_value(r), 4);
+    free(r);
+    if (front == k->front) return;
+    for (int i = 0; i < k->count; i++) {
+        if (!(k->chord[i] >> 16 & (LEDE_MOD_LMETA | LEDE_MOD_RMETA))) continue;
+        if (k->front) keeper_ungrab(k, k->front, k->chord[i], false); /* when it is closed, that is an error nobody minds */
+        if (front) keeper_grab(k, front, k->chord[i], false);
+    }
+    k->front = front;
+}
+
+static void keeper_drop(Keeper *k) {
+    keeper_front(k, true);
+    for (int i = 0; i < k->count; i++) keeper_ungrab(k, k->x.root, k->chord[i], true);
+    k->count = 0;
+}
+
+static void keeper_follow(Keeper *k, bool again) {
+    pthread_mutex_lock(&g_keep.mu);
+    bool news = g_keep.asked != k->answered;
+    unsigned asked = g_keep.asked;
+    int count = g_keep.count;
+    uint32_t chord[MAX_CHORDS], taken = 0;
+    memcpy(chord, g_keep.chord, sizeof chord);
+    pthread_mutex_unlock(&g_keep.mu);
+    if (!(news || again)) return;
+    if (k->x.c) {
+        keeper_drop(k);
+        keeper_modifiers(k);
+        memcpy(k->chord, chord, sizeof chord);
+        k->count = count;
+        for (int i = 0; i < count; i++)
+            if (!keeper_grab(k, k->x.root, chord[i], true)) taken |= 1u << i;
+        keeper_front(k, false);
+        x.flush(k->x.c);
+    }
+    k->answered = asked;
+    pthread_mutex_lock(&g_keep.mu);
+    g_keep.taken = taken;
+    g_keep.answered = asked;
+    pthread_cond_broadcast(&g_keep.finished);
+    pthread_mutex_unlock(&g_keep.mu);
+}
+
+static void keeper_open(Keeper *k) {
+    memset(k, 0, sizeof *k);
+    if (!x_open(&k->x)) return;
+    k->x.xinput = x_extension(&k->x, "XInputExtension");
+    uint16_t hello[4] = {0, 0, 2, 2};
+    ((uint8_t *)hello)[1] = 47; /* XIQueryVersion */
+    if (k->x.xinput) free(x_reply(&k->x, x_request(&k->x, k->x.xinput, hello, sizeof hello, true)));
+    xcb_intern_atom_reply_t *r = x.intern_atom_reply(k->x.c, x.intern_atom(k->x.c, 0, 18, "_NET_ACTIVE_WINDOW"), NULL);
+    k->active = r ? r->atom : 0;
+    free(r);
+    x.change_window_attributes(k->x.c, k->x.root, XCB_CW_EVENT_MASK, (const uint32_t[]){XCB_EVENT_MASK_PROPERTY_CHANGE});
+    if (!k->x.xinput || !k->active) x_close(&k->x);
+}
+
+static void keeper_read(Keeper *k) {
+    xcb_generic_event_t *e;
+    bool front = false;
+    while (k->x.c && (e = x.poll_for_event(k->x.c))) {
+        if ((e->response_type & 0x7f) == XCB_PROPERTY_NOTIFY) front |= ((xcb_property_notify_event_t *)e)->atom == k->active;
+        free(e);
+    }
+    if (front) keeper_front(k, false), x.flush(k->x.c);
+}
+
+/* These chords are ours alone from now on. Returns a bit for each that another program has already. */
+uint32_t lede_linux_keys_hold_back(const uint32_t *chords, size_t n) {
+    pthread_mutex_lock(&g_keys.mu);
+    bool running = g_keys.running;
+    pthread_mutex_lock(&g_keep.mu);
+    if (n > MAX_CHORDS) n = MAX_CHORDS;
+    uint32_t taken = 0;
+    if ((int)n != g_keep.count || (n && memcmp(chords, g_keep.chord, n * sizeof *chords)) || g_keep.asked != g_keep.answered) {
+        memset(g_keep.chord, 0, sizeof g_keep.chord);
+        if (n) memcpy(g_keep.chord, chords, n * sizeof *chords);
+        g_keep.count = (int)n;
+        g_keep.asked++;
+        uint32_t keys[8] = {0};
+        for (size_t i = 0; i < n; i++) keys[(chords[i] & 0xff) / 32] |= 1u << (chords[i] & 31);
+        for (int i = 0; i < 8; i++) atomic_store(&g_keep.keys[i], keys[i]);
+    }
+    if (running) {
+        wake_fd(g_keys.fd);
+        struct timespec until;
+        clock_gettime(CLOCK_REALTIME, &until);
+        until.tv_sec += 1;
+        while (g_keep.answered != g_keep.asked)
+            if (pthread_cond_timedwait(&g_keep.finished, &g_keep.mu, &until)) break;
+        if (g_keep.answered == g_keep.asked) taken = g_keep.taken;
+    }
+    pthread_mutex_unlock(&g_keep.mu);
+    pthread_mutex_unlock(&g_keys.mu);
+    return taken;
+}
+
 static void *keys_main(void *arg) {
     Keys *k = arg;
+    Keeper keeper;
     pthread_setname_np(pthread_self(), "bloodhush-keys");
-    struct pollfd p[2] = {{x.get_file_descriptor(k->x.c), POLLIN, 0}, {g_keys.fd, POLLIN, 0}};
+    keeper_open(&keeper);
+    keeper_follow(&keeper, true);
+    struct pollfd p[3] = {{x.get_file_descriptor(k->x.c), POLLIN, 0}, {g_keys.fd, POLLIN, 0}, {keeper.x.c ? x.get_file_descriptor(keeper.x.c) : -1, POLLIN, 0}};
     while (!atomic_load(&g_keys.stop) && !x.connection_has_error(k->x.c)) {
         x.flush(k->x.c);
         xcb_generic_event_t *e;
+        bool remapped = false;
         while ((e = x.poll_for_event(k->x.c))) {
             const uint8_t *b = (const uint8_t *)e;
             if ((b[0] & 0x7f) == 35 && b[1] == k->x.xinput) {
@@ -506,16 +722,21 @@ static void *keys_main(void *arg) {
             } else if ((b[0] & 0x7f) == XCB_MAPPING_NOTIFY) {
                 Keymap m;
                 if (x_keymap(&k->x, &m)) k->map = m;
+                remapped |= ((xcb_mapping_notify_event_t *)e)->request == XCB_MAPPING_MODIFIER;
             }
             free(e);
         }
+        keeper_read(&keeper);
+        keeper_follow(&keeper, remapped);
         /* asleep until the next key; only while one is held, a look now and then whether it still is */
-        int n = poll(p, 2, any_down(k) ? 500 : -1);
+        int n = poll(p, 3, any_down(k) ? 500 : -1);
         if (n == 0) forget_released(k);
         if (n > 0 && p[1].revents) drain_fd(g_keys.fd);
+        if (n > 0 && p[2].revents & (POLLERR | POLLHUP | POLLNVAL)) p[2].fd = -1;
     }
     for (unsigned key = 8; key < 256; key++)
         if (is_down(k, key)) release_key(k, key);
+    x_close(&keeper.x); /* gives all chords back */
     x_close(&k->x);
     free(k);
     return NULL;
@@ -2705,6 +2926,19 @@ static void fake_key(uint8_t key, bool down) {
     x_request(&g_clip.x, g_clip.x.xtest, req, sizeof req, false);
 }
 
+/* While the key of a chord of ours is down, all keys go to us, and a Ctrl+V of ours too. */
+static bool held_chord_key(void) {
+    uint32_t keys[8], any = 0;
+    for (int i = 0; i < 8; i++) any |= keys[i] = atomic_load(&g_keep.keys[i]);
+    xcb_query_keymap_reply_t *r = any ? x.query_keymap_reply(g_clip.x.c, x.query_keymap(g_clip.x.c), NULL) : NULL;
+    if (!r) return false;
+    uint32_t down[8], both = 0;
+    memcpy(down, r->keys, sizeof down);
+    for (int i = 0; i < 8; i++) both |= down[i] & keys[i];
+    free(r);
+    return both != 0;
+}
+
 /* Shift, Ctrl, Alt, Super and AltGr as held right now, and the layout in use */
 static bool held_modifiers(int *group) {
     uint8_t req[8] = {0, 4}; /* XkbGetState */
@@ -2726,7 +2960,7 @@ static const Keymap *keymap(void) {
 static bool press_x11(int how) {
     int group = 0;
     uint64_t until = now() + MODIFIER_MS;
-    while (held_modifiers(&group)) { /* the person still holds the key of the dictation */
+    while (held_modifiers(&group) || held_chord_key()) { /* the person still holds the key of the dictation */
         if (now() >= until || lede_internal_press_waits()) return false;
         clip_sleep(5);
     }

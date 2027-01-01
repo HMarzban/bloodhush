@@ -245,6 +245,8 @@ pub service DesktopHost {
     fn play_earcon(kind: i32, volume: f32) -> bool
     fn register_hotkeys(bindings: [core_protocol.KeyBinding]) -> bool
     fn clear_hotkeys()
+    /// The actions whose chord another program had before us (X11): both get it, and its letter may land in a text.
+    fn chords_taken() -> Vec<str>
     fn poll_key_events() -> Vec<core_shortcuts.RawKeyEvent>
     /// Who listens for the key. It can change while the app runs, and the host wakes the main loop then.
     fn key_mode() -> core_protocol.KeyMode
@@ -771,6 +773,7 @@ priv struct FakeHostState {
     key_queue: Vec<core_shortcuts.RawKeyEvent>
     registered_hotkeys_count: u64
     hotkey_register_calls: u64
+    chords_taken: Vec<str>
     key_mode: Option<core_protocol.KeyMode>
     key_label: str
     key_setup_calls: u64
@@ -840,6 +843,7 @@ priv fn default_fake_host_state() -> FakeHostState {
         key_queue: []
         registered_hotkeys_count: 0u64
         hotkey_register_calls: 0u64
+        chords_taken: []
         key_mode: .None
         key_label: ""
         key_setup_calls: 0u64
@@ -919,6 +923,8 @@ pub service FakeHostCtrl {
     fn tray_tooltip_history() -> Vec<str>
     fn opened_studio_routes() -> Vec<str>
     fn hotkey_register_calls() -> u64
+    fn registered_hotkeys_count() -> u64
+    fn set_chords_taken(actions: Vec<str>)
     fn set_key_mode(mode: core_protocol.KeyMode, label: str)
     fn key_setup_calls() -> u64
     fn opened_settings_kinds() -> Vec<str>
@@ -1065,6 +1071,14 @@ pub layer DesktopHost.Fake: DesktopHost, FakeHostCtrl {
 
     fn opened_studio_routes() -> Vec<str> {
         state.with_mutex { mut st => st.opened_studio_routes.clone() }
+    }
+
+    fn registered_hotkeys_count() -> u64 {
+        state.with_mutex { mut st => st.registered_hotkeys_count }
+    }
+
+    fn set_chords_taken(actions: Vec<str>) {
+        state.with_mutex { mut st => st.chords_taken = actions.clone() }
     }
 
     fn hotkey_register_calls() -> u64 {
@@ -1278,6 +1292,10 @@ pub layer DesktopHost.Fake: DesktopHost, FakeHostCtrl {
             st.hotkey_register_calls += 1u64
             true
         }
+    }
+
+    fn chords_taken() -> Vec<str> {
+        state.with_mutex { mut st => st.chords_taken.clone() }
     }
 
     fn clear_hotkeys() {
