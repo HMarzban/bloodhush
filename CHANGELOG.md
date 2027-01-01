@@ -7,6 +7,13 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Chan
 ### Added
 
 - A film of 49 seconds, at the top of the README.
+- Guides for [macOS](docs/install-macos.md), [Linux](docs/linux.md) and the [command line](docs/command-line.md).
+
+### Changed
+
+- The README is written anew: the state of each platform, measured speed, what connects where, the architecture and the known limits. The long steps moved to the guides.
+- To build Bloodhush you need Rust 1.88. The README said 1.85, which does not compile it.
+- The website works better on a phone. Its [changelog](website/CHANGELOG.md) has the details.
 
 ## [1.0.1] - 2027-01-01
 

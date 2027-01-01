@@ -1,5 +1,9 @@
 # Bloodhush
 
+Bloodhush is an open source desktop app that turns speech into text at your cursor.
+
+Hold a key, speak, and let go. Bloodhush transcribes the speech on your own computer and puts the text into the app you are writing in. It is for people who want to dictate without an account or a cloud service. It also transcribes recordings. The app is written in [Blood](https://blood-lang.org/) and recognises speech with [TinyASR](https://github.com/dkaraush/tinyasr), an open speech engine whose models Telegram publishes.
+
 <a href="https://hmarzban.github.io/bloodhush/film.mp4">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/film/still.jpg">
@@ -7,123 +11,189 @@
   </picture>
 </a>
 
-**[Watch the film with sound](https://hmarzban.github.io/bloodhush/film.mp4)** (49 seconds) · [Website](https://hmarzban.github.io/bloodhush/) · [Download for Mac](https://github.com/HMarzban/bloodhush/releases/latest)
+[Film with sound, 49 seconds](https://hmarzban.github.io/bloodhush/film.mp4) · [Website](https://hmarzban.github.io/bloodhush/) · [Download](https://github.com/HMarzban/bloodhush/releases/latest) · [Changelog](CHANGELOG.md)
 
-**A dictation app written in [Blood](https://blood-lang.org/). It hears with [TinyASR](https://github.com/dkaraush/tinyasr), the small open speech engine whose models Telegram publishes.**
+## Status
 
-Hold a key, speak, let go: the text appears at your cursor. The speech is turned into text on your own computer. There is no account and no telemetry, and after the language download it works without internet.
+The current version is 1.0.1, from 1 January 2027. Bloodhush has been public since 31 December 2026, so expect rough edges.
 
-- **75 languages** and 94 scripts and dialects, from Spanish and Arabic to Japanese. One download of about 29 to 38 MiB each.
-- **Fast:** 59.5 seconds of speech become text in 0.82 seconds, on the processor alone (a computer voice, on an Apple M5 Max).
-- **It can tell which language you speak** and switch by itself.
-- **It writes down recordings** too: MP3, M4A, FLAC, WAV and more on a Mac, as plain text, Markdown, subtitles or JSON.
-- **It knows where you type:** code, terminal, chat, mail, meetings, or word for word.
-- **Your own words:** a dictionary, snippets, and phrases the engine should listen for.
-- **Small:** the Mac app is a 2.2 MB download, with nothing to install besides.
+| Platform | Support | What works | Start here |
+| --- | --- | --- | --- |
+| macOS 15 or later, Apple silicon (not Intel) | Supported | Everything on this page | [Install on macOS](#install-on-macos) |
+| Linux x86_64, glibc 2.39 or newer | Partial, tested in a virtual machine only | Dictation in a browser page, text on the clipboard, WAV recordings | [Linux guide](docs/linux.md) |
+| Windows x86_64 | No release | Source code only, its tests crash | [Build from source](#build-from-source) |
 
-## Install on a Mac
+## Features
 
-You need Apple silicon and macOS 15 or later.
+**Dictation**
+
+- Hold the key while you speak, or tap it to start and tap again to stop.
+- The text appears while you speak and is corrected as the sentence goes on.
+- If Bloodhush may not paste into an app, the text goes to the clipboard.
+
+**Languages**
+
+- 75 languages in 94 script and dialect variants.
+- Each language pack is one download of about 29 to 38 MiB. Some packs hold several languages.
+- Bloodhush can detect which of your installed languages you speak. This needs a helper model of 3.7 MiB.
+
+**Text**
+
+- Six profiles set the cleanup: code, terminal, chat, mail, meetings, and word for word. Bloodhush picks one from the app in front. With the meetings profile, the text stays in Bloodhush and is not pasted.
+- Cleanup removes filler words and applies spoken corrections such as "scratch that".
+- A dictionary replaces words, snippets insert saved text, and context terms tell the engine which names to expect.
+- Local Rewrite, off by default, sends the text to a language model on your own machine.
+
+**Recordings**
+
+- Input on macOS: WAV, MP3, M4A, AAC, FLAC, ALAC, AIFF, CAF, MP4 and MOV.
+- Output: plain text, Markdown, SRT or VTT subtitles, or JSON.
+
+**App**
+
+- The macOS download is 2.2 MB and needs no other software.
+- Six display styles show the dictation. One is built for the MacBook notch, and one uses the menu bar alone.
+- There are six colour themes.
+
+## Install on macOS
+
+You need a Mac with Apple silicon and macOS 15 or later.
 
 1. Download `Bloodhush-macos-arm64.dmg` from the [latest release](https://github.com/HMarzban/bloodhush/releases/latest) and drag Bloodhush to Applications.
-2. Open it. macOS says it could not verify Bloodhush, because this build is not notarized by Apple. Press **Done**. The other button is Move to Trash: leave it.
-3. Open System Settings, Privacy & Security, scroll down to Security and press **Open Anyway**. Press **Open Anyway** again in the warning and type your Mac's password. The button is there for about an hour after you tried to open the app.
-4. Bloodhush asks for three permissions and then for a language. Two of them you switch on yourself, in System Settings under Privacy & Security:
+2. Open Bloodhush. macOS blocks it, because Apple has not notarized this build. Press **Done**, not **Move to Trash**.
+3. In System Settings, open **Privacy & Security**, scroll down to **Security** and press **Open Anyway**. Confirm with **Open Anyway** and your password.
+4. Allow the microphone, Input Monitoring for the key, and Accessibility for pasting. Then download a language.
 
-   | Permission | Where | What for | Without it |
-   | --- | --- | --- | --- |
-   | Microphone | macOS asks, press Allow | to hear you | no dictation, recordings still work |
-   | Input Monitoring | **Input Monitoring** | to notice its key in other apps | start from the menu bar or the window |
-   | Auto-Paste | **Accessibility**; on macOS 27.3 **System & App Protection Override** | to put the text at your cursor | the text goes to the clipboard |
+The [macOS guide](docs/install-macos.md) explains each permission, the choices on macOS 27.3, updates, removal and [troubleshooting](docs/install-macos.md#troubleshooting). macOS repeats steps 2 and 3 after every update.
 
-   If Bloodhush is not in a list, press **+** and choose it, there or in Applications. macOS may ask for your password each time.
+## Usage
 
-   On macOS 27.3 you then choose where Bloodhush may paste: press **Choose Apps**, press **+** and add the apps you write in. A new one is on **Ask First**: macOS asks once a day, and that text waits on the clipboard for you to paste. Set the app to **Always** and nothing asks any more.
+Put the cursor where the text should go, hold the right Option key and speak. Let go, and the text appears. You can choose another key in **Settings**, under **Shortcuts**.
 
-The key is the right Option key: hold it while you speak, or tap it to start and tap again to stop. You can change it in Settings.
+To transcribe recordings, open **Dictate**, choose **Files** and drop them there. Finished texts are in **History**, where you can copy or export them:
 
-If a language does not download, check the connection and the free space on the disk (about 100 MB is plenty for one language), then press Retry.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/history-dark.webp">
+  <img src="docs/images/history-light.webp" width="100%" alt="The History page of Bloodhush with three transcribed recordings. The open one shows its text, the word timestamps, and buttons to copy it or export it as txt, md, srt, vtt or json.">
+</picture>
 
-**Checking the download:** put `SHA256SUMS.txt` from the release next to it and run `shasum -a 256 -c SHA256SUMS.txt --ignore-missing`.
+<sub>Bloodhush 1.0.1 with three recordings of computer voices.</sub>
 
-**Updating:** Bloodhush never looks for updates by itself. To hear about them, choose Watch, Custom, Releases on GitHub. Then quit the app and replace it in Applications. Your texts, settings and languages stay, but macOS treats the new copy as a new app:
+The app is also a command line program:
 
-- Opening it the first time needs steps 2 and 3 again.
-- macOS asks for the microphone again at the first press of the key. That one dictation is lost: press Allow and say it again.
-- System Settings still shows Bloodhush switched on, but that belongs to the old copy, and off and on does not help. When the key or the pasting has stopped working, the Dictate page says so. Then open **Input Monitoring**, select Bloodhush, press **−**, press **+** and choose Bloodhush in Applications. If the pasting stopped, do the same under **Accessibility** (on macOS 27.3 **System & App Protection Override**). Apps you had added there with Choose Apps go on working.
+```bash
+cd /Applications/Bloodhush.app/Contents/MacOS
+./bloodhush --download-model all-core    # one language pack and the helper models, 38 MiB
+./bloodhush --transcribe ~/talk.m4a --lang auto --format srt
+```
 
-**Removing:** delete the app and the folder `~/Library/Application Support/app.bloodhush.desktop`. That folder holds everything Bloodhush keeps: settings, languages and the history of your texts. The sound is not kept.
+The [command line reference](docs/command-line.md) lists every command, option and exit code.
 
-### Linux and Windows
+## Performance
 
-There is a Linux file in the release (`bloodhush-linux-x86_64.tar.gz`). It has been tried on Ubuntu 24.04 in a virtual machine, not on a real PC yet. Reports are welcome.
+Measured with Bloodhush 1.0.0 on an Apple M5 Max, on the processor only, with a computer voice. Each time is the median of three runs and includes loading the model.
 
-- It needs **glibc 2.39**: Ubuntu 24.04, Debian 13 or newer. On Ubuntu 22.04 and Debian 12 it does not start (`GLIBC_2.39 not found`).
-- It has no window of its own. It opens in your browser on `127.0.0.1` and keeps running when you close the page: open Bloodhush again to get the page back, or press **Quit** in it.
-- No key works in other apps and nothing is typed for you. Press **Dictate**, speak, press **Stop**: the text is copied, and you paste it.
-- Copying needs `xclip` (X11) or `wl-clipboard` (Wayland). Without them, use the Copy button in the page.
-- Recordings: WAV only.
+| Speech | Time | Speed | Peak memory | Word error rate |
+| ---: | ---: | ---: | ---: | ---: |
+| 5.38 s | 158.8 ms | 33.9 times real time | 93.0 MiB | 0.00% |
+| 28.24 s | 402.6 ms | 70.1 times real time | 117.5 MiB | 2.78% |
+| 59.53 s | 819.6 ms | 72.6 times real time | 125.4 MiB | 0.67% |
 
-There is no Windows file yet: the code is here, but its tests crash on Windows.
+In a sentence full of technical names the word error rate was 41.18%, and 5.88% with the names given as context. All clips are in one language. We have not measured accents or noisy rooms. The [results page](docs/benchmarks/results.md) has every run and the commands to repeat them.
 
-## What goes over the network
+## Privacy and network
 
-- Language and helper models come from [huggingface.co](https://huggingface.co/TelegramMessenger/TinyASR) when you ask for them. Each file is checked against a SHA-256 value in the source before it is opened.
-- If you turn on Local Rewrite, the text goes to a model server on your own machine. Addresses other than `127.0.0.1`, `localhost` and `[::1]` are refused.
-- Nothing else.
+Bloodhush has no account and no telemetry, and it works without internet after the language download. It does not keep the sound.
 
-## Build it yourself
+On macOS, your settings, languages and the history of your texts are in `~/Library/Application Support/app.bloodhush.desktop`. On Linux they are in the [folder named in the Linux guide](docs/linux.md#data). Settings and history are plain files, without encryption. Bloodhush also reads the name of the app in front and the title of its window, to choose the profile and to help recognition. Both stay on your computer.
+
+Bloodhush makes two kinds of connection:
+
+| Connection | When | Protection |
+| --- | --- | --- |
+| [huggingface.co](https://huggingface.co/TelegramMessenger/TinyASR) and the file servers it redirects to | You download a language or helper model. The voice detector comes with your first language. | Each file is checked against a SHA-256 value in the source before it is opened |
+| A model server on your own machine | You turned on Local Rewrite, or you pressed its shortcut, Option+Shift+Space | Only `127.0.0.1`, `localhost` and `[::1]` are accepted |
+
+## Architecture
+
+```mermaid
+sequenceDiagram
+    actor You
+    participant Host as Native library (Rust)
+    participant App as App logic (Blood)
+    participant UI as Window and display (JavaScript)
+    You->>Host: Hold the key
+    App->>Host: Poll key events
+    App->>Host: Start the microphone
+    loop While you speak
+        App->>Host: Read sound and pass it to TinyASR
+        Host-->>App: Text so far
+        App->>UI: Show the live text
+    end
+    You->>Host: Let go of the key
+    App->>Host: Poll key events and finish the session
+    Host-->>App: Final text
+    App->>App: Clean up the text
+    App->>Host: Paste
+    Host->>You: Text at the cursor
+```
+
+Blood code makes the decisions: shortcuts, text cleanup, storage and model checks. One Rust library holds TinyASR and talks to the system, and the interface is plain HTML, CSS and JavaScript. Blood only ever polls the Rust library, so no foreign thread calls into Blood code.
+
+| Folder | Contents |
+| --- | --- |
+| [`packages/`](packages/) | The app in Blood: shortcuts, text cleanup, model catalog, storage, control, command line. No `std.Unsafe`. |
+| [`native/host/`](native/host/) | The Rust library: TinyASR, microphone, windows, keys, pasting, downloads. |
+| [`ui/`](ui/) | The window and the floating display. No build step. |
+| [`website/`](website/), [`design/instruments/`](design/instruments/) | The website and its source. |
+| [`docs/`](docs/README.md) | Guides, measurements, research and design notes. |
+
+Code symbols use `lede`, the earlier name of the app.
+
+## Build from source
 
 You need:
 
 - **Blood 0.0.28:** `curl -fsSL https://blood-lang.org/install.sh | BLOOD_VERSION=0.0.28 sh`
-- **Rust 1.85 or later**
+- **Rust 1.88 or later**
 - **Python 3**, and **Node.js** for `make test`
-- **macOS:** the Xcode command line tools (`xcode-select --install`). **Linux:** `clang`, `pkg-config` and `libasound2-dev`.
+- **On macOS:** the Xcode command line tools (`xcode-select --install`)
+- **On Linux:** `clang`, `pkg-config` and `libasound2-dev`
 
-Then, in this folder:
-
-```bash
-make stage           # the native part, a Rust library
-make build           # the app: out/bloodhush
-make self-test       # does it start?
-make run             # open it
-```
-
-`make package-macos` makes `out/Bloodhush.app` and the disk image. `make check lint test test-asan` runs what CI runs. The Makefile finds Blood in `~/.blood/bin` by itself. On Windows, see the steps in [`ci.yml`](.github/workflows/ci.yml).
-
-An app you built yourself opens without the warning.
-
-## From the command line
+Run in the repository folder:
 
 ```bash
-./out/bloodhush --download-model all-core          # English, Russian, Ukrainian and the helper models, 38 MiB
-./out/bloodhush --transcribe talk.m4a --lang auto --format srt
-./out/bloodhush --transcribe talk.wav --lang en --context "TinyASR, Blood"
-./out/bloodhush --doctor --plain                   # what is missing? reads only
-./out/bloodhush --help
+make stage        # build the Rust library and copy it into the Blood package
+make build        # build the app: out/bloodhush
+make self-test    # check the engine, the native library and the model catalog
+make run          # open the app
 ```
 
-## How it is made
+`make package-macos` builds `out/Bloodhush.app` and the disk image. An app you built yourself opens without the macOS warning. The Makefile finds Blood in `~/.blood/bin`. For Windows, follow the steps in [`ci.yml`](.github/workflows/ci.yml).
 
-| Folder | What is in it |
-| --- | --- |
-| [`packages/`](packages/) | The app in Blood: shortcuts, text cleanup, model catalog, storage, control, command line. No `std.Unsafe`. |
-| [`native/host/`](native/host/) | One Rust library with TinyASR and the thin layer to the system: microphone, windows, keys, pasting, downloads. |
-| [`ui/`](ui/) | The window and the floating display, in plain HTML, CSS and JavaScript without a build step. |
-| [`website/`](website/), [`design/instruments/`](design/instruments/) | The website and its source. |
-| [`docs/`](docs/README.md) | [Which paper is current](docs/README.md), research, design notes and [measurements](docs/benchmarks/results.md). |
+## Known limitations
 
-What each version contains and its known problems are in the [changelog](CHANGELOG.md). To change the code, start with [`AGENTS.md`](AGENTS.md).
+- The macOS build is not notarized. After every update, macOS blocks the first start and drops the permissions.
+- On Linux there is no key in other apps and no pasting at the cursor.
+- On Windows the tests of the native library crash, so CI on `main` fails.
+- When a history or settings file is damaged, the app keeps what it can read but does not tell you.
 
-Blood only ever polls the native library, so no foreign thread calls into Blood code. On an Apple M5 Max, a clip of 59.5 seconds takes 0.82 seconds and 125 MiB of memory, on the processor alone. The clip is a computer voice.
+The [changelog](CHANGELOG.md#known-issues) lists the known issues of each version.
 
-The film is written in Blood too, with [Bloodshot](https://github.com/anomalyco/bloodshot). Its voice is a computer voice ([Kokoro](https://huggingface.co/hexgrad/Kokoro-82M)). The guesses in the window of the press are what Bloodhush 1.0.1 wrote for that voice, cut off at each moment; the press itself is a drawing, not a recording of the screen.
+## Contributing and support
 
-Inside the code the app is called `lede`, its earlier name.
+Report bugs and ask questions in the [issues](https://github.com/HMarzban/bloodhush/issues). The output of [`--doctor`](docs/command-line.md#diagnostics) helps with a bug report and contains no personal data.
 
-## Licence
+To change the code, start with [`AGENTS.md`](AGENTS.md): it has the rules, the commands and the map of the code. To test a change, run `make stage`, then `make check lint test test-asan`. These targets cover the Rust and Blood tests that CI runs on macOS.
 
-Bloodhush is under the [Apache License 2.0](LICENSE). It contains a changed copy of TinyASR (Apache 2.0); [`NOTICE`](NOTICE) lists the changes. The TinyASR models are Apache 2.0, Silero VAD is MIT, and the fonts of the website are under the [SIL Open Font License](website/OFL.txt). The other licences are in [`THIRD-PARTY-LICENSES.txt`](packaging/THIRD-PARTY-LICENSES.txt).
+## Licence and credits
+
+Bloodhush is under the [Apache License 2.0](LICENSE).
+
+- **TinyASR:** Bloodhush contains a changed copy, under Apache 2.0. [`NOTICE`](NOTICE) lists the changes.
+- **Models:** the TinyASR models are under Apache 2.0 and Silero VAD is under MIT.
+- **Website fonts:** [SIL Open Font License](website/OFL.txt).
+- **Other components:** [`THIRD-PARTY-LICENSES.txt`](packaging/THIRD-PARTY-LICENSES.txt).
+- **Film:** written in Blood with [Bloodshot](https://github.com/anomalyco/bloodshot). The voice is a computer voice, [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M). Bloodhush 1.0.1 wrote the guesses in the window of the press for that voice, cut off at each moment. The press is a drawing, not a screen recording.
 
 Bloodhush is an independent project. It is not made, endorsed or supported by Telegram, the authors of TinyASR or the makers of the Blood language. The small red figure in the film is our own model, a nod to the character in the film of the Blood language.

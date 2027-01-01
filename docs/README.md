@@ -6,7 +6,10 @@ What is current, and what is kept as history. If a paper and the code disagree, 
 
 | Paper | What for |
 | --- | --- |
-| [`../README.md`](../README.md) | Installing, using and building Bloodhush |
+| [`../README.md`](../README.md) | What Bloodhush is, its status, its architecture and how to build it |
+| [`install-macos.md`](install-macos.md) | Installing on macOS, permissions, updates, removal and troubleshooting |
+| [`linux.md`](linux.md) | What works on Linux, requirements, installing and removal |
+| [`command-line.md`](command-line.md) | Every command, option and exit code |
 | [`../AGENTS.md`](../AGENTS.md) | Rules, commands, map of the code, releases and open problems. For people and AI agents who change the code |
 | [`../CHANGELOG.md`](../CHANGELOG.md) | What each version contains |
 | [`benchmarks/results.md`](benchmarks/results.md) | The measurements. `results.json` is the source of every figure we quote |

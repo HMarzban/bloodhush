@@ -139,7 +139,7 @@ Builds are signed ad hoc and not notarized. Commit with a GitHub noreply address
 - Linux: built on `ubuntu-24.04`, so it needs glibc 2.39. An older base image is not tried. An uploaded recording that was not transcribed stays in `~/.cache/app.bloodhush.desktop/uploads` when the app is killed.
 - Floating display: live text that widens the pill moves it sideways for a single frame now and then. Only the look.
 - Dynamic Notch: for about half a second after the pointer has crossed it, and while the pointer rests within 12 points of its sides, its window is still large and takes clicks around it.
-- Tried only in virtual Macs (15.7.7 and 27.3) with a computer voice: download, first open, permissions, dictation, update. The owner tried the last build on 2026-12-31 and was content; nothing was written down about languages or apps. The website was never tried with real microphones, phones or desktop Safari.
+- Tried only in virtual Macs (15.7.7 and 27.3) with a computer voice: download, first open, permissions, dictation, update. The owner tried the last build on 2026-12-31 and was content; nothing was written down about languages or apps. The website: the owner opened it on a phone on 2027-01-01 and was content, and the same day it was gone through in Safari on a simulated iPhone 18 Pro (iOS 27.0): every section, tabs, the key, the dots, both themes, on its side. Never tried with real microphones, Android or desktop Safari.
 - The app starts with a damaged history or settings file but does not say so. Deleting a text needs a little free space on the disk.
 - After every update macOS drops the permissions, because the signature is ad hoc.
 - GitHub Pages has a soft limit of 100 GB a month, about 2,800 first uses of the speech model on the website.
