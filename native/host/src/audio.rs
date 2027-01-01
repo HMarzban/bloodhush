@@ -762,7 +762,7 @@ fn keep_com_open() {
     });
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 const SYSTEM_DEFAULT: &str = "default";
 
 /// ALSA has a dozen names for the same card. What is left: its default, and each card once, with the name of the card.
@@ -788,7 +788,7 @@ fn alsa_microphones(found: &[AudioDeviceInfo], cards: &str) -> Vec<AudioDeviceIn
 }
 
 /// The list for the person begins with the choice that follows their sound settings.
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 fn with_system_default(mut devices: Vec<AudioDeviceInfo>) -> Vec<AudioDeviceInfo> {
     if devices.is_empty() {
         return devices;
@@ -902,7 +902,7 @@ impl AudioCapture {
 
     pub fn list_devices_json() -> String {
         let devices = Self::enumerate_devices();
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         let devices = with_system_default(devices);
         let mut out = String::from("[");
         for (idx, d) in devices.iter().enumerate() {
@@ -956,6 +956,12 @@ impl AudioCapture {
                     .unwrap_or("default")
                     .to_owned()
             });
+        // Their own default is no other microphone than the one they asked for
+        #[cfg(target_os = "windows")]
+        let resolved_id = match &selected {
+            Some(mic) if mic.is_default && device_id.is_none_or(|id| id.is_empty() || id == SYSTEM_DEFAULT) => SYSTEM_DEFAULT.to_owned(),
+            _ => resolved_id,
+        };
 
         self.health
             .begin(crate::shim::monotonic_elapsed_ms(), is_bt);
@@ -1472,7 +1478,7 @@ mod tests {
         assert!(alsa_microphones(&[], cards).is_empty());
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn the_list_begins_with_the_default_and_tells_twins_apart() {
         let mic = |id| dev(id, "Webcam", TRANSPORT_USB, false, id == "b");
