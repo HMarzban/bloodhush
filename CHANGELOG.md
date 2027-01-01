@@ -28,7 +28,8 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Chan
 - The first click on Stop counts, also while the live text changes.
 - **No lost words when the key is pressed again at once.** Both texts arrive, in their order.
 - Linux and Windows: logging out or shutting down saves a running dictation. A recording that was cut off stays in History as "Not finished", with its text so far.
-- Linux and Windows: locking the screen ends a running dictation and keeps its text in History. The key does nothing while the screen is locked. A meeting goes on.
+- **Privacy: locking the screen ends a running dictation,** on the Mac, on Windows and on GNOME. Its text is in History only. Before, a dictation started with a tap went on behind the lock, on the Mac too, and the key could start one there. Now the key does nothing while the screen is locked. A meeting goes on recording.
+- Mac: "System default" can be chosen again in the list of microphones. The window is active again after a file dialog. The Notch display leaves the screen when you choose another style.
 - "Launch at Login" shows what the system really does, also when somebody changed it in the system settings.
 - Words you teach in Vocabulary are taken as typed. The system no longer corrects them.
 - Snippets work when the recognizer writes the trigger with a capital letter or a full stop.
