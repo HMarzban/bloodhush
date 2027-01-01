@@ -1,6 +1,6 @@
 # Changelog: website
 
-## [Unreleased]
+## [1.1.0] - 2027-01-02
 
 ### Added
 - `film.mp4`: the film that the README links to, 49 seconds with sound. The page itself does not load it.

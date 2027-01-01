@@ -2,7 +2,7 @@
 
 This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Changes to one part are also in its own file: [`packages`](packages/CHANGELOG.md), [`native/host`](native/host/CHANGELOG.md), [`ui`](ui/CHANGELOG.md), [`website`](website/CHANGELOG.md).
 
-## [Unreleased]
+## [1.1.0] - 2027-01-02
 
 ### Added
 
