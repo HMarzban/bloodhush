@@ -4,7 +4,7 @@ Bloodhush for Windows is an app with its own window, an icon beside the clock an
 
 ## Requirements
 
-- Windows 11, or Windows 10 version 1809 or newer, on an x86_64 computer. On an ARM computer with Windows 11 it runs through the translation that Windows has built in.
+- Windows 11 on an x86_64 computer. On an ARM computer it runs through the translation that Windows 11 has built in. Windows 10 was not tried.
 - The Microsoft Edge WebView2 Runtime. Windows 11 has it. If it is missing, Bloodhush says so and names the [page to get it](https://go.microsoft.com/fwlink/p/?LinkId=2124703).
 - A microphone.
 
@@ -37,12 +37,20 @@ The **Close** button of the window only hides it. The icon beside the clock open
 
 ## In a terminal
 
-`bloodhush --help` lists what the app can do without a window, for example `bloodhush --transcribe recording.wav`. The commands are on the page [Command line](command-line.md). The app is in `%LOCALAPPDATA%\Programs\Bloodhush`.
+The app can also work without a window, for example turn a recording into text. In PowerShell:
+
+```powershell
+cd $env:LOCALAPPDATA\Programs\Bloodhush
+.\bloodhush --help
+.\bloodhush --transcribe C:\path\to\recording.wav
+```
+
+All commands are on the page [Command line](command-line.md).
 
 ## Data
 
-Settings, languages and the history of your texts are in `%LOCALAPPDATA%\app.bloodhush.desktop`. Nothing is sent anywhere.
+Settings, languages and the history of your texts are in `%LOCALAPPDATA%\app.bloodhush.desktop`. None of it is sent anywhere.
 
 ## Remove
 
-Windows **Settings**, **Apps**, **Installed apps**, **Bloodhush**, **Uninstall**. It asks whether your texts, settings and languages should go too. If you used the zip, press **Quit** in the menu of the icon and delete the folder, then the folder named under [Data](#data).
+Windows **Settings**, **Apps**, **Installed apps**, **Bloodhush**, **Uninstall**. It asks whether your texts, settings and languages should go too. If you used the zip, switch off **Launch at Login** in **Settings**, press **Quit** in the menu of the icon, and delete the folder, then the folder named under [Data](#data).
