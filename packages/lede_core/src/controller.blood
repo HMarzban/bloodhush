@@ -883,6 +883,19 @@ pub fn LedeController.refresh_mics(mut ctrl: LedeController) needs { DesktopHost
     emit_notif<DevicesChangedEvent>("audio.devices_changed", DevicesChangedEvent { mic_devices: found, no_microphone: none })
 }
 
+/// The person can turn the login item off in the system settings, and removing the app removes it too. The switch then
+/// shows that, and the app never turns the item on again by itself. Status 2 is "off in the system settings".
+/// 1 to 4 ms on a Mac, so not in a snapshot: once after the start, and when the window comes to the front.
+pub fn LedeController.refresh_login_item(mut ctrl: LedeController) needs { DesktopHost } {
+    if ctrl.dictating { return }
+    let status = DesktopHost.get_launch_at_login()
+    if status < 0i32 { return }
+    let on = status == 1i32
+    if on == ctrl.store.settings.ui.launch_at_login { return }
+    ctrl.store.settings.ui.launch_at_login = on
+    emit_notif<UiPrefsChangedEvent>("ui.preferences_changed", UiPrefsChangedEvent { ui: ctrl.store.settings.ui.clone() })
+}
+
 /// Models load on the main thread (about 90 ms), so they wait until the window has asked for its first
 /// snapshot and had `PRELOAD_AFTER_FIRST_RPC_MS` to draw it, or until `PRELOAD_LATEST_MS` when no
 /// window asks. A dictation that starts earlier loads its pack itself, with the microphone already on.
@@ -3562,6 +3575,7 @@ priv fn dispatch_rpc(
 
         "permissions.refresh" => {
             recheck_permissions_now(mut ctrl)
+            ctrl.refresh_login_item()
             ctrl.perm_unchanged_polls = 0u32
             ctrl.last_perm_poll_ms = 0u64
             let val = core_protocol.to_json_value<core_protocol.PermissionsSnapshot>(ctrl.permissions) catch {

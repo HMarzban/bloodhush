@@ -709,6 +709,7 @@ priv fn PreloadPlan.step(
     if lede_core.preload_due(now_ms, plan.started_ms, plan.first_rpc_ms) {
         plan.done = true
         ctrl.refresh_mics()
+        ctrl.refresh_login_item()
         ctrl.preload_models()
     }
 }

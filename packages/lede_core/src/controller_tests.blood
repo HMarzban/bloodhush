@@ -1669,6 +1669,38 @@ test "W2-B1.6: loopback rewrite fence, 14-route ui.openStudio allowlist, restore
     }
 }
 
+test "the login switch shows what the system says, and nothing turns the item on again" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        let refresh = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"permissions.refresh\",\"params\":{}}"
+        let snapshot = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"state.getSnapshot\",\"params\":{}}"
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"system.setLaunchAtLogin\",\"params\":{\"enabled\":true}}")
+        assert ctrl.handle_rpc_json(snapshot).contains("\"launchAtLogin\":true")
+
+        // Gone (the app was removed and installed again), turned off in the system settings, and back on
+        for (status, shown) in [(0i32, false), (1i32, true), (2i32, false), (1i32, true)] {
+            FakeHostCtrl.set_launch_at_login_status(status)
+            let _ = ctrl.handle_rpc_json(refresh)
+            assert ctrl.handle_rpc_json(snapshot).contains("\"launchAtLogin\":$shown")
+        }
+        // No answer: what was saved
+        FakeHostCtrl.set_launch_at_login_status(-3i32)
+        let _ = ctrl.handle_rpc_json(refresh)
+        assert ctrl.store.settings.ui.launch_at_login
+
+        // Not in the middle of a dictation
+        FakeHostCtrl.set_launch_at_login_status(0i32)
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        let _ = ctrl.handle_rpc_json(refresh)
+        assert ctrl.store.settings.ui.launch_at_login
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"dictation.stop\",\"params\":{\"commit\":false}}")
+        let _ = ctrl.handle_rpc_json(refresh)
+        assert !ctrl.store.settings.ui.launch_at_login
+        assert FakeHostCtrl.launch_at_login_calls() == [true]
+    }
+}
+
 test "W2-B1.7: snapshot caps history to 50, emits supportedMediaExtensions/nativeEarcons/commitLatencyMs, cleans uploads & preserves RPC target IDs" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
         seed_starter_pack()?

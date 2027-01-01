@@ -117,6 +117,8 @@ pub fn login_set(enabled: bool) -> i32 {
     let rc: WIN32_ERROR = if enabled {
         let Some(own) = login_command() else { return LEDE_ERR_INTERNAL };
         let wide: Vec<u16> = own.encode_utf16().chain([0]).collect();
+        // Only a click on our switch gets here, and it is newer than the one in Task Manager
+        let _ = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(APPROVED), &entry) };
         unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &key, &entry, REG_SZ.0, Some(wide.as_ptr().cast()), (wide.len() * 2) as u32) }
     } else {
         match unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &key, &entry) } {
