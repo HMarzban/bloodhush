@@ -114,6 +114,37 @@ test "Win32 virtual-key codes map to canonical DOM names" {
     assert up == [key_ev(false, "KeyK", 4u64)]
 }
 
+priv fn chord_of(action: str, move keys: Vec<str>, enabled: bool) -> core_protocol.KeyBinding {
+    core_protocol.KeyBinding {
+        action_id: action.clone()
+        mode: core_protocol.TriggerMode.Chord
+        keys: move keys
+        display_label: ""
+        enabled
+    }
+}
+
+test "chords with Ctrl, Alt or Win are held back on Windows, and nothing else" {
+    let d = 0x44u32 | ((LEDE_MOD_LALT | LEDE_MOD_LSHIFT) << 16u32)
+    let list = [
+        chord_of("dictate.primary", ["ControlRight"], true),
+        chord_of("dictate.toggle", ["AltLeft", "ShiftLeft", "KeyD"], true),
+        chord_of("ui.cycle_profile", ["AltLeft", "ShiftLeft", "KeyM"], false),
+        chord_of("ui.cycle_preset", ["ShiftLeft", "KeyU"], true),
+        chord_of("dictate.cancel", ["ControlLeft", "Escape"], true),
+        chord_of("dictate.send", ["ControlLeft", "Enter"], true),
+        chord_of("ui.other", ["AltLeft", "NoSuchKey"], true),
+        chord_of("ui.two", ["AltLeft", "KeyA", "KeyB"], true),
+    ]
+    assert chords_to_hold_back(core_protocol.Platform.Windows, list[..]) == [d]
+    // The dictation key itself may be a chord too
+    let own = [chord_of("dictate.primary", ["ControlLeft", "MetaLeft", "Space"], true)]
+    assert chords_to_hold_back(core_protocol.Platform.Windows, own[..]) == [0x20u32 | ((LEDE_MOD_LCTRL | LEDE_MOD_LMETA) << 16u32)]
+    for p in [core_protocol.Platform.Macos, core_protocol.Platform.LinuxX11, core_protocol.Platform.LinuxWayland] {
+        assert chords_to_hold_back(p, list[..]).len() == 0u64
+    }
+}
+
 test "Linux evdev and X11 keycodes map to canonical DOM names" {
     assert evdev_keycode_to_name(100u16) == "AltRight"
     assert evdev_keycode_to_name(56u16) == "AltLeft"

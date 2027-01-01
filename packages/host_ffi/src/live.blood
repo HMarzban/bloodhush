@@ -630,10 +630,14 @@ pub layer DesktopHost.Live: lede_core.DesktopHost, LiveShimCtrl needs { HostRaw,
         with_ctx(state, move false) { ctx => HostRaw.shim_play_earcon(ctx, kind, volume) == LEDE_OK }
     }
 
-    fn register_hotkeys(_bindings: [core_protocol.KeyBinding]) -> bool {
+    fn register_hotkeys(bindings: [core_protocol.KeyBinding]) -> bool {
         // `prev_mods` stays: a listener that already runs goes on, and the next event must still tell that a key held now is let go.
         let .Some(ctx) = state.with_mutex { mut st => st.ctx } else { return false }
-        HostRaw.shim_hotkey_start(ctx) == LEDE_OK
+        if HostRaw.shim_hotkey_start(ctx) != LEDE_OK { return false }
+        // Until the keys are cleared, which is also when a new shortcut is recorded and when the app ends
+        let chords = chords_to_hold_back(platform_from_id(HostRaw.shim_platform_id()), bindings)
+        let _ = HostRaw.shim_hotkey_hold_back(ctx, chords.view_of())
+        true
     }
 
     fn clear_hotkeys() {

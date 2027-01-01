@@ -273,6 +273,7 @@ pub shareable extern service HostRaw {
 
     fn shim_hotkey_start(ctx: ShimCtxHandle) -> i32 = "lede_shim_hotkey_start"
     fn shim_hotkey_stop(ctx: ShimCtxHandle) -> i32 = "lede_shim_hotkey_stop"
+    fn shim_hotkey_hold_back(ctx: ShimCtxHandle, chords: [u32]) -> i32 = "lede_shim_hotkey_hold_back"
     fn shim_key_poll(ctx: ShimCtxHandle, mut out: LedeKeyEventC) -> i32 = "lede_shim_key_poll"
     fn shim_key_mode(ctx: ShimCtxHandle) -> i32 = "lede_shim_key_mode"
     fn shim_key_setup(ctx: ShimCtxHandle) -> i32 = "lede_shim_key_setup"
@@ -630,6 +631,52 @@ pub fn translate_key_event(
                 key_code: pair.1.clone()
                 timestamp_ms: ev.timestamp_ms
             })
+        }
+    }
+    out
+}
+
+priv fn modifier_bit_of(name: str) -> u32 {
+    match name {
+        "AltLeft" => LEDE_MOD_LALT
+        "AltRight" => LEDE_MOD_RALT
+        "MetaLeft" => LEDE_MOD_LMETA
+        "MetaRight" => LEDE_MOD_RMETA
+        "ControlLeft" => LEDE_MOD_LCTRL
+        "ControlRight" => LEDE_MOD_RCTRL
+        "ShiftLeft" => LEDE_MOD_LSHIFT
+        "ShiftRight" => LEDE_MOD_RSHIFT
+        _ => 0u32
+    }
+}
+
+/// Our chords that the app in front must not get as well: Notepad answers Alt+Shift+D with its menu, and the paste is
+/// lost there. Only a key together with Ctrl, Alt or Win: a key alone and a modifier alone always go on to the app.
+pub fn chords_to_hold_back(platform: core_protocol.Platform, bindings: [core_protocol.KeyBinding]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if !(platform is core_protocol.Platform.Windows) { return out }
+    for b in bindings {
+        // Esc and Enter end a dictation, but the app in front gets them too
+        if !b.enabled || b.action_id == "dictate.cancel" || b.action_id == "dictate.send" { continue }
+        let mods = 0u32
+        let code = 0u32
+        let keys = 0u64
+        for k in b.keys {
+            let bit = modifier_bit_of(k)
+            if bit != 0u32 {
+                mods = mods | bit
+                continue
+            }
+            keys += 1u64
+            for vk in 1u16..255u16 {
+                if win32_vk_to_name(vk) == k {
+                    code = vk.to_u32()
+                    break
+                }
+            }
+        }
+        if keys == 1u64 && code != 0u32 && (mods & ~(LEDE_MOD_LSHIFT | LEDE_MOD_RSHIFT)) != 0u32 {
+            out.push(code | (mods << 16u32))
         }
     }
     out

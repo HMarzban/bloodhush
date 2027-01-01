@@ -246,6 +246,10 @@ impl PlatformOps for WindowsPlatform {
         if handle.queues.is_null() { LEDE_ERR_INVALID_ARG } else { keys::start(handle.queues) }
     }
 
+    fn hold_back_chords(chords: &[u32]) {
+        keys::hold_back(chords);
+    }
+
     fn hotkey_stop(handle: &mut Self::Handle) -> i32 {
         keys::stop(handle.queues)
     }

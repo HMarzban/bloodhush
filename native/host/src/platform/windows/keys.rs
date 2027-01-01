@@ -9,6 +9,8 @@
 //!   which. Names go out for modifiers, for keys that write nothing, and for keys pressed with Ctrl, Alt or Win.
 //! - **A lone Alt or Win** opens a menu when it is let go, which would swallow the paste. While the app works, a key
 //!   without a meaning is pressed in between.
+//! - **A shortcut of ours is not one of the app in front.** Notepad answers Alt+Shift+D with its menu, Word writes a date.
+//!   The last key of such a chord stops here, as with the global shortcuts of Windows.
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
@@ -42,6 +44,7 @@ pub const OWN_INPUT: usize = 0x4248_5553;
 const RELEASE_ALL: u32 = WM_APP + 1;
 const MASK_LONE_MODIFIER: u32 = WM_APP + 2;
 const REHOOK: u32 = WM_APP + 3;
+const MASK_NOW: u32 = WM_APP + 4;
 
 static QUEUES: AtomicIsize = AtomicIsize::new(0);
 static THREAD_ID: AtomicU32 = AtomicU32::new(0);
@@ -50,6 +53,8 @@ static WORKING: AtomicBool = AtomicBool::new(false);
 /// When a key was last pressed that can move the cursor or write, for the space between two dictations.
 static LAST_TYPED_MS: AtomicU64 = AtomicU64::new(0);
 static THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+/// The chords that do not reach the app in front: the key in the low 16 bits, the modifiers above.
+static OUR_CHORDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 
 /// The modifier bit (`LEDE_MOD_*`) of a side specific virtual key.
 fn modifier_bit(vk: u16) -> Option<u32> {
@@ -100,6 +105,17 @@ fn physical_vk(vk: u16, scan: u16, extended: bool) -> u16 {
     }
 }
 
+/// Whether the keys make this chord. With both sides of a modifier in `chord` either side will do.
+fn is_chord(chord: u32, vk: u16, mods: u32) -> bool {
+    let want = chord >> 16;
+    want & !SHIFTS != 0
+        && chord & 0xffff == u32::from(vk)
+        && [0x03, 0x0c, 0x30, 0xc0].iter().all(|pair| {
+            let (want, held) = (want & pair, mods & pair);
+            held & !want == 0 && (held != 0 || want == 0)
+        })
+}
+
 /// Keys that write nothing may be a shortcut all alone.
 fn writes_nothing(vk: u16) -> bool {
     matches!(vk, 0x03 | 0x08 | 0x09 | 0x0D | 0x13 | 0x14 | 0x1B | 0x21..=0x28 | 0x2C..=0x2E | 0x5D | 0x70..=0x87 | 0x90 | 0x91)
@@ -125,6 +141,8 @@ struct Keyboard {
     last_mods_ms: u64,
     /// The keyboard has an AltGr, so that Right Alt with a letter writes as well.
     alt_gr: bool,
+    /// Keys whose press the app in front did not get, so that it does not get their release either.
+    kept: Vec<u16>,
 }
 
 impl Keyboard {
@@ -181,6 +199,7 @@ impl Keyboard {
         let mut out = Vec::new();
         let up: Vec<u16> = self.told.iter().copied().filter(|&k| !held(k)).collect();
         self.told.retain(|k| !up.contains(k));
+        self.kept.retain(|&k| held(k));
         for vk in up {
             out.push(Out { kind: KEY_UP, repeat: false, vk, mods: self.mods });
         }
@@ -195,6 +214,23 @@ impl Keyboard {
             out.push(Out { kind: KEY_FLAGS, repeat: false, vk: 0, mods });
         }
         out
+    }
+
+    /// Whether this event stays here. Comes after `event`, which knows the modifiers.
+    fn keep(&mut self, vk: u16, down: bool, chords: &[u32]) -> bool {
+        let known = self.kept.iter().position(|&k| k == vk);
+        match (known, down) {
+            (Some(_), true) => true,
+            (Some(at), false) => {
+                self.kept.swap_remove(at);
+                true
+            }
+            (None, true) if self.told.iter().all(|&k| k == vk) && chords.iter().any(|&c| is_chord(c, vk, self.mods)) => {
+                self.kept.push(vk);
+                true
+            }
+            _ => false,
+        }
     }
 
     fn anything_down(&self) -> bool {
@@ -240,16 +276,22 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
             let vk = physical_vk(k.vkCode as u16, k.scanCode as u16, k.flags.contains(LLKHF_EXTENDED));
             let working = WORKING.load(Ordering::Relaxed);
             let now = monotonic_elapsed_ms();
-            let (events, lone) = KEYBOARD.with_borrow_mut(|kb| {
+            let (events, lone, keep, first) = KEYBOARD.with_borrow_mut(|kb| {
                 let events = kb.event(vk, down, working, now, is_down);
                 if down && modifier_bit(vk).is_none() && kb.mods & !0x3 == 0 {
                     LAST_TYPED_MS.store(now, Ordering::Relaxed);
                 }
-                (events, down && kb.lone_menu_key())
+                let before = kb.kept.len();
+                let keep = OUR_CHORDS.lock().is_ok_and(|chords| kb.keep(vk, down, &chords));
+                (events, down && kb.lone_menu_key(), keep, kb.kept.len() > before)
             });
             tell(&events);
             if lone && working {
                 let _ = unsafe { PostThreadMessageW(GetCurrentThreadId(), MASK_LONE_MODIFIER, WPARAM(0), LPARAM(0)) };
+            }
+            if first {
+                // For the app in front Alt or Win is alone now
+                let _ = unsafe { PostThreadMessageW(GetCurrentThreadId(), MASK_NOW, WPARAM(0), LPARAM(0)) };
             }
             if down && !events.is_empty() {
                 HELD_TIMER.with(|t| {
@@ -257,6 +299,9 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
                         t.set(unsafe { SetTimer(None, 0, 500, None) });
                     }
                 });
+            }
+            if keep {
+                return LRESULT(1);
             }
         }
     }
@@ -321,6 +366,7 @@ fn run(started: mpsc::Sender<bool>) {
                     mask_menu_key();
                 }
             }
+            MASK_NOW => mask_menu_key(),
             REHOOK => {
                 // Windows takes a hook away without a word when it once answered too late, for example after sleep
                 if let Ok(fresh) = hook() {
@@ -364,6 +410,7 @@ pub fn stop(queues: *mut core::ffi::c_void) -> i32 {
         return LEDE_OK;
     }
     QUEUES.store(0, Ordering::Release);
+    hold_back(&[]);
     if let Some(handle) = thread.take() {
         post(WM_QUIT);
         let _ = handle.join();
@@ -385,6 +432,13 @@ pub fn set_working(working: bool) {
     if WORKING.swap(working, Ordering::Relaxed) != working && working {
         // The press that started the dictation is still held
         post(MASK_LONE_MODIFIER);
+    }
+}
+
+/// The chords of the person's choice that are ours alone from now on. See `LedeKeyEvent` for the modifiers.
+pub fn hold_back(chords: &[u32]) {
+    if let Ok(mut ours) = OUR_CHORDS.lock() {
+        *ours = chords.to_vec();
     }
 }
 
@@ -470,6 +524,28 @@ mod tests {
         kb.event(RALT, true, false, 1, |_| false);
         let out = kb.event(0x41, true, false, 9000, |_| false);
         assert_eq!(out, [flags(0, 0)], "Alt is up, so this a is plain typing");
+    }
+
+    #[test]
+    fn a_chord_of_ours_does_not_reach_the_app_in_front() {
+        const D: u16 = 0x44;
+        let ours = [(0x13 << 16) | u32::from(D)]; // Left Alt, Shift on either side, D
+        let mut kb = Keyboard { mods: 0x12, ..Default::default() };
+        assert!(kb.keep(D, true, &ours) && kb.keep(D, true, &ours), "the press and its repeats");
+        kb.mods = 0;
+        assert!(kb.keep(D, false, &ours), "the release, also when Alt came up first");
+        assert!(!kb.keep(D, true, &ours) && !kb.keep(D, false, &ours), "a plain d");
+        for mods in [0x10, 0x22, 0x16, 0x02] {
+            kb.mods = mods;
+            assert!(!kb.keep(D, true, &ours), "{mods:#x} is another chord");
+        }
+        kb.mods = 0x12;
+        kb.told.push(0x41);
+        assert!(!kb.keep(D, true, &ours), "with another key it is no chord for the app either");
+        kb.told.clear();
+        assert!(!kb.keep(D, true, &[]) && !kb.keep(0x45, true, &ours));
+        kb.mods = 0x01;
+        assert!(!kb.keep(D, true, &[(0x03 << 16) | u32::from(D)]), "a capital letter is never ours");
     }
 
     #[test]
