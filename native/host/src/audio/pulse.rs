@@ -1,0 +1,511 @@
+//! Microphones of a Linux desktop, through the client library of PulseAudio. PipeWire answers the same library, and both
+//! know the real microphones by the names people see in their sound settings. ALSA, which cpal speaks, shows one entry
+//! "default" there. `libpulse.so.0` is opened when it is there: without it, or without a sound server, cpal does the work.
+//!
+//! One connection lists, chooses and records. Nothing runs between two recordings.
+
+use super::{AudioDeviceInfo, CaptureProcessor, TRANSPORT_BLUETOOTH, TRANSPORT_BUILTIN, TRANSPORT_USB};
+use core::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::CString;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+type Ptr = *mut c_void;
+
+#[repr(C)]
+struct SampleSpec {
+    format: c_int,
+    rate: u32,
+    channels: u8,
+}
+
+#[repr(C)]
+struct BufferAttr {
+    maxlength: u32,
+    tlength: u32,
+    prebuf: u32,
+    minreq: u32,
+    fragsize: u32,
+}
+
+/// The beginning of `pa_source_info`, as far as it is read. The library never changes it, it only adds at the end.
+#[repr(C)]
+struct SourceInfo {
+    name: *const c_char,
+    index: u32,
+    description: *const c_char,
+    spec: SampleSpec,
+    channel_map: [u32; 33],
+    owner_module: u32,
+    volume: [u32; 33],
+    mute: c_int,
+    monitor_of_sink: u32,
+    monitor_of_sink_name: *const c_char,
+    latency: u64,
+    driver: *const c_char,
+    flags: c_int,
+    proplist: Ptr,
+}
+
+/// The beginning of `pa_server_info`
+#[repr(C)]
+struct ServerInfo {
+    user_name: *const c_char,
+    host_name: *const c_char,
+    server_version: *const c_char,
+    server_name: *const c_char,
+    spec: SampleSpec,
+    default_sink: *const c_char,
+    default_source: *const c_char,
+}
+
+// As the headers of the library have it
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(
+    core::mem::offset_of!(SourceInfo, description) == 16
+        && core::mem::offset_of!(SourceInfo, monitor_of_sink) == 308
+        && core::mem::offset_of!(SourceInfo, proplist) == 344
+        && core::mem::offset_of!(ServerInfo, default_source) == 56
+);
+
+const FLOAT32: c_int = if cfg!(target_endian = "little") { 5 } else { 6 };
+const ADJUST_LATENCY: c_int = 0x2000;
+const READY: c_int = 4; // of a context
+const STREAM_READY: c_int = 2;
+const INVALID: u32 = u32::MAX;
+/// 20 ms of sound at a time
+const FRAGMENT: u32 = 16_000 / 50 * 4;
+/// A sound server that is being started may take a moment. One that hangs must not take the app with it.
+const PATIENCE: Duration = Duration::from_millis(1500);
+
+macro_rules! library {
+    ($($name:ident($($arg:ty),*) $(-> $ret:ty)?;)*) => {
+        #[allow(non_snake_case)]
+        struct Api { $($name: unsafe extern "C" fn($($arg),*) $(-> $ret)?),* }
+        impl Api {
+            fn open() -> Option<Self> {
+                unsafe extern "C" {
+                    fn dlopen(file: *const c_char, mode: c_int) -> Ptr;
+                    fn dlsym(lib: Ptr, name: *const c_char) -> Ptr;
+                }
+                unsafe {
+                    let lib = dlopen(c"libpulse.so.0".as_ptr(), 2); // RTLD_NOW
+                    if lib.is_null() {
+                        return None;
+                    }
+                    Some(Self { $($name: {
+                        let at = dlsym(lib, concat!("pa_", stringify!($name), "\0").as_ptr().cast());
+                        if at.is_null() {
+                            return None;
+                        }
+                        core::mem::transmute::<Ptr, unsafe extern "C" fn($($arg),*) $(-> $ret)?>(at)
+                    }),* })
+                }
+            }
+        }
+    };
+}
+
+library! {
+    mainloop_new() -> Ptr;
+    mainloop_free(Ptr);
+    mainloop_get_api(Ptr) -> Ptr;
+    mainloop_prepare(Ptr, c_int) -> c_int;
+    mainloop_poll(Ptr) -> c_int;
+    mainloop_dispatch(Ptr) -> c_int;
+    mainloop_wakeup(Ptr);
+    context_new(Ptr, *const c_char) -> Ptr;
+    context_connect(Ptr, *const c_char, c_int, Ptr) -> c_int;
+    context_disconnect(Ptr);
+    context_unref(Ptr);
+    context_get_state(Ptr) -> c_int;
+    context_get_server_info(Ptr, unsafe extern "C" fn(Ptr, *const ServerInfo, Ptr), Ptr) -> Ptr;
+    context_get_source_info_list(Ptr, unsafe extern "C" fn(Ptr, *const SourceInfo, c_int, Ptr), Ptr) -> Ptr;
+    operation_unref(Ptr);
+    proplist_gets(Ptr, *const c_char) -> *const c_char;
+    stream_new(Ptr, *const c_char, *const SampleSpec, *const c_void) -> Ptr;
+    stream_connect_record(Ptr, *const c_char, *const BufferAttr, c_int) -> c_int;
+    stream_set_read_callback(Ptr, unsafe extern "C" fn(Ptr, usize, Ptr), Ptr);
+    stream_peek(Ptr, *mut *const c_void, *mut usize) -> c_int;
+    stream_drop(Ptr) -> c_int;
+    stream_get_state(Ptr) -> c_int;
+    stream_disconnect(Ptr) -> c_int;
+    stream_unref(Ptr);
+}
+
+fn api() -> Option<&'static Api> {
+    static API: OnceLock<Option<Api>> = OnceLock::new();
+    API.get_or_init(Api::open).as_ref()
+}
+
+unsafe fn text(s: *const c_char) -> String {
+    if s.is_null() { String::new() } else { unsafe { CStr::from_ptr(s) }.to_string_lossy().into_owned() }
+}
+
+/// A connection to the sound server. Used by one thread at a time.
+pub struct Server {
+    api: &'static Api,
+    main: Ptr,
+    context: Ptr,
+}
+
+unsafe impl Send for Server {}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.context.is_null() {
+                (self.api.context_disconnect)(self.context);
+                (self.api.context_unref)(self.context);
+            }
+            (self.api.mainloop_free)(self.main);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Found {
+    sources: Vec<(AudioDeviceInfo, bool)>, // and whether it is what a speaker plays
+    listed: bool,
+    default: Option<String>,
+}
+
+unsafe extern "C" fn on_source(_c: Ptr, i: *const SourceInfo, end: c_int, found: Ptr) {
+    let found = unsafe { &mut *found.cast::<Found>() };
+    if end != 0 || i.is_null() {
+        found.listed = true;
+        return;
+    }
+    let (i, api) = (unsafe { &*i }, api().unwrap());
+    let property = |name: &CStr| unsafe {
+        if i.proplist.is_null() { String::new() } else { text((api.proplist_gets)(i.proplist, name.as_ptr())) }
+    };
+    let (id, name, bus) = (unsafe { text(i.name) }, unsafe { text(i.description) }, property(c"device.bus"));
+    let transport = match bus.as_str() {
+        "bluetooth" => TRANSPORT_BLUETOOTH,
+        "usb" => TRANSPORT_USB,
+        "pci" => TRANSPORT_BUILTIN,
+        _ if property(c"device.api") == "bluez5" || id.starts_with("bluez_") => TRANSPORT_BLUETOOTH,
+        _ => 0,
+    };
+    let info = AudioDeviceInfo {
+        name: if name.is_empty() { id.clone() } else { name },
+        id,
+        transport_type: transport,
+        is_bluetooth: transport == TRANSPORT_BLUETOOTH,
+        is_default: false,
+    };
+    found.sources.push((info, i.monitor_of_sink != INVALID));
+}
+
+unsafe extern "C" fn on_server(_c: Ptr, i: *const ServerInfo, found: Ptr) {
+    let name = if i.is_null() { String::new() } else { unsafe { text((*i).default_source) } };
+    unsafe { &mut *found.cast::<Found>() }.default = Some(name);
+}
+
+impl Server {
+    /// `None` without the library or without a sound server.
+    pub fn connect() -> Option<Self> {
+        let api = api()?;
+        unsafe {
+            let main = (api.mainloop_new)();
+            if main.is_null() {
+                return None;
+            }
+            let context = (api.context_new)((api.mainloop_get_api)(main), c"Bloodhush".as_ptr());
+            let server = Self { api, main, context };
+            if context.is_null() || (api.context_connect)(context, core::ptr::null(), 0, core::ptr::null_mut()) < 0 {
+                return None;
+            }
+            server.until(|| (api.context_get_state)(context) == READY).then_some(server)
+        }
+    }
+
+    fn alive(&self) -> bool {
+        unsafe { (self.api.context_get_state)(self.context) <= READY }
+    }
+
+    /// One round of the library's loop, which sleeps until something happens or the time is over.
+    fn turn(&self, wait: Option<Duration>) -> bool {
+        let micros = wait.map_or(-1, |w| w.as_micros().min(c_int::MAX as u128) as c_int);
+        unsafe {
+            (self.api.mainloop_prepare)(self.main, micros) >= 0
+                && (self.api.mainloop_poll)(self.main) >= 0
+                && (self.api.mainloop_dispatch)(self.main) >= 0
+        }
+    }
+
+    fn until(&self, done: impl Fn() -> bool) -> bool {
+        let end = Instant::now() + PATIENCE;
+        loop {
+            if done() {
+                return true;
+            }
+            let now = Instant::now();
+            if now >= end || !self.alive() || !self.turn(Some(end - now)) {
+                return false;
+            }
+        }
+    }
+
+    /// The microphones. What a speaker plays is not one, unless the person made it their default.
+    pub fn microphones(&self) -> Option<Vec<AudioDeviceInfo>> {
+        // On the heap: a question that is answered too late may still be answered, until the connection is closed
+        let found = Box::into_raw(Box::<Found>::default());
+        let answered = unsafe {
+            for question in [
+                (self.api.context_get_server_info)(self.context, on_server, found.cast()),
+                (self.api.context_get_source_info_list)(self.context, on_source, found.cast()),
+            ] {
+                if !question.is_null() {
+                    (self.api.operation_unref)(question);
+                }
+            }
+            self.until(|| (*found).listed && (*found).default.is_some())
+        };
+        if !answered {
+            return None; // `found` is left behind on purpose, see above
+        }
+        let found = *unsafe { Box::from_raw(found) };
+        let default = found.default.unwrap_or_default();
+        Some(microphones_of(found.sources, &default))
+    }
+
+    /// Records until the answer is dropped. `id` is `None` for the default of the system, which the server may change meanwhile.
+    pub fn record(self, id: Option<&str>, sound: CaptureProcessor) -> Option<Recording> {
+        let api = self.api;
+        let id = id.and_then(|id| CString::new(id).ok());
+        let spec = SampleSpec { format: FLOAT32, rate: 16_000, channels: 1 };
+        let attr = BufferAttr { maxlength: INVALID, tlength: INVALID, prebuf: INVALID, minreq: INVALID, fragsize: FRAGMENT };
+        unsafe {
+            let stream = (api.stream_new)(self.context, c"Dictation".as_ptr(), &spec, core::ptr::null());
+            if stream.is_null() {
+                return None;
+            }
+            let mut recording =
+                Recording { stream, sound: Box::into_raw(Box::new(sound)), stop: Arc::default(), thread: None, server: self };
+            (api.stream_set_read_callback)(stream, on_sound, recording.sound.cast());
+            let name = id.as_ref().map_or(core::ptr::null(), |id| id.as_ptr());
+            if (api.stream_connect_record)(stream, name, &attr, ADJUST_LATENCY) < 0
+                || !recording.server.until(|| (api.stream_get_state)(stream) >= STREAM_READY)
+                || (api.stream_get_state)(stream) != STREAM_READY
+            {
+                return None;
+            }
+            let (stop, parts) = (Arc::clone(&recording.stop), Parts { api, main: recording.server.main, stream });
+            recording.thread = std::thread::Builder::new().name("bloodhush-mic".into()).spawn(move || listen(parts, &stop)).ok();
+            recording.thread.is_some().then_some(recording)
+        }
+    }
+}
+
+fn microphones_of(sources: Vec<(AudioDeviceInfo, bool)>, default: &str) -> Vec<AudioDeviceInfo> {
+    sources
+        .into_iter()
+        .filter(|(d, speaker)| !speaker || d.id == default)
+        .map(|(d, _)| AudioDeviceInfo { is_default: d.id == default, ..d })
+        .collect()
+}
+
+unsafe extern "C" fn on_sound(stream: Ptr, _bytes: usize, sound: Ptr) {
+    let (api, sound) = (api().unwrap(), unsafe { &mut *sound.cast::<CaptureProcessor>() });
+    loop {
+        let (mut data, mut bytes) = (core::ptr::null(), 0);
+        if unsafe { (api.stream_peek)(stream, &mut data, &mut bytes) } < 0 || bytes == 0 {
+            return;
+        }
+        if !data.is_null() {
+            sound.process_f32(unsafe { core::slice::from_raw_parts(data.cast(), bytes / 4) });
+        } // otherwise a hole in the recording
+        unsafe { (api.stream_drop)(stream) };
+    }
+}
+
+struct Parts {
+    api: &'static Api,
+    main: Ptr,
+    stream: Ptr,
+}
+
+unsafe impl Send for Parts {}
+
+/// Ends by itself when the microphone or the server is gone: `CaptureHealth` then sees that no sound comes.
+fn listen(p: Parts, stop: &AtomicBool) {
+    unsafe {
+        while !stop.load(Ordering::Acquire)
+            && (p.api.stream_get_state)(p.stream) == STREAM_READY
+            && (p.api.mainloop_prepare)(p.main, -1) >= 0
+            && (p.api.mainloop_poll)(p.main) >= 0
+            && (p.api.mainloop_dispatch)(p.main) >= 0
+        {}
+    }
+}
+
+pub struct Recording {
+    stream: Ptr,
+    sound: *mut CaptureProcessor,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+    server: Server, // dropped last, after the stream
+}
+
+impl Drop for Recording {
+    fn drop(&mut self) {
+        let api = self.server.api;
+        self.stop.store(true, Ordering::Release);
+        unsafe {
+            if let Some(thread) = self.thread.take() {
+                (api.mainloop_wakeup)(self.server.main);
+                let _ = thread.join();
+            }
+            (api.stream_disconnect)(self.stream);
+            (api.stream_unref)(self.stream);
+            drop(Box::from_raw(self.sound));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::audio::{AudioCapture, TARGET_SR};
+    use crate::{LEDE_AUDIO_STATE_LIVE, LEDE_AUDIO_STATE_STALLED, LEDE_MIC_POLICY_EXPLICIT, LEDE_MIC_POLICY_PREFER_NON_BT, LEDE_MIC_POLICY_SYSTEM_DEFAULT};
+    use std::process::{Command, Stdio};
+    use std::thread::sleep;
+    use std::time::{Duration, Instant};
+
+    const SERVER: &str = "BLOODHUSH_TEST_SOUND_SERVER";
+
+    fn pactl(words: &str) -> String {
+        let out = Command::new("pactl").args(words.split(' ')).output().unwrap();
+        assert!(out.status.success(), "pactl {words}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    /// A speaker that plays a tone for ever, and a microphone that hears it. Returns the microphone's module.
+    fn microphone(name: &str, title: &str, hz: f64) -> String {
+        pactl(&format!("load-module module-null-sink sink_name=room_{name}"));
+        let module = pactl(&format!("load-module module-remap-source master=room_{name}.monitor source_name={name} source_properties=device.description={title}"));
+        let tone: Vec<i16> = (0..480_000).map(|i| ((f64::from(i) * hz * core::f64::consts::TAU / TARGET_SR).sin() * 9000.0) as i16).collect();
+        let file = std::env::temp_dir().join(format!("bloodhush-tone-{name}-{}.wav", std::process::id()));
+        std::fs::write(&file, crate::audio::encode_wav_pcm16_mono(&tone, 16_000)).unwrap();
+        Command::new("paplay").arg(format!("--device=room_{name}")).arg(&file).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        module
+    }
+
+    /// The tone of the next 0.3 s, by counting how often the wave crosses zero. 0 when nothing came.
+    fn heard(a: &AudioCapture) -> i32 {
+        a.ring.clear();
+        sleep(Duration::from_millis(300));
+        let mut sound = vec![0.0f32; 16_000];
+        let n = a.ring.pop_slice(&mut sound);
+        let crossings = sound[..n].windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count();
+        if n < 1600 || sound[..n].iter().all(|s| s.abs() < 0.01) { 0 } else { (crossings as f64 * TARGET_SR / 2.0 / n as f64 / 50.0).round() as i32 * 50 }
+    }
+
+    fn start(a: &mut AudioCapture, id: Option<&str>, policy: i32) -> String {
+        let began = Instant::now();
+        let got = a.start_with_policy(id, policy).unwrap();
+        let open = began.elapsed();
+        while a.capture_state() != LEDE_AUDIO_STATE_LIVE && began.elapsed() < Duration::from_secs(2) {
+            sleep(Duration::from_millis(1));
+        }
+        println!("start {id:?}: open after {open:?}, first sound after {:?}", began.elapsed());
+        got
+    }
+
+    /// Runs only as the child of the test below, beside a sound server of its own.
+    #[test]
+    fn two_microphones_as_child() {
+        if std::env::var_os(SERVER).is_none() {
+            return;
+        }
+        let headset = microphone("headset", "Headset", 500.0);
+        microphone("desk", "Desk", 1500.0);
+        pactl("set-default-source desk");
+        sleep(Duration::from_millis(500));
+
+        let list = AudioCapture::list_devices_json();
+        // This computer may have microphones of its own
+        assert!(list.starts_with(r#"[{"id":"default","name":"System default","is_default":true,"is_bluetooth":false},"#), "{list}");
+        for (id, name) in [("headset", "Headset"), ("desk", "Desk")] {
+            assert!(list.contains(&format!(r#"{{"id":"{id}","name":"{name}","is_default":false,"is_bluetooth":false}}"#)), "{list}");
+        }
+        assert!(!list.contains("room_"), "a speaker: {list}");
+
+        let mut a = AudioCapture::new();
+        assert_eq!(start(&mut a, Some("headset"), LEDE_MIC_POLICY_EXPLICIT), "headset");
+        assert_eq!(heard(&a), 500, "the chosen one, not the default");
+        assert_eq!(start(&mut a, Some("headset"), LEDE_MIC_POLICY_PREFER_NON_BT), "headset");
+        assert_eq!(heard(&a), 500);
+        assert_eq!(start(&mut a, Some("desk"), LEDE_MIC_POLICY_EXPLICIT), "desk");
+        assert_eq!(heard(&a), 1500);
+        for policy in [LEDE_MIC_POLICY_SYSTEM_DEFAULT, LEDE_MIC_POLICY_EXPLICIT] {
+            assert_eq!(start(&mut a, None, policy), "default");
+            assert_eq!(heard(&a), 1500);
+        }
+        pactl("set-default-source headset");
+        assert_eq!(start(&mut a, None, LEDE_MIC_POLICY_SYSTEM_DEFAULT), "default");
+        assert_eq!(heard(&a), 500, "the default as it is now");
+        pactl("set-default-source desk");
+
+        // Unplugged in the middle of a dictation: the sound goes on from another one, or the app is told. It never hangs.
+        assert_eq!(start(&mut a, Some("headset"), LEDE_MIC_POLICY_EXPLICIT), "headset");
+        assert_eq!(heard(&a), 500);
+        pactl(&format!("unload-module {headset}"));
+        sleep(Duration::from_millis(2300));
+        let (state, tone) = (a.capture_state(), heard(&a));
+        println!("unplugged while recording: state {state}, tone {tone}");
+        assert!((state == LEDE_AUDIO_STATE_LIVE && tone == 1500) || state == LEDE_AUDIO_STATE_STALLED, "state {state}, tone {tone}");
+        let began = Instant::now();
+        a.stop();
+        assert!(began.elapsed() < Duration::from_millis(500));
+
+        // And it is still the chosen one at the next start
+        assert_eq!(start(&mut a, Some("headset"), LEDE_MIC_POLICY_EXPLICIT), "desk");
+        assert_eq!(heard(&a), 1500);
+        a.stop();
+    }
+
+    #[test]
+    fn two_microphones_on_a_real_sound_server() {
+        let tools = "for t in dbus-run-session pipewire wireplumber pipewire-pulse pactl paplay; do command -v $t || exit 1; done";
+        if !Command::new("sh").args(["-c", tools]).stdout(Stdio::null()).status().unwrap().success() {
+            assert!(std::env::var_os("CI").is_none(), "needs dbus pipewire wireplumber pipewire-pulse pulseaudio-utils");
+            eprintln!("not run: needs dbus pipewire wireplumber pipewire-pulse pulseaudio-utils");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("bloodhush-sound-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        let script = "pipewire & wireplumber & pipewire-pulse & for i in $(seq 100); do pactl info >/dev/null && break; sleep 0.1; done; \
+            \"$0\" --exact audio::pulse::tests::two_microphones_as_child --nocapture >&3 2>&3; rc=$?; pkill -P $$; exit $rc";
+        let out = Command::new("dbus-run-session")
+            .args(["--", "bash", "-c", &format!("exec 3>&1 >/dev/null 2>/dev/null; {script}")])
+            .arg(std::env::current_exe().unwrap())
+            .env(SERVER, "1")
+            .envs([("HOME", &dir), ("XDG_RUNTIME_DIR", &dir)])
+            .env_remove("PULSE_SERVER")
+            .env_remove("DBUS_SESSION_BUS_ADDRESS")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let said = String::from_utf8_lossy(&out.stdout);
+        println!("{said}");
+        assert!(out.status.success(), "{said}");
+    }
+
+    #[test]
+    fn what_a_speaker_plays_is_no_microphone() {
+        let source = |id: &str| crate::audio::AudioDeviceInfo {
+            id: id.into(), name: id.into(), transport_type: 0, is_bluetooth: false, is_default: false,
+        };
+        let all = vec![(source("speaker.monitor"), true), (source("mic"), false)];
+        let ids = |default| super::microphones_of(all.clone(), default).iter().map(|d| (d.id.clone(), d.is_default)).collect::<Vec<_>>();
+        assert_eq!(ids("mic"), [("mic".to_owned(), true)]);
+        assert_eq!(ids("speaker.monitor"), [("speaker.monitor".to_owned(), true), ("mic".to_owned(), false)], "unless it was chosen as the default");
+    }
+}

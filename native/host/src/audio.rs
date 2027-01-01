@@ -20,6 +20,9 @@ use crate::{
 #[cfg(not(target_os = "macos"))]
 use crate::LEDE_ERR_UNSUPPORTED;
 
+#[cfg(target_os = "linux")]
+mod pulse;
+
 /* ---- CoreAudio Transport FourCC Constants (usable on all platforms for pure-Rust ranking) ---- */
 
 pub const TRANSPORT_USB: u32 = u32::from_be_bytes(*b"usb ");
@@ -743,6 +746,8 @@ pub struct AudioCapture {
     mac_handle: Option<MacAudioHandle>,
     #[cfg(not(target_os = "macos"))]
     stream: Option<Stream>,
+    #[cfg(target_os = "linux")]
+    pulse: Option<pulse::Recording>,
 }
 
 // Note: AudioCapture is managed exclusively from the main/owner thread inside ShimContext.
@@ -757,6 +762,56 @@ fn keep_com_open() {
     });
 }
 
+#[cfg(target_os = "linux")]
+const SYSTEM_DEFAULT: &str = "default";
+
+/// ALSA has a dozen names for the same card. What is left: its default, and each card once, with the name of the card.
+/// `cards` is /proc/asound/cards: " 1 [Headset        ]: USB-Audio - Jabra Evolve 20".
+#[cfg(target_os = "linux")]
+fn alsa_microphones(found: &[AudioDeviceInfo], cards: &str) -> Vec<AudioDeviceInfo> {
+    let mut out = vec![AudioDeviceInfo {
+        id: SYSTEM_DEFAULT.to_owned(),
+        name: SYSTEM_DEFAULT.to_owned(),
+        transport_type: 0,
+        is_bluetooth: false,
+        is_default: true,
+    }];
+    for d in found {
+        let Some(card) = d.id.strip_prefix("sysdefault:CARD=") else { continue };
+        let title = cards.lines().find_map(|line| {
+            let (short, long) = line.split_once('[')?.1.split_once("]: ")?;
+            (short.trim() == card).then(|| long.split_once(" - ").map_or(long, |(_, name)| name).trim())
+        });
+        out.push(AudioDeviceInfo { name: title.unwrap_or(card).to_owned(), is_default: false, ..d.clone() });
+    }
+    if found.is_empty() { Vec::new() } else { out }
+}
+
+/// The list for the person begins with the choice that follows their sound settings.
+#[cfg(target_os = "linux")]
+fn with_system_default(mut devices: Vec<AudioDeviceInfo>) -> Vec<AudioDeviceInfo> {
+    if devices.is_empty() {
+        return devices;
+    }
+    devices.retain(|d| d.id != SYSTEM_DEFAULT);
+    for i in 0..devices.len() {
+        devices[i].is_default = false;
+        let twins = devices[..i].iter().filter(|d| d.name == devices[i].name || d.name.starts_with(&format!("{} (", devices[i].name))).count();
+        if twins > 0 {
+            devices[i].name = format!("{} ({})", devices[i].name, twins + 1); // two of the same kind
+        }
+    }
+    let first = AudioDeviceInfo {
+        id: SYSTEM_DEFAULT.to_owned(),
+        name: "System default".to_owned(),
+        transport_type: 0,
+        is_bluetooth: false,
+        is_default: true,
+    };
+    devices.insert(0, first);
+    devices
+}
+
 impl AudioCapture {
     pub fn new() -> Self {
         Self {
@@ -767,6 +822,8 @@ impl AudioCapture {
             mac_handle: None,
             #[cfg(not(target_os = "macos"))]
             stream: None,
+            #[cfg(target_os = "linux")]
+            pulse: None,
         }
     }
 
@@ -811,6 +868,10 @@ impl AudioCapture {
     pub fn enumerate_devices() -> Vec<AudioDeviceInfo> {
         #[cfg(target_os = "windows")]
         keep_com_open();
+        #[cfg(target_os = "linux")]
+        if let Some(found) = pulse::Server::connect().and_then(|s| s.microphones()) {
+            return found;
+        }
         let host = cpal::default_host();
         let default_name = host
             .default_input_device()
@@ -834,11 +895,15 @@ impl AudioCapture {
                 });
             }
         }
+        #[cfg(target_os = "linux")]
+        let out = alsa_microphones(&out, &std::fs::read_to_string("/proc/asound/cards").unwrap_or_default());
         out
     }
 
     pub fn list_devices_json() -> String {
         let devices = Self::enumerate_devices();
+        #[cfg(target_os = "linux")]
+        let devices = with_system_default(devices);
         let mut out = String::from("[");
         for (idx, d) in devices.iter().enumerate() {
             if idx > 0 {
@@ -870,6 +935,14 @@ impl AudioCapture {
         self.stop();
         self.ring.clear();
         self.levels.zero();
+
+        // Linux: one connection to the sound server lists, chooses and records
+        #[cfg(target_os = "linux")]
+        if let Some(server) = pulse::Server::connect()
+            && let Some(devices) = server.microphones()
+        {
+            return self.start_pulse(server, &devices, device_id, mic_policy);
+        }
 
         let devices = Self::enumerate_devices();
         let selected = select_mic_device(&devices, device_id, mic_policy);
@@ -925,7 +998,7 @@ impl AudioCapture {
             let host = cpal::default_host();
             let want_name = selected
                 .as_ref()
-                .map(|d| d.name.as_str())
+                .map(|d| d.id.as_str()) // what cpal calls its name
                 .or_else(|| device_id.filter(|s| !s.is_empty() && *s != "default"));
             let device = match want_name {
                 Some(want) => host
@@ -1010,6 +1083,27 @@ impl AudioCapture {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    fn start_pulse(
+        &mut self,
+        server: pulse::Server,
+        devices: &[AudioDeviceInfo],
+        device_id: Option<&str>,
+        mic_policy: i32,
+    ) -> Result<String, String> {
+        let mic = select_mic_device(devices, device_id, mic_policy).ok_or("no microphone")?;
+        self.health.begin(crate::shim::monotonic_elapsed_ms(), is_bt_device(&mic));
+        let sound = CaptureProcessor::new(self.ring.clone(), self.levels.clone(), self.health.clone(), 16_000, 1);
+        // The default has no name here: then the sound goes on when the person changes it in the middle of a dictation
+        self.pulse = server.record((!mic.is_default).then_some(mic.id.as_str()), sound);
+        if self.pulse.is_none() {
+            self.health.stop();
+            return Err(format!("could not record from {}", mic.name));
+        }
+        let asked_for_default = device_id.is_none_or(|id| id.is_empty() || id == SYSTEM_DEFAULT);
+        Ok(if mic.is_default && asked_for_default { SYSTEM_DEFAULT.to_owned() } else { mic.id })
+    }
+
     pub fn capture_state(&self) -> i32 {
         self.health.poll_state(crate::shim::monotonic_elapsed_ms())
     }
@@ -1046,6 +1140,8 @@ impl AudioCapture {
         if let Some(s) = self.stream.take() {
             let _ = s.pause();
         }
+        #[cfg(target_os = "linux")]
+        drop(self.pulse.take());
         self.health.stop();
         self.levels.zero();
     }
@@ -1351,5 +1447,38 @@ mod tests {
         let json = AudioCapture::list_devices_json();
         assert!(json.starts_with('[') && json.ends_with(']'));
         drop(cap);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_system_with_only_alsa_shows_each_card_once() {
+        let found: Vec<_> = [
+            "pipewire", "default", "hw:CARD=Headset,DEV=0", "plughw:CARD=Headset,DEV=0", "sysdefault:CARD=Headset",
+            "surround41:CARD=Headset,DEV=0", "dsnoop:CARD=PCH,DEV=0", "sysdefault:CARD=PCH", "sysdefault:CARD=New",
+        ]
+        .iter()
+        .map(|id| dev(id, id, 0, false, false))
+        .collect();
+        let cards = " 0 [PCH            ]: HDA-Intel - HDA Intel PCH\n                      HDA Intel PCH at 0xb1610000 irq 141\n \
+            1 [Headset        ]: USB-Audio - Jabra Evolve 20\n                      GN Netcom Jabra at usb-0000:00:14.0-3, full speed\n";
+        let out = alsa_microphones(&found, cards);
+        let names: Vec<_> = out.iter().map(|d| (d.id.as_str(), d.name.as_str(), d.is_default)).collect();
+        assert_eq!(names, [
+            ("default", "default", true),
+            ("sysdefault:CARD=Headset", "Jabra Evolve 20", false),
+            ("sysdefault:CARD=PCH", "HDA Intel PCH", false),
+            ("sysdefault:CARD=New", "New", false),
+        ]);
+        assert!(alsa_microphones(&[], cards).is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_list_begins_with_the_default_and_tells_twins_apart() {
+        let mic = |id| dev(id, "Webcam", TRANSPORT_USB, false, id == "b");
+        let names: Vec<_> = with_system_default(vec![mic("a"), mic("b"), mic("c")]).into_iter().map(|d| (d.id, d.name, d.is_default)).collect();
+        let want = [("default", "System default", true), ("a", "Webcam", false), ("b", "Webcam (2)", false), ("c", "Webcam (3)", false)];
+        assert_eq!(names, want.map(|(id, name, d)| (id.to_owned(), name.to_owned(), d)));
+        assert!(with_system_default(Vec::new()).is_empty());
     }
 }
