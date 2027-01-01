@@ -15,13 +15,13 @@ Hold a key, speak, and let go. Bloodhush transcribes the speech on your own comp
 
 ## Status
 
-The current version is 1.0.1, from 1 January 2027. Bloodhush has been public since 31 December 2026, so expect rough edges.
+The current version is 1.1.0, from 2 January 2027. Bloodhush has been public since 31 December 2026, so expect rough edges.
 
 | Platform | Support | What works | Start here |
 | --- | --- | --- | --- |
 | macOS 15 or later, Apple silicon (not Intel) | Supported | Everything on this page | [Install on macOS](#install-on-macos) |
-| Linux x86_64, glibc 2.39 or newer | Partial, tested in a virtual machine only | Dictation in a browser page, text on the clipboard, WAV recordings | [Linux guide](docs/linux.md) |
-| Windows x86_64 | No release | Source code only, its tests crash | [Build from source](#build-from-source) |
+| Linux x86_64: Ubuntu 22.04, Debian 12 or newer | New in 1.1.0, tested in virtual machines only | Dictation in every app, WAV recordings | [Linux guide](docs/linux.md) |
+| Windows 11, x86_64 | New in 1.1.0, tested in virtual machines only. Windows 10 is not tested | Dictation in every app, WAV recordings | [Windows guide](docs/windows.md) |
 
 ## Features
 
@@ -46,13 +46,13 @@ The current version is 1.0.1, from 1 January 2027. Bloodhush has been public sin
 
 **Recordings**
 
-- Input on macOS: WAV, MP3, M4A, AAC, FLAC, ALAC, AIFF, CAF, MP4 and MOV.
+- Input on macOS: WAV, MP3, M4A, AAC, FLAC, ALAC, AIFF, CAF, MP4 and MOV. On Linux and Windows: WAV.
 - Output: plain text, Markdown, SRT or VTT subtitles, or JSON.
 
 **App**
 
-- The macOS download is 2.2 MB and needs no other software.
-- Six display styles show the dictation. One is built for the MacBook notch, and one uses the menu bar alone.
+- The macOS download is 2.2 MB and needs no other software. On Linux and Windows the app uses the web view of the system.
+- Six display styles show the dictation. One is built for the MacBook notch, and one uses only the icon in the bar of the system.
 - There are six colour themes.
 
 ## Install on macOS
@@ -66,9 +66,16 @@ You need a Mac with Apple silicon and macOS 15 or later.
 
 The [macOS guide](docs/install-macos.md) explains each permission, the choices on macOS 27.3, updates, removal and [troubleshooting](docs/install-macos.md#troubleshooting). macOS repeats steps 2 and 3 after every update.
 
+## Install on Linux and Windows
+
+- **Ubuntu and Debian:** download `bloodhush-linux-x86_64.deb` and open it. The [Linux guide](docs/linux.md) has the archive for other systems and says what each desktop needs.
+- **Windows:** download `bloodhush-windows-x86_64-setup.exe` and open it. Windows warns once, because the file is not signed: choose **More info**, then **Run anyway**. The [Windows guide](docs/windows.md) has the details.
+
+Both are in the [latest release](https://github.com/HMarzban/bloodhush/releases/latest).
+
 ## Usage
 
-Put the cursor where the text should go, hold the right Option key and speak. Let go, and the text appears. You can choose another key in **Settings**, under **Shortcuts**.
+Put the cursor where the text should go, hold the key and speak. Let go, and the text appears. The key is the right Option on macOS, the right Ctrl on Windows and on Linux with X11, and Ctrl+Alt+Space on Ubuntu with Wayland. You can choose another key in **Settings**, under **Shortcuts**.
 
 To transcribe recordings, open **Dictate**, choose **Files** and drop them there. Finished texts are in **History**, where you can copy or export them:
 
@@ -105,7 +112,7 @@ In a sentence full of technical names the word error rate was 41.18%, and 5.88% 
 
 Bloodhush has no account and no telemetry, and it works without internet after the language download. It does not keep the sound.
 
-On macOS, your settings, languages and the history of your texts are in `~/Library/Application Support/app.bloodhush.desktop`. On Linux they are in the [folder named in the Linux guide](docs/linux.md#data). Settings and history are plain files, without encryption. Bloodhush also reads the name of the app in front and the title of its window, to choose the profile and to help recognition. Both stay on your computer.
+On macOS, your settings, languages and the history of your texts are in `~/Library/Application Support/app.bloodhush.desktop`. On Linux and Windows they are in the folder named in the guide for [Linux](docs/linux.md#data) or [Windows](docs/windows.md#data). Settings and history are plain files, without encryption. Bloodhush also reads the name of the app in front and the title of its window, to choose the profile and to help recognition. Both stay on your computer.
 
 Bloodhush makes two kinds of connection:
 
@@ -158,7 +165,7 @@ You need:
 - **Rust 1.88 or later**
 - **Python 3**, and **Node.js** for `make test`
 - **On macOS:** the Xcode command line tools (`xcode-select --install`)
-- **On Linux:** `clang`, `pkg-config` and `libasound2-dev`
+- **On Linux:** `clang` 16 or later, `pkg-config`, `libasound2-dev` and `libwebkit2gtk-4.1-dev`
 
 Run in the repository folder:
 
@@ -174,8 +181,9 @@ make run          # open the app
 ## Known limitations
 
 - The macOS build is not notarized. After every update, macOS blocks the first start and drops the permissions.
-- On Linux there is no key in other apps and no pasting at the cursor.
-- On Windows the tests of the native library crash, so CI on `main` fails.
+- Nobody has tried the Linux and Windows apps on a physical computer yet. Please [report](https://github.com/HMarzban/bloodhush/issues) what you see.
+- On Linux and Windows, recordings must be WAV.
+- The Windows files are not signed.
 - When a history or settings file is damaged, the app keeps what it can read but does not tell you.
 
 The [changelog](CHANGELOG.md#known-issues) lists the known issues of each version.
