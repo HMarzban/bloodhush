@@ -179,7 +179,14 @@ try {
         Set-ItemProperty $Run "Bloodhush" ('"{0}"' -f $Exe)
         $Mine = Join-Path $Dir "not-from-the-installer.txt"; Set-Content $Mine "mine"
         Check "it is in the start menu and in the list of installed apps" ((Test-Path $StartMenu) -and (Test-Path $Entry))
+        $App = Start-Process $Exe -PassThru -WorkingDirectory $Temp
+        $Id = [uint32]$App.Id
+        Wait-For { [Win]::Seen([Win]::Find($Id, "Bloodhush")) } | Out-Null
+        $Watch = [Diagnostics.Stopwatch]::StartNew()
         Start-Process (Join-Path $Dir "unins000.exe") -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES" -Wait
+        $Gone = $App.WaitForExit(20000) -and (Wait-For { -not (Test-Path $Exe) })
+        $Ms = $Watch.ElapsedMilliseconds
+        Check "removed while the app was open, the app gone after $Ms ms" ($Gone -and $Ms -lt 8000)
         Check "it removes itself" (Wait-For { -not (Test-Path $Exe) -and -not (Test-Path (Join-Path $Dir "ui")) -and -not (Test-Path $StartMenu) -and -not (Test-Path $Entry) })
         Check "also from the programs that start with Windows" (-not (Get-Item $Run).GetValue("Bloodhush"))
         Check "a file that it did not bring is still there" (Test-Path $Mine)

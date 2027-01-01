@@ -45,9 +45,6 @@ Name: "{userprograms}\{#App}"; Filename: "{app}\bloodhush.exe"; WorkingDir: "{ap
 [Run]
 Filename: "{app}\bloodhush.exe"; Description: "Open {#App}"; Flags: nowait postinstall skipifsilent
 
-[UninstallRun]
-Filename: "{app}\bloodhush.exe"; Parameters: "--quit"; Flags: runhidden waituntilterminated; RunOnceId: "quit"
-
 [Code]
 const
   Startup = 'Software\Microsoft\Windows\CurrentVersion\Run';
@@ -83,31 +80,35 @@ begin
   end;
 end;
 
-// Asks a running app to quit and waits until its file can be replaced.
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+// Asks a running app to quit and waits until its file can be replaced or removed.
+function HasQuit: Boolean;
 var Code, I: Integer; Exe: String;
 begin
-  Result := '';
   Exe := ExpandConstant('{app}\bloodhush.exe');
-  if IsFree(Exe) then Exit;
+  Result := IsFree(Exe);
+  if Result then Exit;
   Exec(Exe, '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code);
   for I := 1 to 100 do
   begin
-    if IsFree(Exe) then Exit;
+    Result := IsFree(Exe);
+    if Result then Exit;
     Sleep(100);
   end;
-  Result := 'Bloodhush is still running. Right-click its icon beside the clock, choose Quit, then try again.';
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  if HasQuit then
+    Result := ''
+  else
+    Result := 'Bloodhush is still running. Right-click its icon beside the clock, choose Quit, then try again.';
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);
-var I: Integer; Data: String;
+var Data: String;
 begin
   if Step = usUninstall then
-    for I := 1 to 100 do
-    begin
-      if IsFree(ExpandConstant('{app}\bloodhush.exe')) then Break;
-      Sleep(100);
-    end;
+    HasQuit;
   if Step = usPostUninstall then
   begin
     RemoveFromStartup;
