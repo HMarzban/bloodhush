@@ -1159,6 +1159,13 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn nothing_to_tell_opens_no_window() {
+        let empty = CString::new("").unwrap();
+        assert_eq!(unsafe { lede_shim_tell(core::ptr::null()) }, LEDE_ERR_INVALID_ARG);
+        assert_eq!(unsafe { lede_shim_tell(empty.as_ptr()) }, LEDE_ERR_INVALID_ARG);
+    }
+
+    #[test]
     fn tinyasr_version_is_10_and_corrupt_load_fails_safely() {
         assert_eq!(lede_asr_version(), 10);
         assert_eq!(lede_shim_ping(), 1);
