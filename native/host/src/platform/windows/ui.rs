@@ -27,6 +27,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::{GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleHandleW};
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows::Win32::System::RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI,
@@ -320,6 +321,20 @@ fn class(name: PCWSTR, proc: WNDPROC, icon: bool) {
     }
 }
 
+/// WebView2 takes the focus itself when its page is clicked, whatever the style of the window says. In the display that
+/// would take the person out of the text they dictate into, so Windows is told no before it happens.
+unsafe extern "system" fn keep_focus_away(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        if code == HCBT_ACTIVATE as i32 || code == HCBT_SETFOCUS as i32 {
+            let top = GetAncestor(HWND(wparam.0 as *mut _), GA_ROOT);
+            if GetWindowLongPtrW(top, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE.0 != 0 {
+                return LRESULT(1);
+            }
+        }
+        CallNextHookEx(None, code, wparam, lparam)
+    }
+}
+
 fn run(queues: usize, pages: &Path, ready: mpsc::Sender<bool>) {
     unsafe {
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -335,6 +350,7 @@ fn run(queues: usize, pages: &Path, ready: mpsc::Sender<bool>) {
             let _ = ready.send(false);
             return;
         };
+        let focus_guard = SetWindowsHookExW(WH_CBT, Some(keep_focus_away), None, GetCurrentThreadId());
         let folder = super::local_dir();
         let remembered =
             std::fs::read_to_string(folder.join("window")).map_or(Remembered::NOTHING, |t| Remembered::parse(&t));
@@ -373,6 +389,9 @@ fn run(queues: usize, pages: &Path, ready: mpsc::Sender<bool>) {
         ROOT.store(0, Ordering::Release);
         for hook in hooks {
             let _ = UnhookWinEvent(hook);
+        }
+        if let Ok(hook) = focus_guard {
+            let _ = UnhookWindowsHookEx(hook);
         }
         UI.set(None);
         // Answers that somebody still waits for are dropped, which wakes them
@@ -1152,6 +1171,28 @@ mod tests {
 
     const SCREEN: RECT = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
     const WORK: RECT = RECT { left: 0, top: 0, right: 1920, bottom: 1032 };
+
+    #[test]
+    fn the_display_never_gets_the_focus() {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetFocus, SetActiveWindow, SetFocus};
+        unsafe {
+            let window = |style| {
+                CreateWindowExW(style, w!("STATIC"), w!(""), WS_POPUP, 0, 0, 1, 1, None, None, Some(instance()), None).unwrap()
+            };
+            let (studio, display) = (window(WS_EX_TOOLWINDOW), window(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE));
+            let _ = SetActiveWindow(studio);
+            let _ = SetFocus(Some(display));
+            assert_eq!(GetActiveWindow(), display, "without the guard it does");
+            let _ = SetActiveWindow(studio);
+            let hook = SetWindowsHookExW(WH_CBT, Some(keep_focus_away), None, GetCurrentThreadId()).unwrap();
+            let _ = SetFocus(Some(display));
+            let _ = SetActiveWindow(display);
+            assert_eq!((GetActiveWindow(), GetFocus()), (studio, studio));
+            let _ = UnhookWindowsHookEx(hook);
+            let _ = DestroyWindow(display);
+            let _ = DestroyWindow(studio);
+        }
+    }
 
     #[test]
     fn the_display_stands_where_it_does_on_the_mac() {

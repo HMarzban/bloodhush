@@ -221,6 +221,8 @@ pub fn options() -> ICoreWebView2EnvironmentOptions {
         scheme.set_treat_as_secure(true);
         scheme.set_has_authority_component(true);
         options.set_scheme_registrations(vec![Some(scheme.into())]);
+        // As in the apps of Windows 11: thin, and over the page
+        options.set_scroll_bar_style(COREWEBVIEW2_SCROLLBAR_STYLE_FLUENT_OVERLAY);
         // A crash report would leave the computer
         options.set_is_custom_crash_reporting_enabled(true);
         // The pages come from this program: nothing to look up, to translate or to sync
