@@ -306,6 +306,7 @@ pub fn has_active_app_observer() -> bool {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+    use std::time::Instant;
 
     const DOWN: u32 = crate::LEDE_TRAY_CMD_DICTATE_DOWN;
     const UP: u32 = crate::LEDE_TRAY_CMD_DICTATE_UP;
@@ -465,5 +466,116 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(before.signal(), Some(13), "this is what ended the app");
         assert!(now.success());
+    }
+
+    const SCREEN: &str = "BLOODHUSH_TEST_SCREEN";
+
+    /// A field that prints its text whenever it changes, with a clipboard that held something before.
+    const FIELD: &str = r#"
+import gi, sys
+gi.require_version("Gtk", "3.0"); gi.require_version("Gdk", "3.0")
+from gi.repository import Gtk, Gdk
+Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text("older", -1)
+w = Gtk.Window(title="field"); e = Gtk.Entry(); w.add(e)
+e.connect("changed", lambda e: print(e.get_text(), flush=True))
+w.connect("focus-in-event", lambda *a: print("ready", flush=True))
+w.show_all(); Gtk.main()
+"#;
+
+    fn until(what: &str, mut is: impl FnMut() -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !is() {
+            assert!(Instant::now() < end, "waited for {what}");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Runs only as the child of the test below, on a screen of its own.
+    #[test]
+    fn keys_and_paste_as_child() {
+        use std::io::BufRead;
+        use std::sync::Mutex;
+        if std::env::var_os(SCREEN).is_none() {
+            return;
+        }
+        let press = |words: &str| assert!(Command::new("xdotool").args(words.split(' ')).status().unwrap().success());
+        let queues = Arc::new(ShimQueues { ipc_inbox: Arc::default(), tray_cmds: Mutex::default(), key_events: Mutex::default() });
+        let rust = Arc::as_ptr(&queues) as *mut c_void;
+        assert_eq!(unsafe { lede_linux_keys_start(rust) }, LEDE_OK);
+        let heard = || -> Vec<(u8, u16, u32)> {
+            thread::sleep(Duration::from_millis(150));
+            queues.key_events.lock().unwrap().drain(..).map(|e| (e.kind, e.raw_keycode, e.modifiers)).collect()
+        };
+
+        press("key h i comma 1");
+        assert_eq!(heard(), [], "typing stays in the thread");
+        press("keydown 50 key 43 keyup 50");
+        assert_eq!(heard(), [(3, 50, 1), (1, 0, 1), (2, 0, 1), (3, 50, 0)], "a capital letter has no name");
+        press("keydown 105 sleep 0.1 keyup 105");
+        assert_eq!(heard(), [(3, 105, 8), (3, 105, 0)]);
+        press("key F9");
+        assert_eq!(heard(), [(1, 75, 0), (2, 75, 0)]);
+
+        let mut field = Command::new("python3").args(["-I", "-c", FIELD]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let text = Arc::new(Mutex::new(String::new()));
+        let (lines, sink) = (std::io::BufReader::new(field.stdout.take().unwrap()).lines(), Arc::clone(&text));
+        thread::spawn(move || lines.map_while(Result::ok).for_each(|l| *sink.lock().unwrap() = l));
+        until("the field", || *text.lock().unwrap() == "ready");
+
+        assert_eq!(inject_text("One.", 100, 0), LEDE_OK);
+        assert_eq!(inject_text("Two.", 100, 0), LEDE_OK, "before the old clipboard came back");
+        until("a space between two dictations", || *text.lock().unwrap() == "One. Two.");
+        press("key x");
+        assert_eq!(inject_text("Three.", 100, 0), LEDE_OK);
+        until("the third, where nobody knows what is there", || *text.lock().unwrap() == "One. Two.xThree.");
+        thread::sleep(Duration::from_millis(300));
+        press("key ctrl+a ctrl+v");
+        until("the old clipboard", || *text.lock().unwrap() == "older");
+        field.kill().unwrap();
+        field.wait().unwrap();
+
+        until("no window in front", || unsafe {
+            let mut out = [[0 as c_char; 256]; 3];
+            let [app, name, title] = &mut out;
+            let mut pid = 0;
+            lede_linux_front_app(app.as_mut_ptr(), name.as_mut_ptr(), title.as_mut_ptr(), 256, &mut pid) == 0
+        });
+        assert_ne!(inject_text("to nobody", 100, 0), LEDE_OK, "nobody took it");
+        unsafe { lede_linux_keys_stop() };
+        shutdown();
+    }
+
+    #[test]
+    fn keys_and_paste_on_a_real_screen() {
+        let has = |tool: &str| Command::new("sh").args(["-c", &format!("command -v {tool}")]).stdout(Stdio::null()).status().unwrap().success();
+        let gtk = || Command::new("python3").args(["-I", "-c", "import gi; gi.require_version('Gtk', '3.0')"]).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+        if !(has("Xvfb") && has("openbox") && has("xdotool") && gtk()) {
+            assert!(std::env::var_os("CI").is_none(), "needs xvfb openbox xdotool python3-gi gir1.2-gtk-3.0");
+            eprintln!("not run: needs xvfb openbox xdotool python3-gi gir1.2-gtk-3.0");
+            return;
+        }
+        use std::io::BufRead;
+        let quiet = |c: &mut Command| c.stdin(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let mut screen = quiet(Command::new("Xvfb").args(["-displayfd", "1", "-screen", "0", "800x600x24", "-nolisten", "tcp"]).stdout(Stdio::piped()));
+        let mut number = String::new();
+        std::io::BufReader::new(screen.stdout.take().unwrap()).read_line(&mut number).unwrap();
+        let display = format!(":{}", number.trim());
+        let mut manager = quiet(Command::new("openbox").env("DISPLAY", &display));
+        thread::sleep(Duration::from_millis(700));
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "platform::linux::input::tests::keys_and_paste_as_child", "--nocapture"])
+            .env("DISPLAY", &display)
+            .env(SCREEN, "1")
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("XAUTHORITY")
+            .envs([("XDG_SESSION_TYPE", "x11"), ("GDK_BACKEND", "x11"), ("NO_AT_BRIDGE", "1")])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        for p in [&mut manager, &mut screen] {
+            let _ = p.kill();
+            let _ = p.wait();
+        }
+        assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     }
 }

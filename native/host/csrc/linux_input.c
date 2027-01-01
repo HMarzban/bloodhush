@@ -1520,6 +1520,8 @@ static void paste_ask_job(BusJob *j) {
     AskJob *ask = (AskJob *)j;
     if (!g_bus.asking_paste && atomic_load(&g_bus.paste) != LEDE_PERM_NOT_REQUIRED) {
         g_bus.asking_paste = true;
+        int32_t was = atomic_load(&g_bus.paste);
+        set_paste(LEDE_PERM_UNKNOWN); /* the question is open: a second no is news too */
         char session[200];
         uint32_t answer;
         if (remote_open(session, sizeof session, NULL, ask->parent, &answer)) {
@@ -1528,7 +1530,9 @@ static void paste_ask_job(BusJob *j) {
         } else if (answer == 1) {
             paste_note_put("no", "-");
             set_paste(LEDE_PERM_DENIED);
-        } /* otherwise nobody answered */
+        } else { /* nobody answered */
+            set_paste(was);
+        }
         g_bus.asking_paste = false;
     }
     free(ask);
