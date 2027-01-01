@@ -19,7 +19,7 @@ fail() { echo "[package-linux] ERROR: $*" >&2; exit 1; }
 
 if [[ ! -x "${BIN}" || "${REBUILD:-0}" == "1" ]]; then
   mkdir -p "${OUT}"
-  (cd "${ROOT}" && blood build lede_app.main -o "${BIN}")
+  (cd "${ROOT}" && BLOOD_CPU=generic blood build lede_app.main -o "${BIN}")
 fi
 [[ -f "${ROOT}/ui/index.html" && -f "${ROOT}/ui/hud.html" ]] || fail "the pages are missing in ${ROOT}/ui"
 
