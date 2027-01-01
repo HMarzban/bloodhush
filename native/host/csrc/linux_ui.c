@@ -106,6 +106,7 @@ typedef struct {
     GtkWidget *page;
     const char *uri;
     uint64_t reloads[3]; /* when its page was loaded again after a crash */
+    bool down;           /* it crashed too often */
 } LedeView;
 
 static LedeView g_studio = { .uri = "bloodhush://app/index.html" };
@@ -415,14 +416,17 @@ static gboolean lede_on_page_event(GtkWidget *page, GdkEvent *event, gpointer da
     return event->type == GDK_TOUCHPAD_PINCH; /* an app is not zoomed by two fingers */
 }
 
-/* A page that crashes again and again stays down: 3 times in 10 seconds at most */
+/* A page that crashes again and again stays down until its window is opened again: 3 times in 10 seconds at most */
 static void lede_on_crash(WebKitWebView *page, WebKitWebProcessTerminationReason reason, gpointer data) {
     (void)reason;
     LedeView *v = data;
     uint64_t now = lede_internal_now_ms();
     int oldest = 0;
     for (int i = 1; i < 3; i++) if (v->reloads[i] < v->reloads[oldest]) oldest = i;
-    if (v->reloads[oldest] && now - v->reloads[oldest] <= 10000) return;
+    if (v->reloads[oldest] && now - v->reloads[oldest] <= 10000) {
+        v->down = true;
+        return;
+    }
     v->reloads[oldest] = now;
     G.webkit_web_view_load_uri(page, v->uri);
 }
@@ -576,6 +580,10 @@ static guint32 lede_now(void) {
 /* To the front, with the keyboard. Desktops refuse that to a window whose wish is older than the person's last click, so the
    wish gets the time of now; and it is repeated the way a taskbar asks, which is always granted. */
 static void lede_present(LedeView *v, const char *startup_id) {
+    if (v->down) {
+        v->down = false;
+        G.webkit_web_view_load_uri((WebKitWebView *)v->page, v->uri);
+    }
     GtkWindow *window = (GtkWindow *)v->window;
     guint32 now = GDK_CURRENT_TIME;
     G.gtk_widget_realize(v->window);
