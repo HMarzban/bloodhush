@@ -1140,6 +1140,7 @@ static struct {
     unsigned serial;
     bool asking_paste, asking_key;
     char key_session[200];
+    bool key_held, watched;
     char a11y_front[2][200]; /* where the app in front was last time */
     char a11y_focus[2][200]; /* and the text with the cursor */
     GSettings *list, *ours;
@@ -1794,6 +1795,49 @@ static void gnome_remove(void) {
 
 /* ---- The portal for shortcuts: GNOME 48, KDE Plasma, Hyprland ---- */
 
+static void shortcut_tell(bool down) {
+    g_bus.key_held = down;
+    pthread_mutex_lock(&g_bus.mu); /* against the end of the app */
+    void *rust = atomic_load(&g_bus.rust);
+    if (rust) lede_internal_push_tray_cmd(rust, down ? LEDE_TRAY_CMD_DICTATE_DOWN : LEDE_TRAY_CMD_DICTATE_UP);
+    pthread_mutex_unlock(&g_bus.mu);
+    lede_linux_input_wake();
+}
+
+/* When the screen is locked while the key is held, its release is told to nobody (GNOME 50), and the microphone would stay
+ * on. The repeats stop too: that is the release. */
+static gboolean on_repeat_check(gpointer data) {
+    (void)data;
+    if (g_bus.key_held && now() - atomic_load(&g_bus.pressed_at) < 700) return TRUE;
+    if (g_bus.key_held) shortcut_tell(false);
+    g_bus.watched = false;
+    return FALSE;
+}
+
+static void on_locked(GDBusConnection *c, const gchar *from, const gchar *path, const gchar *face, const gchar *signal,
+                      GVariant *args, gpointer data) {
+    (void)c, (void)from, (void)path, (void)face, (void)signal, (void)data;
+    gboolean locked = FALSE;
+    if (g.g_variant_is_of_type(args, VT("(b)"))) g.g_variant_get(args, "(b)", &locked);
+    if (locked && g_bus.key_held) shortcut_tell(false);
+}
+
+/* GNOME 50 says "Activated" again and again while the key is held: 500 ms after the press, then every 30 ms. Those belong to
+ * the same press. A release that got lost does not block the key for longer than the slowest repeat. */
+static void shortcut_moved(bool down) {
+    uint64_t t = now(), last = atomic_exchange(&g_bus.pressed_at, t);
+    if (down && g_bus.key_held && t - last < 2500) {
+        if (g_bus.watched) return;
+        g_bus.watched = true;
+        GSource *timer = g.g_timeout_source_new(200);
+        g.g_source_set_callback(timer, on_repeat_check, NULL, NULL);
+        g.g_source_attach(timer, g_bus.ctx);
+        g.g_source_unref(timer);
+    } else if (down || g_bus.key_held) {
+        shortcut_tell(down);
+    }
+}
+
 static void on_shortcut(GDBusConnection *c, const gchar *from, const gchar *path, const gchar *face, const gchar *signal,
                         GVariant *args, gpointer data) {
     (void)c, (void)from, (void)path, (void)face, (void)data;
@@ -1802,13 +1846,7 @@ static void on_shortcut(GDBusConnection *c, const gchar *from, const gchar *path
     if (strcmp(session, g_bus.key_session)) return;
     g.g_variant_get_child(args, 1, "&s", &id);
     if (strcmp(id, "dictate")) return;
-    bool down = !strcmp(signal, "Activated");
-    atomic_store(&g_bus.pressed_at, now());
-    pthread_mutex_lock(&g_bus.mu); /* against the end of the app */
-    void *rust = atomic_load(&g_bus.rust);
-    if (rust) lede_internal_push_tray_cmd(rust, down ? LEDE_TRAY_CMD_DICTATE_DOWN : LEDE_TRAY_CMD_DICTATE_UP);
-    pthread_mutex_unlock(&g_bus.mu);
-    lede_linux_input_wake();
+    shortcut_moved(!strcmp(signal, "Activated"));
 }
 
 static void shortcuts_told(GVariant *list) {
@@ -1839,6 +1877,7 @@ static void on_session_closed(GDBusConnection *c, const gchar *from, const gchar
     (void)c, (void)from, (void)face, (void)signal, (void)args, (void)data;
     if (strcmp(path, g_bus.key_session)) return;
     g_bus.key_session[0] = 0;
+    shortcut_moved(false); /* its release will not come any more */
     set_keys(LEDE_KEYS_DESKTOP_SETUP, "");
 }
 
@@ -1879,6 +1918,8 @@ static bool portal_keys_start(void) {
         g.g_dbus_connection_signal_subscribe(g_bus.bus, PORTAL, SHORTCUTS, signals[i], PORTAL_PATH, NULL, G_DBUS_SIGNAL_FLAGS_NONE, on_shortcut, NULL, NULL);
     g.g_dbus_connection_signal_subscribe(g_bus.bus, PORTAL, SHORTCUTS, "ShortcutsChanged", PORTAL_PATH, NULL, G_DBUS_SIGNAL_FLAGS_NONE, on_shortcuts_changed, NULL, NULL);
     g.g_dbus_connection_signal_subscribe(g_bus.bus, PORTAL, "org.freedesktop.portal.Session", "Closed", NULL, NULL, G_DBUS_SIGNAL_FLAGS_NONE, on_session_closed, NULL, NULL);
+    g.g_dbus_connection_signal_subscribe(g_bus.bus, NULL, "org.freedesktop.ScreenSaver", "ActiveChanged", NULL, NULL, G_DBUS_SIGNAL_FLAGS_NONE, on_locked, NULL, NULL);
+    g.g_dbus_connection_signal_subscribe(g_bus.bus, NULL, "org.gnome.ScreenSaver", "ActiveChanged", NULL, NULL, G_DBUS_SIGNAL_FLAGS_NONE, on_locked, NULL, NULL);
     set_keys(LEDE_KEYS_DESKTOP_SETUP, "");
     return true;
 }
