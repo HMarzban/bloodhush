@@ -31,15 +31,19 @@ Bloodhush then asks for the permissions and for a language. You need internet on
 2. Open **Input Monitoring** and switch Bloodhush on. If macOS wants to quit the app, **Quit & Reopen** and **Later** both work.
 3. Open **Accessibility** and switch Bloodhush on. On macOS 27.3, continue with [the next section](#choose-apps-on-macos-273).
 
+On macOS 15, a box named **Keystroke Receiving** can open at the first start. It is about the same permission as step 2.
+
 If Bloodhush is not in a list, press **+** and choose it, there or in Applications. macOS may ask for your password each time.
 
 ## Choose apps on macOS 27.3
 
 macOS 27.3 can allow pasting for single apps:
 
-1. On the page **System & App Protection Override**, press **Choose Apps**.
+1. On the page **System & App Protection Override**, press **+** and choose Bloodhush. In the box that opens, press **Choose Apps**.
 2. Press **+** and add the apps you write in.
 3. Set each app to **Always**.
+
+macOS asks for your password when you add an app and when you change its setting.
 
 | Setting of the app | What happens to the text |
 | --- | --- |
@@ -56,8 +60,8 @@ Bloodhush does not look for updates. To hear about them, choose **Watch**, **Cus
 1. Quit Bloodhush.
 2. Replace it in Applications with the new version. Your texts, settings and languages stay.
 3. Repeat the steps of [the first start](#open-it-the-first-time). macOS treats the new copy as a new app.
-4. Press the key once. When macOS asks for the microphone, press **Allow** and say it again, because that one dictation is lost.
-5. If the key or the pasting has stopped working, [give the permission again](#the-key-or-the-pasting-stopped-after-an-update).
+4. If the **Dictate** page says that the key or the pasting does not work, press **Show How** there, or [give the permission again](#the-key-or-the-pasting-stopped-after-an-update).
+5. Press the key once. When macOS asks for the microphone, press **Allow** and say it again, because that one dictation is lost. A note about a microphone without sound can appear then. It is wrong, go on.
 
 ## Remove
 
