@@ -84,7 +84,7 @@ window.PEERS = {
       apple: {"value":null,"text":"not checked","source":"https://support.apple.com/guide/mac-help/use-dictation-mh40584/mac","date":"2026-12-31"},
     } },
     elsewhere: { unit: "has more than the Mac", label: "also on", facts: {
-      bloodhush: {"value":false,"text":"a Linux file nobody has tried on a real desktop","source":"https://github.com/HMarzban/bloodhush#readme","date":"2026-12-31"},
+      bloodhush: {"value":true,"text":"Linux and Windows, new in 1.1.0, tried in virtual machines only","source":"https://github.com/HMarzban/bloodhush#readme","date":"2027-01-01"},
       wispr: {"value":true,"text":"Windows, Linux, iPhone, iPad, Android","source":"https://docs.wisprflow.ai/articles/1036674442-supported-devices-and-system-requirements","date":"2026-12-31"},
       superwhisper: {"value":true,"text":"Windows, Linux, iPhone, Android","source":"https://superwhisper.com/docs/get-started/introduction","date":"2026-12-31"},
       macwhisper: {"value":true,"text":"iPhone and iPad, as Whisper Transcription","source":"https://docs.macwhisper.com/article/40-macwhisper-whisper-transcription-difference","date":"2026-12-31"},
@@ -112,7 +112,7 @@ window.PEERS = {
     "Superwhisper and Handy have been public for more than a year. Bloodhush came out on 31 December 2026.",
     "Superwhisper, MacWhisper and Handy are notarized by Apple. Bloodhush is not, so macOS stops it once.",
     "all four apps run on Intel Macs. Bloodhush needs Apple silicon.",
-    "Wispr Flow, Superwhisper and Handy run on Windows. Wispr Flow, Superwhisper and MacWhisper have a phone app.",
+    "Wispr Flow, Superwhisper and MacWhisper have a phone app. Bloodhush has none.",
     "Wispr Flow, Superwhisper and MacWhisper name 100 languages or more. Bloodhush has 75.",
   ],
 };

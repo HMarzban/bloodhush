@@ -16,11 +16,11 @@ const clean = (s) => s.replace(/<b>[^<]*<\/b>/g, "").trim();
 const tabs = async (sel, read) => { const out = {}; for (const v of await t.locator(`${sel} [role=tab]`).evaluateAll((l) => l.map((x) => x.dataset.v))) { await t.locator(`${sel} [data-v="${v}"]`).evaluate((n) => n.click()); await t.waitForTimeout(60); out[v] = await t.evaluate(read); } return out; };
 
 /* the ways to get it. at the top only the first one, the way the live box opens */
-const box = async (n) => { const out = {}; for (const v of ["mac", "linux", "source"]) { await t.locator("[data-install]").nth(n).locator(`[data-v=${v}]`).evaluate((x) => x.click()); out[v] = await t.locator("[data-install]").nth(n).locator("> div:last-child").innerHTML(); } return out; };
-const still = (s) => s.replace(/<button[^>]*data-copy[^>]*>.*?<\/button>/g, ""), top = await box(0);
-const PLACE = { mac: "for Mac", linux: "for Linux", source: "from source" };
+const box = async (n) => { const out = {}; for (const v of ["mac", "linux", "windows", "source"]) { await t.locator("[data-install]").nth(n).locator(`[data-v=${v}]`).evaluate((x) => x.click()); out[v] = await t.locator("[data-install]").nth(n).locator("> div:last-child").innerHTML(); } return out; };
+const still = (s) => s.replace(/<button[^>]*data-copy[^>]*>.*?<\/button>/g, ""), top = await box(0), end = await box(1);
+const PLACE = { mac: "for Mac", linux: "for Linux", windows: "for Windows", source: "from source" };
 save("install-top", still(top.mac));
-save("install-get", ["mac", "linux", "source"].map((k) => `<h3>${PLACE[k]}</h3>\n${still(k === "mac" ? top[k].replace(/<p class="offer-note">.*?<\/p>/, "") : top[k]).replace(/>download</, ">download for Mac<").replace(/>see the release</, ">see the release for Linux<")}`).join("\n"));
+save("install-get", Object.keys(PLACE).map((k) => `<h3>${PLACE[k]}</h3>\n${still(end[k]).replace(/>download</, `>download ${PLACE[k]}<`)}`).join("\n"));
 
 /* what the engine wrote while it heard a sentence */
 const hear = await t.evaluate(() => ({ steps: TAKE.steps, final: TAKE.final, pairs: [...document.querySelectorAll("#hearing .vo-pairs button")].map((n) => [n.querySelector("s")?.textContent, n.querySelector("b")?.textContent]).filter((p) => p[0]) }));

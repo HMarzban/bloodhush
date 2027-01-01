@@ -4,8 +4,14 @@
 
 ### Added
 - `film.mp4`: the film that the README links to, 49 seconds with sound. The page itself does not load it.
+- Downloads for Linux (`.deb`, with the archive as the second choice) and Windows (installer, with the zip as the second choice), each with its steps. The visitor's own system stands first, and what is chosen at the top is also open at "get it".
+- `llms.txt`: how to install on Linux and Windows, and links to both guides.
 
 ### Changed
+- The page is about Mac, Linux and Windows. Gone is everything that said that Linux half works in the browser and that Windows has no file.
+- "Tested, and not yet" speaks about 1.1.0: 214 tests that pass on a Mac, what fails on Linux and Windows, and what nobody has tried there, first of all a real computer.
+- "Beside the others": instead of Windows, it names the phone apps that the others have and Bloodhush does not.
+- The shared picture says "a dictation app" and no longer "for Mac".
 - "At work" is a drawn press instead of a film of a Mac window. Its key can be held by hand, with a pointer, a finger or the space bar: let go, and what was heard until then is printed.
 - One picture for every shared link and for GitHub: the same press, with the name on the paper.
 - "This page on a phone" is no longer among the things nobody has tried.

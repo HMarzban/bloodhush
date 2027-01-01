@@ -1,7 +1,12 @@
 /* The landing page: the first screen, the install box, the figures and the plain parts. The two big pictures live in kit/voice.js and kit/cords.js. */
 (() => {
-  // The one thing to fill in when the release is public. Without it the buttons say so instead of leading nowhere.
-  const SITE = { repo: "https://github.com/HMarzban/bloodhush", files: { mac: "Bloodhush-macos-arm64.dmg", linux: "bloodhush-linux-x86_64.tar.gz" } };
+  // What the download box offers. A size that is empty is not shown: fill it in from the files of the release.
+  const SITE = {
+    repo: "https://github.com/HMarzban/bloodhush",
+    mac: { name: "Mac", size: "2.2 MB", needs: "Apple silicon, macOS 15 or later", file: "Bloodhush-macos-arm64.dmg" },
+    linux: { name: "Linux", size: "", needs: "x86_64, Ubuntu 22.04, Debian 12 or newer", file: "bloodhush-linux-x86_64.deb", second: "bloodhush-linux-x86_64.tar.gz" },
+    windows: { name: "Windows", size: "", needs: "x86_64, Windows 11", file: "bloodhush-windows-x86_64-setup.exe", second: "bloodhush-windows-x86_64.zip" },
+  };
   const $ = (id) => document.getElementById(id), { clamp, lerp, hash, ease, calm } = Ink, MIB = 2 ** 20;
   for (const n of document.querySelectorAll("[data-still]")) n.remove(); // the words for readers without scripts. the live pieces say the same
   try { if (localStorage.getItem("sheet") === "paper") Frames.turn("paper"); } catch { /* starts on black */ }
@@ -39,22 +44,27 @@
   stage.addEventListener("keydown", (e) => { const d = { ArrowLeft: 1, ArrowRight: -1 }[e.key]; if (d) { e.preventDefault(); if (calm.matches) block.yaw += d * 0.2; else spin = clamp(spin + d * 0.9, -5, 5); spinTo(); } else if (["ArrowUp", "ArrowDown"].includes(e.key)) { e.preventDefault(); block.tilt = clamp(block.tilt + (e.key === "ArrowUp" ? 0.05 : -0.05), 0.42, 0.8); spinTo(); } else if (["Enter", " "].includes(e.key)) { e.preventDefault(); if (!e.repeat) wave(); } });
 
   /* ================= the install box. it stands twice, at the top and at the end ================= */
-  const file = (k) => `${SITE.repo.replace(/\/+$/, "")}/releases/latest/download/${SITE.files[k]}`;
-  const save = (k, name, line) => `<div class="slab"><span>${name}<span>${line}</span></span>${SITE.repo ? `<a class="stamp" href="${file(k)}" aria-label="download Bloodhush for ${k === "mac" ? "Mac" : "Linux"}">download<i></i></a>` : "<span>not out yet</span>"}</div>`;
-  // on a phone the file is of no use. what helps is the page, on the Mac
+  const file = (name) => `${SITE.repo}/releases/latest/download/${name}`, link = (name, text) => `<a href="${file(name)}">${text}</a>`;
+  // on a phone the file is of no use. what helps is the page, on the computer
   const PHONE = matchMedia("(pointer:coarse) and (hover:none)").matches && navigator.maxTouchPoints > 0, HOME = document.querySelector("link[rel=canonical]").href;
-  const send = `<div class="slab"><span>2.2 MB<span>Apple silicon, macOS 15 or later</span></span><button class="stamp" type="button" data-share>send to your Mac<i></i></button></div>`;
-  const note = (html) => `<p class="offer-note">${html}</p>`;
+  // the visitor's own system stands first. a phone does not tell which computer waits at home
+  const AGENT = navigator.userAgent, OWN = /android|iphone|ipad|cros/i.test(AGENT) ? "mac" : /windows/i.test(AGENT) ? "windows" : /linux|x11/i.test(AGENT) ? "linux" : "mac";
+  const note = (html) => html && `<p class="offer-note">${html}</p>`;
+  const offer = (k, line) => { const { name, size, needs, file: f } = SITE[k], says = size ? `${size}<span>${needs}</span>` : needs;
+    return `<div class="slab"><span>${says}</span>${PHONE ? `<button class="stamp" type="button" data-share>send to your ${k === "mac" ? "Mac" : "PC"}<i></i></button>` : `<a class="stamp" href="${file(f)}" aria-label="download Bloodhush for ${name}">download<i></i></a>`}</div>` + (PHONE ? note(`you are on a phone. ${link(f, "the file itself")}`) : "") + note(line); };
   const copy = (html) => `<div class="slab"><code>${html}</code><button class="act" type="button" data-copy>copy</button></div>`;
   const WAYS = {
-    mac: (top) => (PHONE ? send + note(`you are on a phone. <a href="${file("mac")}">the file itself</a>`) : save("mac", "2.2 MB", "Apple silicon, macOS 15 or later")) + (top ? note(`macOS blocks it. <a href="#steps">how to open it</a>. a language adds 30 to 40 MB.`) : ""),
-    linux: (top) => `<div class="slab"><span>x86_64<span>glibc 2.39 or newer</span></span><a class="out" href="${SITE.repo}/releases/latest">see the release</a></div>` + note("half works: a button in the browser, no key yet."),
-    source: (top) => copy(`git clone <em>${SITE.repo}</em>`) + note("needs Blood 0.0.28 and Rust 1.85 or later."),
+    mac: (top) => offer("mac", top ? `macOS blocks it. <a href="#steps">how to open it</a>. a language adds 30 to 40 MB.` : ""),
+    linux: (top) => offer("linux", top ? `tried in virtual machines only. <a href="#steps">how to start</a>.` : `another system: ${link(SITE.linux.second, "the archive")}, with glibc 2.35 or newer. tried in virtual machines only, never on a real computer.`),
+    windows: (top) => offer("windows", top ? `not signed. tried in virtual machines only. <a href="#steps">how to start</a>.` : `without an installer: ${link(SITE.windows.second, "the zip")}. tried in virtual machines only, never on a real computer.`),
+    source: () => copy(`git clone <em>${SITE.repo}</em>`) + note("needs Blood 0.0.28 and Rust 1.88 or later."),
   };
+  const ORDER = [...new Set([OWN, ...Object.keys(WAYS)])], below = []; // what is chosen at the top is also chosen at the end, where its steps are
   document.querySelectorAll("[data-install]").forEach((box) => {
     const row = document.createElement("div"), body = document.createElement("div"); row.className = "tabs"; row.setAttribute("aria-label", "ways to get it"); box.append(row, body); const top = box.closest("#top");
-    Ink.tabs(row, Object.keys(WAYS), (k) => { body.innerHTML = WAYS[k](top); if (!top) $("steps").hidden = k !== "mac"; });
-    body.addEventListener("click", async (e) => { const s = e.target.closest("[data-share]"); if (s) { const say = (w) => { s.firstChild.textContent = w; setTimeout(() => { s.firstChild.textContent = "send to your Mac"; }, 2200); }; try { if (navigator.share) await navigator.share({ title: "Bloodhush", text: "a free dictation app for Mac", url: HOME }); else { await navigator.clipboard.writeText(HOME); say("address copied"); } } catch (x) { if (x.name !== "AbortError") say("copy the address"); } return; } const b = e.target.closest("[data-copy]"); if (!b) return; try { await navigator.clipboard.writeText(b.previousElementSibling.textContent); b.textContent = "copied"; } catch { b.textContent = "select it"; getSelection().selectAllChildren(b.previousElementSibling); } setTimeout(() => { b.textContent = "copy"; }, 1600); });
+    const choose = Ink.tabs(row, ORDER, (k, i, user) => { body.innerHTML = WAYS[k](top); if (top) { if (user) below.forEach((f) => f(i)); } else for (const n of $("steps").children) n.hidden = n.dataset.for !== k; });
+    if (!top) below.push(choose);
+    body.addEventListener("click", async (e) => { const s = e.target.closest("[data-share]"); if (s) { const was = s.firstChild.textContent, say = (w) => { s.firstChild.textContent = w; setTimeout(() => { s.firstChild.textContent = was; }, 2200); }; try { if (navigator.share) await navigator.share({ title: "Bloodhush", text: "a free dictation app for Mac, Linux and Windows", url: HOME }); else { await navigator.clipboard.writeText(HOME); say("address copied"); } } catch (x) { if (x.name !== "AbortError") say("copy the address"); } return; } const b = e.target.closest("[data-copy]"); if (!b) return; try { await navigator.clipboard.writeText(b.previousElementSibling.textContent); b.textContent = "copied"; } catch { b.textContent = "select it"; getSelection().selectAllChildren(b.previousElementSibling); } setTimeout(() => { b.textContent = "copy"; }, 1600); });
   });
 
   /* ================= figures. every number is in docs/benchmarks/results.json, tools/check.mjs compares them ================= */

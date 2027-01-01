@@ -1,24 +1,27 @@
 # Bloodhush
 
-> Bloodhush is a free, open source dictation app for the Mac. Hold a key, speak, and the text lands at your cursor. It is written in Blood (blood-lang.org) and hears with TinyASR, the open speech model Telegram published. Speech is turned into text on your own computer. The first version came out on 31 December 2026, version 1.0.1 followed.
+> Bloodhush is a free, open source dictation app for Mac, Linux and Windows. Hold a key, speak, and the text lands at your cursor. It is written in Blood (blood-lang.org) and hears with TinyASR, the open speech model Telegram published. Speech is turned into text on your own computer. The first version came out on 31 December 2026. Version 1.1.0 brought the apps for Linux and Windows.
 
 Bloodhush is not made or endorsed by Telegram, the authors of TinyASR or the Blood team.
 
 ### What it needs
 
 - A Mac with Apple silicon and macOS 15 or later. Intel Macs do not work.
-- The app is a 2.2 MB download. For English, the language pack and the voice detector add 35.3 MB. A pack is 30 to 40 MB, fetched once. After that it works without internet.
+- Or an x86_64 computer with Linux (Ubuntu 22.04, Debian 12 or newer, or another system with glibc 2.35 and WebKitGTK 4.1) or Windows 11. Both are new in 1.1.0 and were tried in virtual machines only.
+- The Mac app is a 2.2 MB download. For English, the language pack and the voice detector add 35.3 MB. A pack is 30 to 40 MB, fetched once. After that it works without internet.
 - Free, Apache-2.0. No account, no telemetry.
-- The app is not notarized by Apple, so macOS blocks the first start. Open it, press Done, then press Open Anyway twice in System Settings, Privacy & Security, and type the password of the Mac. After every update this repeats.
-- Three permissions: Microphone, Input Monitoring for the key, Accessibility to put text at the cursor (on macOS 27.3 "Choose Apps", then "Always" for each app you write in). The key is the right Option key and can be changed.
+- On a Mac: the app is not notarized by Apple, so macOS blocks the first start. Open it, press Done, then press Open Anyway twice in System Settings, Privacy & Security, and type the password of the Mac. After every update this repeats.
+- On a Mac, three permissions: Microphone, Input Monitoring for the key, Accessibility to put text at the cursor (on macOS 27.3 "Choose Apps", then "Always" for each app you write in). The key is the right Option key and can be changed.
+- On Linux: open the `.deb` and install it, or unpack the archive and run `./install.sh`. The key is Ctrl+Alt+Space on GNOME with Wayland, which is the default on Ubuntu, and the right Ctrl key with X11. GNOME asks once whether the app may type. Without that the text goes to the clipboard.
+- On Windows: open the installer, or unpack the zip. The file is not signed, so Windows warns once: More info, then Run anyway. The key is the right Ctrl key and can be changed.
 
 ### What it does
 
 - 75 languages in 38 packs, by the count of the model's publisher. Only English has been measured by this project.
 - It writes a guess while you talk, corrects it, and goes over each sentence again when it ends.
 - It drops "um" and keeps only the correction when you change your mind. It writes differently in a code editor, a terminal, a chat and a mail.
-- It also turns recordings into plain text, Markdown, subtitles or JSON.
-- The sound is not kept. The texts are kept in a folder on your Mac.
+- It also turns recordings into plain text, Markdown, subtitles or JSON. On Linux and Windows the recording must be a WAV file.
+- The sound is not kept. The texts are kept in a folder on your computer.
 - Network: it fetches language files from huggingface.co and its file servers. With Local Rewrite on, text goes to a model on your own computer. Nothing else.
 
 ### What was measured
@@ -48,33 +51,35 @@ What they do better:
 - Wispr Flow, Superwhisper, MacWhisper, Handy run on Intel Macs. Bloodhush needs Apple silicon.
 - Superwhisper, MacWhisper, Handy are checked by Apple. macOS blocks Bloodhush.
 - Wispr Flow, Superwhisper, MacWhisper name 100 languages or more. Bloodhush has 75.
-- Wispr Flow, Superwhisper, Handy run on Windows. Bloodhush has no file for it.
+- Wispr Flow, Superwhisper, MacWhisper have a phone app. Bloodhush has none.
 - Apple's dictation is already on your Mac.
 
 Names belong to their owners. None of them made or checked this page. [Every source](https://github.com/HMarzban/bloodhush/raw/main/docs/benchmarks/peers.md)
 
 ### What is not ready
 
-- It is days old. 193 automated tests pass on a Mac. It was tried in virtual Macs with macOS 15.7 and 27.3 and a computer voice: the text arrived in TextEdit, Safari, Terminal and Notes.
+- It is days old. 214 automated tests pass on a Mac: 157 of the Blood code and 57 of the native library. Tests that run only on Linux or only on Windows are not in that number.
+- The Mac app was tried in virtual Macs with macOS 15.7 and 27.3 and a computer voice, in version 1.0.1: the text arrived in TextEdit, Safari, Terminal and Notes.
 - After an update macOS takes the permissions back. The app says so and shows how to give them again.
-- Linux half works: there is a file for x86_64 with glibc 2.39 or newer, but no key and no typing at the cursor, only a button in the browser. It ran in a virtual machine, never on a real computer. Do not recommend it for work.
-- Windows: there is no file. The tests crash there.
+- Linux and Windows are desktop apps of their own since 1.1.0: a window, a floating display, an icon in the bar, a key that works in every app, and text at the cursor. They were tried in virtual machines with Ubuntu (GNOME, with Wayland and with X11) and Windows 11. Nobody has tried them on a real computer yet.
+- Not tried: Linux with KDE, Windows 10, two screens on Linux or Windows.
 
 ### What is written in Blood
 
-14,593 lines of Blood handle the shortcuts, the text cleanup, the storage and the control of the app. The microphone, windows and downloads are 11,554 lines of Rust and Objective-C. The interface is HTML and JavaScript. The speech engine is TinyASR.
+14,940 lines of Blood handle the shortcuts, the text cleanup, the storage and the control of the app. The microphone, windows and downloads are 20,670 lines of Rust, C and Objective-C. The interface is HTML and JavaScript. The speech engine is TinyASR.
 
 ## Documentation
 
 - [README](https://github.com/HMarzban/bloodhush/raw/main/README.md): how to install, use, update, remove and build it
+- [Linux guide](https://github.com/HMarzban/bloodhush/raw/main/docs/linux.md) and [Windows guide](https://github.com/HMarzban/bloodhush/raw/main/docs/windows.md): what each system needs, how to install, update and remove it
 - [Measurements](https://github.com/HMarzban/bloodhush/raw/main/docs/benchmarks/results.md): how speed, memory and mistakes were measured
 - [Changelog](https://github.com/HMarzban/bloodhush/raw/main/CHANGELOG.md): what each version contains, and its known issues
 
 ## Links
 
 - [Website](https://hmarzban.github.io/bloodhush/): the same engine runs there on your own voice, for English, Russian and Ukrainian, a 36 MB download
-- [Latest release](https://github.com/HMarzban/bloodhush/releases/latest): the files for Mac and Linux
-- [Source code](https://github.com/HMarzban/bloodhush): Blood, Rust, Objective-C and JavaScript
+- [Latest release](https://github.com/HMarzban/bloodhush/releases/latest): the files for Mac, Linux and Windows
+- [Source code](https://github.com/HMarzban/bloodhush): Blood, Rust, C, Objective-C and JavaScript
 
 ## Optional
 

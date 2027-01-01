@@ -8,7 +8,7 @@ Package {
     ..
 }
 
-// packages/core_store/src/store.blood:105
+// packages/core_store/src/store.blood:108
 pub fn atomic_write_text(dest_path: str, content: str) needs { std.sys.Fs } fails { StoreError } {
     ..
     let tmp_path = "${dest_path}.tmp"
@@ -28,7 +28,7 @@ Package {
     ..
 }
 
-// packages/lede_core/src/controller.blood:1744
+// packages/lede_core/src/controller.blood:1761
 priv fn finalize_dictation_commit(
     mut ctrl: LedeController,
     move payload: CommitPayload,
@@ -82,5 +82,5 @@ priv fn strip_trailing_single_period(text: str) -&gt; str {
     }
     trimmed
 }</code></pre>
-<p>14,593 lines of Blood. microphone, windows and download are 11,554 more in Rust and Objective-C.</p>
+<p>14,940 lines of Blood. microphone, windows and download are 20,670 more in Rust, C and Objective-C.</p>
 </div>

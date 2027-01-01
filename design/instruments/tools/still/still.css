@@ -8,3 +8,4 @@
 #top .install>[data-still]{margin-top:46px}/* room for what the scripts bring, so that nothing jumps */
 @media(max-width:640px){[data-still] :is(th,td){padding-inline-end:14px}[data-still] .bars th:first-child{width:auto}[data-still] .bars :is(th,td):nth-child(2){width:24%}[data-still] .bars thead th:nth-child(2){font-size:0}}
 [data-still] .wide :is(th,td){padding-inline-end:18px}@media(max-width:980px){[data-still] .wide{display:block;overflow-x:auto}[data-still] .wide :is(th,td){min-width:8.5em}}
+h3[data-still]{margin:var(--g3) 0 -10px;font:inherit;color:var(--white)}

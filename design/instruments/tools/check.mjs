@@ -9,8 +9,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT || "playwright-core");
 const HERE = resolve(dirname(fileURLToPath(import.meta.url)), ".."), browser = await chromium.launch();
 let bad = 0, n = 0; const ok = (name, yes, saw) => { n++; if (!yes) { bad++; console.log("FAILED", name, saw === undefined ? "" : JSON.stringify(saw)); } };
-const open = async (page, { width = 1280, height = 900, locale = "en-US", theme, reducedMotion } = {}) => {
-  const ctx = await browser.newContext({ viewport: { width, height }, locale, reducedMotion, hasTouch: width < 700 }), tab = await ctx.newPage(); tab.setDefaultTimeout(8000);
+const open = async (page, { width = 1280, height = 900, locale = "en-US", theme, reducedMotion, userAgent } = {}) => {
+  const ctx = await browser.newContext({ viewport: { width, height }, locale, reducedMotion, hasTouch: width < 700, ...(userAgent && { userAgent }) }), tab = await ctx.newPage(); tab.setDefaultTimeout(8000);
   tab.on("pageerror", (e) => ok(`${page} ${width} ${locale}: no errors`, false, e.message));
   await tab.goto(page.startsWith("http") ? page : pathToFileURL(resolve(HERE, page + ".html")).href); await tab.evaluate(() => document.fonts.ready);
   if (theme) await tab.evaluate((t) => { document.documentElement.dataset.theme = t; }, theme);

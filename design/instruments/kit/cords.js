@@ -7,7 +7,7 @@
   const pkg = (dir, caps) => ({ file: "package.blood", text: `Package {\n    name: "${dir}"\n    caps: [${caps}]\n    ..\n}` });
   // may: what the caps line says, in plain words. tools/check.mjs can look up every chunk between two cuts in packages/<dir>/<file>
   const PACKS = [
-    { id: "store", tab: "files", dir: "core_store", may: ["files"], cap: "saves your settings. <b>compare it with check.</b>", says: "store declares files. nothing else.", code: [pkg("core_store", ".Fs"), { file: "src/store.blood", line: 105, text: `pub fn atomic_write_text(dest_path: str, content: str) needs { std.sys.Fs } fails { StoreError } {
+    { id: "store", tab: "files", dir: "core_store", may: ["files"], cap: "saves your settings. <b>compare it with check.</b>", says: "store declares files. nothing else.", code: [pkg("core_store", ".Fs"), { file: "src/store.blood", line: 108, text: `pub fn atomic_write_text(dest_path: str, content: str) needs { std.sys.Fs } fails { StoreError } {
     ..
     let tmp_path = "\${dest_path}.tmp"
     std.sys.Fs.write(tmp_path, std.bytes.of_str(content)) catch {
@@ -17,7 +17,7 @@
         e => fail map_io_err(dest_path, e)
     }
 }` }] },
-    { id: "core", tab: "clock", dir: "lede_core", may: ["files", "clock"], cap: "times how long your text takes to land. <b>compare it with check.</b>", says: "core declares files and the clock. this function needs both.", code: [pkg("lede_core", ".Fs, .Clock"), { file: "src/controller.blood", line: 1744, text: `priv fn finalize_dictation_commit(
+    { id: "core", tab: "clock", dir: "lede_core", may: ["files", "clock"], cap: "times how long your text takes to land. <b>compare it with check.</b>", says: "core declares files and the clock. this function needs both.", code: [pkg("lede_core", ".Fs, .Clock"), { file: "src/controller.blood", line: 1761, text: `priv fn finalize_dictation_commit(
     mut ctrl: LedeController,
     move payload: CommitPayload,
     now_ms: u64,
@@ -177,7 +177,7 @@
     host.innerHTML = `<div class="bar-top"><div class="tabs" aria-label="a function of the app"></div><button class="act cd-act" type="button">try the network</button></div>
 <p class="cap"></p>
 <div class="cd-pic"><svg class="cd-wire" aria-hidden="true"></svg><div class="stack pk">${stack(0)}</div><div class="cd-things">${thing("clock", "clock", ".Clock")}${thing("files", "files", ".Fs")}${thing("net", "network", '.Net<i>, declared by none</i>')}</div><div class="stack fn">${stack(1)}</div><div class="cd-plug" aria-hidden="true"><canvas></canvas></div></div>
-<div class="cd-read"><p class="white" aria-live="polite"></p><p>14,593 lines of Blood. microphone, windows and download are 11,554 more in Rust and <span style="white-space:nowrap">Objective-C.</span></p></div>`;
+<div class="cd-read"><p class="white" aria-live="polite"></p><p>14,940 lines of Blood. microphone, windows and download are 20,670 more in Rust, C and <span style="white-space:nowrap">Objective-C.</span></p></div>`;
     const $ = (s) => host.querySelector(s), pic = $(".cd-pic"), svg = $(".cd-wire"), read = $(".cd-read p"), cap = $(".cap"), hold = $(".cd-plug"), act = $(".act"), fig = (w) => $(`[data-what=${w}]`);
     const dot = 1 / clamp(devicePixelRatio || 1, 1, 2);
     let now = PACKS[0], open = 1, want = 1, seen = false, near = false, raf = 0, last = 0, stop = null;

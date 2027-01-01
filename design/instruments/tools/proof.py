@@ -7,12 +7,13 @@ The tests are read from the tag of that version, not from the folder: the page s
 What fails and what is unknown stands below, with its source and the words of it. A new test needs one line in WORDS.
 If you are not sure that something was tried, it belongs in UNKNOWN. When a ring has been tried, take it out and say so in the changelog.
 
-The tests of the TinyASR copy (native/host/vendor) are not counted: they are the engine's own.
+Counted is what runs on a Mac: `blood test`, and `cargo test` in native/host. Tests of native/host that run only on Linux or only
+on Windows are left out, and so are those of the TinyASR copy (native/host/vendor): they are the engine's own.
 """
 import json, re, subprocess, sys
 from pathlib import Path
 
-VERSION, COUNT = "1.0.1", {"Blood": 139, "Rust": 54}   # what the test runs say: 139 passed, 54 passed
+VERSION, COUNT = "1.1.0", {"Blood": 157, "Rust": 57}   # what the test runs on a Mac say: 157 passed, 57 passed
 ROOT = Path(__file__).resolve().parents[3]
 # before the release there is no tag yet: then the last commit is read. the links on the page work once the tag is pushed
 TAG = "v" + VERSION if subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/tags/v{VERSION}"], cwd=ROOT, capture_output=True).returncode == 0 else "HEAD"
@@ -27,8 +28,18 @@ key | Hybrid Smart: hold >= 220ms | hold the key and talk. it stops the moment y
 key | Hold-to-Talk debounces | a touch shorter than 120 milliseconds is ignored.
 key | Double-Tap Modifier | two taps within 320 milliseconds start it, unless another key comes between.
 key | Chord action firing | several keys at once work, escape cancels, enter sends.
-key | Cross-platform conflict checker | it warns you when the system already owns the key you picked.
-key | All 11 default per-action | all 11 actions have a key from the start, on every system.
+key | The keys of each system | it warns you when the system already owns the key you picked.
+other | Right Alt is AltGr | right Alt writes @ and € on many keyboards. outside the Mac it is never the key from the start.
+key | Every platform starts | all 11 actions have a key from the start, on every system, and no key has two.
+other | Right Ctrl held | press right Ctrl and C to copy, and the dictation it began is dropped.
+other | The desktop's key: hold to talk | where the Linux desktop hands over the key, you can hold it or tap it, as on a Mac.
+other | An up of the desktop's key | the desktop forgets to say that you let go? the next press ends the recording.
+other | The desktop's key keeps | the desktop takes the key away in the middle of a sentence, and the sentence is kept.
+other | The desktop's key records | the same with the whole app behind it: the key is gone, the text is there.
+other | The host says who | the page knows who hears the key, and hears it when that changes.
+other | Who hears the key | no clear answer about the key counts as no.
+other | Linux: a question the desktop | the Linux desktop asks late? the page shows it at once.
+other | No key of a full keyboard | every key of a full keyboard has a name, on Linux and Windows.
 key | macOS hardware keycode and | a Mac says "61". the app knows that this is the right option key.
 key | macOS keycodes and single-bit | pressing a modifier on a Mac counts once, not twice.
 key | FLAGS event with several | several modifiers pressed at once are told apart, always in the same order.
@@ -72,6 +83,7 @@ hear | select_mic_device | it prefers a wired or built-in microphone to a Blueto
 hear | capture_health_stall | a microphone that goes dead is noticed after two seconds.
 hear | capture_processor_pushes | a tone goes in, and the same tone comes out, as loud as it was.
 hear | audio_capture_stop | stopping twice is as good as stopping once.
+hear | devices_can_be_asked | it can ask for the microphones again and again. on Windows that once crashed.
 hear | oncelock_earcon | the four small sounds are quiet and do not click.
 hear | contents_survive | big blocks of sound keep every sample while they grow.
 hear | freed_big_buffers | memory it no longer needs goes back to the system at once.
@@ -151,6 +163,9 @@ file | History search over Persian | search works in other scripts too.
 file | Legacy settings.json | settings from an older version open.
 file | LocalStore.open_readonly | looking does not write.
 file | O(1) append_transcript | two thousand texts open in the right order.
+other | Linux and Windows settings | old settings get a key that works on Linux and Windows. one you chose yourself stays.
+other | Files and folders by the rules | it understands the folders of Windows, whichever way the slash leans.
+other | Files and folders on macOS | on Linux and on a Mac, a backslash in a name is just a letter.
 file | migrate_settings | an old settings file is brought up to date once, and your keys stay.
 file | 0.1.0 legacy JSON | a file from version 0.1 still reads.
 file | CLI argument parser | the command line understands what you ask.
@@ -178,17 +193,24 @@ win | open answers without | the window opens before the system has answered all
 win | The page hears how long | the window shows how long you talked, not a guess.
 win | permissions.openSettings/request | come back from system settings, and it looks at once.
 win | Quit from the menu bar | quit from the menu bar or with cmd+Q: your words are saved first.
-win | app.quit answers | the quit button in the browser really quits.
+win | app.quit answers | the quit button really quits.
 win | The app stays open when | when the last text cannot be saved, it stays open and shows it. once.
 win | A double click on Quit | a double click on quit counts as one.
 win | Quit says once | a recording is still being written down? it says so before it quits.
-win | The port of the browser | a page left open in the browser finds the app again after a restart.
+win | The commands of the tray | the icon, the key of the desktop and a second start all reach the same dictation.
+win | A frozen app | a frozen app is not taken for a closed one.
+win | A second start waits | open it twice in a hurry, and the second one waits for the first.
+win | a_tray_command | a command that is read late still counts from the moment you gave it.
+win | nothing_to_tell | with nothing to say, it opens no window to say it.
+other | --toggle and --quit | you can start, stop and quit it with a command.
+other | Without a window | no window possible? it says what to do, and does not send you to a browser.
+other | On Windows the pages | on Windows it finds its own window, also on another drive.
 win | UiPreferences round-trips | all six displays keep their names.
 win | AppStateSnapshot initial | the first picture of the app is complete.
 win | JSON-RPC 2.0 request | window and core speak the same language.
 win | platform_from_id | it knows which system it is on.
 win | webview_target | a message for the display does not go to the window.
-win | Auto UI-dir discovery | the app finds its own window, wherever you put it.
+lock | The pages come from | it shows only its own pages, not those of the folder it was started in.
 win | Single-instance | open it twice, and only one of them may stay.
 win | First start under the new name | your texts moved along when the app changed its name. once.
 win | json_id_token | every answer finds its question.
@@ -218,35 +240,37 @@ lock | verify_private_dir | the folder for your recordings is closed to other us
 lock | macos_codesign | it asks macOS whether you are typing into a password field.
 lock | sha256_file | the checksum of a file on disk comes out right.
 lock | download_rejects_evil | a download may not be sent on to an address that is not encrypted.
-lock | open_url_validates | it opens its own page in your browser, and no other.
+lock | open_url_validates | it hands your browser addresses of your own computer, and no others.
 lock | open_url_rejects | an address cannot smuggle in a command.
 lock | http_bridge_rejects_cross | a stranger's request is refused.
 """
 # a note for one test, by its name, when "it passes on macOS and Linux" would not be the whole truth
 MORE = {}
 
-AGENTS, LOG, BENCH, RAW, CI = "AGENTS.md", "CHANGELOG.md", "docs/benchmarks/results.md", "docs/benchmarks/results.json", ".github/workflows/ci.yml"
-TRIAL = "trials of 1.0.1 on 2026-12-31 in virtual machines with a virtual microphone and a computer voice: macOS 15.7.7, macOS 27.3, Ubuntu 24.04"
+READ, AGENTS, LINUX, WIN, BENCH, RAW = "README.md", "AGENTS.md", "docs/linux.md", "docs/windows.md", "docs/benchmarks/results.md", "docs/benchmarks/results.json"
+LOG, TRIAL = "CHANGELOG.md", "trials in virtual machines with a virtual microphone and a computer voice: 1.0.1 on macOS 15.7.7 and 27.3, 1.1.0 on Ubuntu 24.04 and 26.04 (GNOME, Wayland and X11) and on Windows 11, until 2027-01-01"
 CODE = "read in the tests of the tag"
 
 # ---- known to fail in this version: part, what, how it shows, source, words that must stand in the source. a star: also in the list under the picture
 FAILS = [
-    ("win", "* after an update, macOS takes the permissions back.", "to macOS every new version is a stranger, because Apple has not checked it. take Bloodhush off the list and add it again.", LOG, "After an update macOS also takes the permissions back"),
-    ("win", "* the first double click.", "macOS blocks the app, for the same reason. the steps are below.", LOG, "macOS stops the app the first time, and again after every update"),
-    ("other", "* Windows: the tests crash. no file yet.", "22 of 42 tests finished there, then the program fell over.", LOG, "The tests of the native library crash there"),
-    ("other", "* Linux: no key.", "you press a button in the browser, and paste the text yourself.", LOG, "Linux: no key in other apps, no pasting at the cursor"),
+    ("win", "* after an update, macOS takes the permissions back.", "to macOS every new version is a stranger, because Apple has not checked it. take Bloodhush off the list and add it again.", READ, "After every update, macOS blocks the first start and drops the permissions"),
+    ("win", "* the first double click.", "macOS blocks the app, for the same reason. the steps are below.", READ, "The macOS build is not notarized"),
+    ("other", "* Windows warns you, once.", "the file is not signed. the steps are below.", READ, "The Windows files are not signed"),
+    ("other", "* Linux and Windows: recordings.", "wav only.", READ, "On Linux and Windows, recordings must be WAV"),
+    ("other", "Linux with Wayland: some terminals.", "foot does not tell anybody that it is in front. the text waits on the clipboard, and Ctrl+Shift+V brings it.", TRIAL, None),
+    ("other", "Linux: after you remove it.", "GNOME keeps the key, and the key does nothing. the guide says where to delete it.", LINUX, "GNOME keeps the key"),
+    ("other", "Linux: the icon.", "GNOME on Debian and Fedora shows none without an extension. open the app again, and its window comes back.", LINUX, "GNOME on Debian and Fedora shows no such icons"),
+    ("other", "Linux with Wayland, enlarged to 125%.", "the letters are a little soft.", AGENTS, "At 1.25x on Wayland the app is a little soft"),
+    ("other", "Windows: apps that run as administrator.", "Windows lets nobody type there. the text waits on the clipboard.", WIN, None),
     ("hear", "rare names.", "of 17 words full of technical names, 7 came out wrong. with the names in your list first, 1.", BENCH, "(7/17 edits)"),
-    ("file", "a damaged history.", "it opens and keeps what it can read. but it does not tell you that something was damaged.", LOG, "keeps what it can read, but does not say so"),
+    ("file", "a damaged history.", "it opens and keeps what it can read. but it does not tell you that something was damaged.", READ, "the app keeps what it can read but does not tell you"),
     ("file", "deleting a text on a full disk.", "it needs a little room to write the shorter list. without it the text stays.", "packages/CHANGELOG.md", "A text that cannot be deleted stays in th"),
-    ("other", "Linux: recordings.", "wav only.", LOG, "WAV recordings only"),
-    ("other", "Ubuntu 22.04 and Debian 12.", "it does not start. their system library is too old for it.", LOG, "It does not start on Ubuntu 22.04 or Debian 12"),
-    ("other", "Linux: tidying up.", "the app is killed before a recording is written down, and the copy stays in the cache folder.", AGENTS, "stays in `~/.cache/app.bloodhush.desktop/uploads`"),
 ]
 
 # ---- nobody tried it, or nobody wrote it down. the same order
 UNKNOWN = [
-    ("other", "* Linux on a real computer", "it ran in a virtual one, with a microphone made of software.", TRIAL, None),
-    ("key", "* a keyboard that is not American", "the tests compare tables of key numbers. they have no keyboard.", CODE, None),
+    ("other", "* Linux or Windows on a real computer", "both ran in virtual ones, with a microphone made of software.", READ, "Nobody has tried the Linux and Windows apps on a physical computer yet"),
+    ("key", "* a keyboard that is not American", "on Linux we switched the layout of a virtual one. nobody has typed on a real one.", TRIAL, None),
     ("hear", "* an accent", "we measured the accent of one computer voice.", RAW, "macOS say"),
     ("hear", "a room with other people in it.", "our clips were made in perfect silence.", RAW, "macOS say"),
     ("hear", "a whisper.", "with this name, we really should know.", RAW, "macOS say"),
@@ -258,13 +282,15 @@ UNKNOWN = [
     ("file", "an hour of speech.", "the longest clip we measured lasts one minute.", BENCH, "`59.53s`"),
     ("file", "mp3 and flac.", "the app knows them by their first bytes. no test has listened to one.", CODE, None),
     ("file", "our subtitles in a real player.", "the format is right on paper.", CODE, None),
-    ("win", "every button.", "a browser presses some of them in a test. nobody has pressed them all.", "tests/ui/check.mjs", "closing the guide is remembered"),
+    ("win", "every button.", "a browser presses them in a test. no person has pressed them all.", "tests/ui/native.mjs", "a click on every control"),
     ("win", "a screen reader.", "a dictation app should be good at this. we have no record of a try.", CODE, None),
     ("win", "macOS 26.", "it was tried on 15 and on 27.", TRIAL, None),
     ("lock", "somebody from outside.", "the locks were tested by the people who built them.", CODE, None),
     ("lock", "a day on the wire.", "the code sends nothing. nobody has watched the cable to see it not happen.", CODE, None),
-    ("other", "Linux with KDE.", "tried with Xfce and GNOME.", TRIAL, None),
-    ("other", "Linux with Chrome.", "tried with Firefox, and not with the one Ubuntu gives you.", TRIAL, None),
+    ("other", "Linux with KDE.", "tried with GNOME.", LINUX, "KDE Plasma and other desktops were not tested"),
+    ("other", "the desktops of Ubuntu 22.04 and Debian 12.", "a test starts the app there, without a desktop.", ".github/workflows/ci.yml", "They start on Ubuntu 22.04 and Debian 12 too"),
+    ("other", "Windows 10.", "tried on Windows 11.", READ, "Windows 10 is not tested"),
+    ("other", "two screens, on Linux or Windows.", "our virtual computers have one.", AGENTS, "graphics card or several monitors"),
 ]
 
 
@@ -288,10 +314,12 @@ def tests():
             body = text[m.end():].split("\n}", 1)[0]
             yield m[1], "Blood", f"{path}#L{text.count(chr(10), 0, m.start()) + 1}", "s" if "DesktopHost.Fake" in body else ""
     for path, text in files("native/host/src", ".rs"):
-        if path.endswith("platform/linux.rs"):   # these run on Linux only, and the page counts what passes on a Mac
+        if re.search(r"platform/(linux|windows)/|audio/pulse\.rs$", path):   # these run elsewhere, and the page counts what passes on a Mac
             continue
         alone = path.endswith("platform/macos.rs") or re.search(r'#\[cfg\(target_os = "macos"\)\]\s*mod ' + Path(path).stem + ";", git("show", f"{TAG}:native/host/src/lib.rs"))
         for m in re.finditer(r"#\[test\]\s*fn (\w+)", text):
+            if re.search(r'#\[cfg\(target_os = "(linux|windows)"\)\]$', text[:m.start()].rstrip()):
+                continue
             mac = alone or text[:m.start()].rstrip().endswith('#[cfg(target_os = "macos")]')
             yield m[1], "Rust", f"{path}#L{text.count(chr(10), 0, m.start(1)) + 1}", "m" if mac else ""
 
@@ -336,7 +364,7 @@ def make():
     if spoken != {"en", "auto"}:
         bad.append(f"now measured in {sorted(spoken)}: take those packs out of packs()")
     newest = re.search(r"^## \[(\d[^\]]*)\]", (ROOT / LOG).read_text(encoding="utf8"), re.M)[1]
-    if newest != VERSION:
+    if newest != VERSION and TAG != "HEAD":   # before the tag, this version is still called Unreleased there
         bad.append(f"the newest version is {newest}, this speaks about {VERSION}. go through FAILS and UNKNOWN, then change VERSION and COUNT")
     rows.sort(key=lambda r: (r[0], {1: 0, 2: 1, 0: 2}[r[1]]))   # what passes lies at the bottom, what is unknown on top
     lines = ",\n".join("    " + json.dumps(r, ensure_ascii=False, separators=(",", ":")) for r in rows)

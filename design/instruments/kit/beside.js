@@ -16,7 +16,7 @@
     asks: { name: "what it asks", cap: () => ["what it wants from you before you speak.", "ours is the red line."], table: [["", "an account", "without internet", "a year without a word limit"],
       ["bloodhush", "none", "works", "free"], ["wispr", "needed", "does not work", "$144, paid yearly"], ["superwhisper", "not stated", "works, with a local model", "free, Pro $84.99"], ["macwhisper", "not stated", "works", "free, Pro 64 euros once"], ["handy", "none", "works", "free"], ["apple", "not stated", "in many languages", "comes with the Mac"]] },
   };
-  const BETTER = [["MacWhisper, Handy", "have been used by many people."], ["Wispr Flow, Superwhisper, MacWhisper, Handy", "run on Intel Macs. we need Apple silicon."], ["Superwhisper, MacWhisper, Handy", "are checked by Apple. macOS blocks ours."], ["Wispr Flow, Superwhisper, MacWhisper", "name 100 languages or more. we have 75."], ["Wispr Flow, Superwhisper, Handy", "run on Windows. we have no file for it."], ["Apple's dictation", "is already on your Mac."]];
+  const BETTER = [["MacWhisper, Handy", "have been used by many people."], ["Wispr Flow, Superwhisper, MacWhisper, Handy", "run on Intel Macs. we need Apple silicon."], ["Superwhisper, MacWhisper, Handy", "are checked by Apple. macOS blocks ours."], ["Wispr Flow, Superwhisper, MacWhisper", "name 100 languages or more. we have 75."], ["Wispr Flow, Superwhisper, MacWhisper", "have a phone app. we have none."], ["Apple's dictation", "is already on your Mac."]];
   const CSS = `
 .bs-field{position:relative;aspect-ratio:882/380}.bs-pic{position:absolute;inset:0}.bs-pic>*{position:absolute;inset:0;width:100%;display:block}.bs-pic svg{z-index:1;height:100%;overflow:visible}
 .bs-app rect{fill:#0000}
