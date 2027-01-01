@@ -2,6 +2,23 @@
 
 use super::*;
 
+unsafe extern "C" {
+    fn lede_linux_pump(timeout_ms: u32) -> i32;
+    fn lede_linux_wake();
+}
+
+/// Runs GTK's main loop. False while there is no window system: then the caller waits in its own way.
+pub fn pump(timeout_ms: u32) -> bool {
+    unsafe { lede_linux_pump(timeout_ms) == 0 }
+}
+
+/// Ends the wait in `pump`. From any thread.
+pub fn wake() {
+    unsafe { lede_linux_wake() }
+}
+
+pub fn shutdown(_handle: &mut PlatformHandle) {}
+
 fn sanitize_filter_exts(filter_ext: &str) -> Vec<String> {
     filter_ext
         .split([',', ';', ' '])

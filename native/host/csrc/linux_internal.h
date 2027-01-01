@@ -15,9 +15,23 @@ void lede_internal_push_key_event(void *rust_ctx, uint8_t kind, uint8_t is_repea
 uint64_t lede_internal_now_ms(void);
 void lede_internal_bump_active_app_gen(void);
 
-/* Implemented in linux_ui.c. 0 when GTK and WebKitGTK are loaded and a display is open. Main thread only. */
+#define LEDE_LINUX_APP_ID "app.bloodhush.desktop"
+
+/* Why there is no window */
+enum {
+    LEDE_UI_READY = 0,
+    LEDE_UI_NO_LIBRARY = 1,  /* WebKitGTK 4.1 is not installed */
+    LEDE_UI_OLD_LIBRARY = 2, /* or older than this app needs */
+    LEDE_UI_NO_DISPLAY = 3,  /* no desktop session */
+    LEDE_UI_NOT_TRIED = -1
+};
+
+/* Implemented in linux_ui.c. */
+/* LEDE_UI_READY (0) when GTK and WebKitGTK are loaded and a display is open. Loads them on the first call. Main thread only. */
 int32_t lede_linux_gtk_ready(void);
-/* Wakes lede_linux_pump_events. From any thread. */
+/* A function of GTK, GDK, GLib, GIO, cairo, libsoup, X11 or WebKitGTK, or NULL. Call lede_linux_gtk_ready first. */
+void *lede_linux_symbol(const char *name);
+/* Ends the wait of lede_linux_pump. From any thread, also before GTK is loaded. */
 void lede_linux_wake(void);
-/* The XID of the Studio or HUD window, or 0: to tell our own window from others. */
+/* The XID of the Studio window, or 0. The display (HUD) is not managed by the window manager and never has the focus. */
 unsigned long lede_linux_own_window(void);

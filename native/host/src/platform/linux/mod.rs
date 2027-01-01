@@ -76,11 +76,15 @@ impl PlatformOps for LinuxPlatform {
         }
     }
 
-    fn shutdown_platform(_handle: &mut Self::Handle) {
+    fn shutdown_platform(handle: &mut Self::Handle) {
+        ui::shutdown(handle);
         Self::wake_main_loop();
     }
 
     fn pump_events(_handle: &mut Self::Handle, timeout_ms: u32) -> i32 {
+        if ui::pump(timeout_ms) {
+            return LEDE_OK;
+        }
         let (mu, cv) = wake_signal();
         if let Ok(mut woken) = mu.lock() {
             if *woken || timeout_ms == 0 {
@@ -105,6 +109,7 @@ impl PlatformOps for LinuxPlatform {
             *woken = true;
             cv.notify_all();
         }
+        ui::wake();
     }
 
     fn set_app_nap_active(_active: bool) {}
