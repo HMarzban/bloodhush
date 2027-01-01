@@ -16,7 +16,7 @@ import {
   getPackRegion, exportCustomHudJson, formatBytes, formatSpeed, formatTimer, getActiveProfile, isAllowed, keyWorks, desktopHasKey, trayName, STUDIO_HUE_SL,
   holdWhilePressed,
 } from "./store.js";
-import { rpc, mutate, reconnect, quitApp, hasNativeBridge, getTransportMode, dismissClipboardNotice, isNotSaved, OFFLINE_MESSAGE, DOWNLOAD_FAILED } from "./ipc.js";
+import { rpc, mutate, failText, reconnect, quitApp, hasNativeBridge, getTransportMode, dismissClipboardNotice, isNotSaved, OFFLINE_MESSAGE, DOWNLOAD_FAILED } from "./ipc.js";
 import { playEarcon } from "./earcons.js";
 import { mountHud } from "./presets.js";
 import { mountShortcutRecorder, renderKeycaps, renderStartKey } from "./shortcuts.js";
@@ -156,7 +156,7 @@ function toggleDictation(source = "mic") {
     ? rpc("dictation.start", { source })
     : rpc("dictation.stop", { commit: true });
   req.catch((err) => {
-    store.pushToast(`Dictation failed: ${err.message}`, "error");
+    store.pushToast(failText("Dictation failed", err), "error");
   }).finally(() => {
     dictationRpcInFlight = false;
   });
@@ -166,7 +166,7 @@ function setUiPref(patch) {
   const keys = Object.keys(patch || {});
   const seq = store.beginUiPref(patch);
   return rpc("ui.setPreferences", patch).catch((err) => {
-    store.pushToast(`Preference failed: ${err.message}`, "error");
+    store.pushToast(failText("Preference failed", err), "error");
   }).finally(() => {
     store.endUiPref(keys, seq);
   });
@@ -207,7 +207,7 @@ function setHudVisible(visible) {
     }
   }).catch((err) => {
     store.update((s) => { s.hudVisible = !visible; });
-    store.pushToast(`HUD failed: ${err.message}`, "error");
+    store.pushToast(failText("HUD failed", err), "error");
   });
 }
 
@@ -608,7 +608,12 @@ export function mountStudio(root) {
     store.update(() => {});
   }
   function onGlobalEscape(ev) {
-    if (ev.key !== "Escape" || !localUi.langOpen) return;
+    if (ev.key !== "Escape") return;
+    if (!localUi.langOpen) {
+      // The guide closes as with its X. A dictation that is being tried there gets the key first
+      if (!isListeningPhase(store.getState().dictation.phase)) root.querySelector("[data-onboard-close]")?.click();
+      return;
+    }
     localUi.langOpen = null;
     localUi.langQuery = "";
     store.update(() => {});
@@ -690,7 +695,7 @@ export function mountStudio(root) {
     // The guide would cover the banner that says the app is gone
     const showOnboarding = state.showOnboarding && state.connectionMode !== "offline";
     root.innerHTML = `
-      <div class="studio-shell">
+      <div class="studio-shell"${showOnboarding ? " inert" : ""}>
         <aside class="studio-sidebar" aria-label="Sidebar">
           <div class="sidebar-traffic-bay" data-window-drag aria-hidden="true"></div>
           <div class="brand-lockup">
@@ -993,11 +998,22 @@ function resolveError(err) {
   const action = obj.action
     || (/MODEL|SILERO|LANG_PACK|ASR_/i.test(code) ? "open_models" : null)
     || (/PERM|MIC/i.test(code) ? "open_settings" : null);
-  return { code, message: obj.message || "Dictation failed", action };
+  return { code, message: obj.message || "Dictation failed", action, lang: obj.lang || "" };
+}
+
+/** The language that the button of an error downloads: the missing one, or the first of all when there is none at all. */
+function packToInstall(state, lang) {
+  const pack = lang
+    ? state.models.packs.find((p) => p.languages?.includes(lang))
+    : countInstalledPacks(state) === 0 && state.models.packs.find((p) => p.id === STARTER_PACK_ID);
+  if (!pack || pack.status === "installed" || isBusyStatus(pack.status)) return null;
+  const name = lang ? state.languageOptions.find((l) => l.code === lang)?.labelEn || plainName(pack.nameEn) : "English";
+  return { id: pack.id, name };
 }
 
 function renderErrorBanner(err, state) {
-  const { code, message, action } = resolveError(err);
+  const { code, message, action, lang } = resolveError(err);
+  const missing = action === "open_models" ? packToInstall(state, lang) : null;
   return `
     <div class="error-banner" role="alert">
       <div class="row banner-message">
@@ -1006,7 +1022,7 @@ function renderErrorBanner(err, state) {
       </div>
       <div class="row">
         ${action === "open_models" ? `
-          <button type="button" class="btn btn-sm" data-error-action="install-english">Install English</button>
+          ${missing ? `<button type="button" class="btn btn-sm" data-error-action="install" data-pack="${escapeHtml(missing.id)}">Install ${escapeHtml(missing.name)}</button>` : ""}
           <button type="button" class="btn btn-sm btn-ghost" data-error-action="open-models">Languages</button>
         ` : action === "open_settings" ? `
           <button type="button" class="btn btn-sm" data-error-action="open-settings">${permissionKinds(state).length ? "Permissions" : "Settings"}</button>
@@ -1198,15 +1214,18 @@ function renderFilesPanel(state) {
         ${connectionMode === "demo" ? `<button type="button" class="btn btn-ghost" data-action="demo-file-job">Sample</button>` : ""}
       </div>
     </div>
-    ${fileJobs.length ? `<div class="inset-group">${fileJobs.map(renderFileJob).join("")}</div>` : ""}
+    ${fileJobs.length ? `<div class="inset-group">${fileJobs.map((job) => renderFileJob(job, state)).join("")}</div>` : ""}
   `;
 }
 
 const FILE_JOB_ENDED = { done: "Done", error: "Failed", cancelled: "Cancelled" };
 
-function renderFileJob(job) {
+function renderFileJob(job, state) {
   const pct = Math.round((job.progress || 0) * 100);
   const ended = FILE_JOB_ENDED[job.status];
+  // The text itself is in History: this is its beginning, with the way to all of it
+  const entry = job.status === "done" && job.transcriptId ? state.history.find((h) => h.id === job.transcriptId) : null;
+  const text = entry?.cleanedText || job.text || "";
   return `
     <div class="inset-row-col" title="${escapeHtml(job.error || job.rtfSpeed || job.filename)}">
       <div class="row-between">
@@ -1218,7 +1237,14 @@ function renderFileJob(job) {
       </div>
       ${ended ? "" : `<div class="progress-track"><div class="progress-fill" style="inline-size:${pct}%"></div></div>`}
       ${job.status === "error" && job.error ? `<div class="text-xs pack-error ui-prose" role="alert">${escapeHtml(job.error)}</div>` : ""}
-      ${job.text ? `<div class="bidi-text" dir="auto">${escapeHtml(job.text)}</div>` : ""}
+      ${text ? `<div class="bidi-text file-job-text" dir="auto">${escapeHtml(text.slice(0, 600))}</div>` : ""}
+      ${job.status === "done" && !job.transcriptId && !text ? `<div class="text-xs muted ui-prose">No words were heard</div>` : ""}
+      ${entry ? `
+        <div class="row">
+          <button type="button" class="btn btn-sm" data-export-copy="${escapeHtml(entry.id)}">${icon("copy", { size: 13 })} Copy</button>
+          <button type="button" class="btn btn-sm btn-ghost" data-open-entry="${escapeHtml(entry.id)}">Open in History</button>
+        </div>
+      ` : ""}
       ${renderWordChips(job.words, { id: `file-timestamps-${job.id}` })}
     </div>
   `;
@@ -1425,9 +1451,9 @@ function downloadMissingCore() {
   for (const cm of getIdleMissingCore(store.getState())) startOptimisticModelDownload(cm.id);
 }
 
-function installStarterPack(localUi) {
+function installPack(localUi, id = STARTER_PACK_ID) {
   downloadMissingCore();
-  startOptimisticModelDownload(STARTER_PACK_ID);
+  startOptimisticModelDownload(id);
   goTo(localUi, "languages");
 }
 
@@ -2069,7 +2095,7 @@ function renderOnboardReady(state, localUi) {
   const noKey = state.keyMode === "raw" && !keyWorks(state);
   const canSetUp = state.keyMode === "desktop_setup";
   return `
-    <h3 class="view-title ui-prose">${noKey || canSetUp ? "Almost Ready" : "Ready"}</h3>
+    <h3 class="view-title ui-prose">${noKey || canSetUp || installedPacks === 0 ? "Almost Ready" : "Ready"}</h3>
     ${canSetUp ? `
       <div class="notice-bar" role="status">
         <span class="ui-prose">One thing is left: a key to start with. If your desktop asks, allow it.</span>
@@ -2080,6 +2106,14 @@ function renderOnboardReady(state, localUi) {
       <div class="notice-bar" role="status">
         <span class="ui-prose">The key does not work yet: macOS has not allowed Input Monitoring.</span>
         <button type="button" class="btn btn-sm" data-onboard-goto="1">Permissions</button>
+      </div>
+    ` : ""}
+    ${installedPacks === 0 ? `
+      <div class="notice-bar" role="status">
+        ${state.models.packs.some((p) => isBusyStatus(p.status))
+          ? `<span class="ui-prose">Your language is still being downloaded. After that you can dictate.</span>`
+          : `<span class="ui-prose">No language is installed yet.</span>
+            <button type="button" class="btn btn-sm" data-onboard-goto="2">Download a Language</button>`}
       </div>
     ` : ""}
     ${floating ? `<div class="onboard-presets" role="group" aria-label="HUD">
@@ -2096,7 +2130,6 @@ function renderOnboardReady(state, localUi) {
         ${installedPacks > 0 ? renderTestButton(isTesting) : ""}
       </div>
     </div>
-    ${installedPacks === 0 ? `<div><button type="button" class="btn-link text-xs" data-onboard-goto="2">Download a language</button></div>` : ""}
   `;
 }
 
@@ -2125,7 +2158,7 @@ function wireShellEvents(root, state, localUi) {
   });
 
   root.querySelector('[data-action="quit-app"]')?.addEventListener("click", () => {
-    quitApp().catch((err) => store.pushToast(`Quit failed: ${err.message}`, "error"));
+    quitApp().catch((err) => store.pushToast(failText("Quit failed", err), "error"));
   });
 
   // The Mac window has no title bar of its own: the top of the page moves it. Linux and Windows draw theirs.
@@ -2154,7 +2187,7 @@ function wirePermissionControls(container, localUi) {
       const res = await rpc("shortcut.setupKey");
       if (!res?.ok) store.pushToast("Open the keyboard settings of your desktop to set the key.", "info");
     } catch (err) {
-      store.pushToast(`The key could not be set up: ${err.message}`, "error");
+      store.pushToast(failText("The key could not be set up", err), "error");
     }
   });
 
@@ -2178,13 +2211,13 @@ function wirePermissionControls(container, localUi) {
         localUi.permPending[kind] = "listening";
         store.update(() => {});
         // Late answers are normal here: the app waits while macOS shows its question
-        if (!err.timedOut) store.pushToast(`Request failed: ${err.message}`, "error");
+        if (!err.timedOut) store.pushToast(failText("Request failed", err), "error");
       }
     });
   });
 
   container.querySelectorAll('[data-action="refresh-mics"]').forEach((btn) => {
-    btn.addEventListener("click", () => { rpc("audio.refreshMics").catch((err) => store.pushToast(err.message, "error")); });
+    btn.addEventListener("click", () => { rpc("audio.refreshMics").catch((err) => store.pushToast(failText("The list could not be read", err), "error")); });
   });
 
   container.querySelectorAll("[data-refresh-perm]").forEach((btn) => {
@@ -2205,7 +2238,7 @@ function wirePermissionControls(container, localUi) {
           store.update((s) => Object.assign(s.permissions, next));
         }
       } catch (err) {
-        store.pushToast(`Refresh failed: ${err.message}`, "error");
+        store.pushToast(failText("Refresh failed", err), "error");
       }
     });
   });
@@ -2230,7 +2263,7 @@ function wirePermissionControls(container, localUi) {
       try {
         await rpc("permissions.openSettings", { kind });
       } catch (err) {
-        store.pushToast(`System Settings failed: ${err.message}`, "error");
+        store.pushToast(failText("System Settings failed", err), "error");
       }
     });
   });
@@ -2251,15 +2284,15 @@ function wireErrorBannerEvents(container, localUi, { closeOnboarding = false } =
         clearError(s);
         if (closeOnboarding) s.showOnboarding = false;
       });
-      if (action === "install-english") {
-        installStarterPack(localUi);
+      if (action === "install") {
+        installPack(localUi, btn.dataset.pack);
       } else if (action === "open-models") {
         goTo(localUi, "languages");
       } else if (action === "open-settings") {
         goTo(localUi, "settings");
       } else if (action === "open-os-settings") {
         rpc("permissions.openSettings", { kind: "microphone" }).catch((err) => {
-          store.pushToast(`System Settings failed: ${err.message}`, "error");
+          store.pushToast(failText("System Settings failed", err), "error");
         });
       }
     });
@@ -2298,7 +2331,7 @@ function wireViewEvents(root, state, localUi, cleanups) {
       });
     });
   });
-  root.querySelector('[data-action="quick-install-starter"]')?.addEventListener("click", () => installStarterPack(localUi));
+  root.querySelector('[data-action="quick-install-starter"]')?.addEventListener("click", () => installPack(localUi));
   root.querySelector('[data-action="flip-language"]')?.addEventListener("click", () => {
     mutate("dictation.flipLanguage", {});
   });
@@ -2371,7 +2404,7 @@ function wireViewEvents(root, state, localUi, cleanups) {
       const paths = Array.isArray(res.paths) ? res.paths : [];
       addQueuedJobs(ids, paths.map((p) => String(p).split(/[\\/]/).pop() || String(p)));
     } catch (err) {
-      store.pushToast(`File picker failed: ${err.message}`, "error");
+      store.pushToast(failText("File picker failed", err), "error");
     }
   });
   root.querySelector('[data-action="demo-file-job"]')?.addEventListener("click", () => {
@@ -2386,11 +2419,19 @@ function wireViewEvents(root, state, localUi, cleanups) {
   wireLocalPick("history-source", "historySource");
   wireLocalPick("history-id", "selectedHistoryId");
   wireLocalPick("history-mode", "historyViewMode");
+  root.querySelectorAll("[data-open-entry]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      localUi.selectedHistoryId = btn.dataset.openEntry;
+      localUi.historyQuery = "";
+      localUi.historySource = "all";
+      goTo(localUi, "history");
+    });
+  });
   root.querySelectorAll("[data-export-copy]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const item = state.history.find((h) => h.id === btn.dataset.exportCopy);
       if (!item) return;
-      copyText(localUi.historyViewMode === "raw" ? item.rawText : item.cleanedText);
+      copyText(state.activeRoute === "history" && localUi.historyViewMode === "raw" ? item.rawText : item.cleanedText);
     });
   });
   root.querySelectorAll("[data-export-fmt]").forEach((btn) => {
@@ -2810,7 +2851,7 @@ async function handleBrowserFiles(fileList, lang) {
         if (!path) throw new Error("Missing upload path");
         uploadedPaths.push(path);
       } catch (err) {
-        store.pushToast(`Upload failed for ${file.name || "audio"}: ${err.message}`, "error");
+        store.pushToast(failText(`Upload failed for ${file.name || "audio"}`, err), "error");
       }
     }
     if (uploadedPaths.length) {
@@ -2845,7 +2886,7 @@ async function exportTranscript(item, format) {
         store.pushToast(`Exported .${format}`, "success");
       }
     } catch (err) {
-      store.pushToast(`Export failed: ${err.message}`, "error");
+      store.pushToast(failText("Export failed", err), "error");
     }
     return;
   }

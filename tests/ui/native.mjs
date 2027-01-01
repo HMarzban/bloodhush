@@ -551,6 +551,93 @@ async function rest() {
   await c.kill();
 }
 
+/* What went wrong for a tester on a fresh Ubuntu */
+async function faults() {
+  const linux = { platform: "linux_wayland", keyMode: "desktop_hold", keyLabel: "Ctrl+Alt+Space" };
+  const pack = (id, languages, nameEn, status) => ({ id, filename: `${id}.tzf.gz`, sizeBytes: 32e6, languages, nameEn, nameNative: nameEn, rtl: false, status, sha256Verified: status === "installed" });
+  const packs = (english, french = "available") => ({ core: { sileroVad: "installed", tinyLid: "installed", tinyPar: "available" }, packs: [pack("en-ru-uk", ["en", "ru", "uk"], "English, Russian, Ukrainian", english), pack("fr-de", ["fr", "de"], "French, German", french)] });
+  const tell = (page, method, params) => page.evaluate((msg) => window.__LEDE_ON_MESSAGE__(msg), { jsonrpc: "2.0", method, params });
+  const failed = { phase: "error", elapsedMs: 0, error: { code: "LANG_PACK_NOT_INSTALLED", message: "French is not installed.", action: "open_models", lang: "fr" } };
+
+  /* A language that is not installed: the button brings this one */
+  const d = await app("missing", "linux", { ...linux, models: packs("installed") });
+  const page = await d.open();
+  await tell(page, "dictation.state", failed);
+  const offer = page.locator("[data-error-action=install]");
+  check("the missing language is offered, not English", (await offer.innerText()) === "Install French" && !/Install English|fr-de/.test(await text(page)), await text(page));
+  await offer.click();
+  await page.waitForTimeout(100);
+  const loaded = d.called("model.download").map((c) => c.params.packId);
+  check("and the button downloads it, and nothing that is here already", loaded.includes("fr-de") && !loaded.includes("en-ru-uk"), loaded.join());
+  await tell(page, "dictation.state", { phase: "error", elapsedMs: 0, error: { code: "ASR_MODEL_LOAD_FAILED", message: "The language could not be loaded.", action: "open_models" } });
+  await go(page, "dictate");
+  check("with a language here, no error offers to install English", await page.locator("[data-error-action=install]").count() === 0 && await page.locator("[data-error-action=open-models]").count() === 1);
+  await d.kill();
+
+  /* A finished recording shows its text */
+  const words = "The harbor was quiet in the morning, and nobody was in a hurry.";
+  const f = await app("files", "linux", { ...linux, captureTab: "files" });
+  const files = await f.open();
+  await go(files, "files");
+  await tell(files, "file.job_progress", { jobId: "j1", filename: "good.wav", status: "done", progress: 1, rtfSpeed: "", transcriptId: "tr-1" });
+  await tell(files, "file.job_progress", { jobId: "j2", filename: "silence.wav", status: "done", progress: 1, rtfSpeed: "" });
+  check("a finished recording shows its text, and a silent one says so", (await has(files, words)) && (await has(files, "No words were heard")), await text(files));
+  await files.locator("[data-open-entry]").click();
+  check("from there it opens in History", (await files.locator(".nav-item[aria-current=page]").innerText()).trim() === "History" && (await has(files, words)));
+  await f.kill();
+
+  /* The guide */
+  for (const [name, english, heading, says] of [["nothing", "available", "Almost Ready", "No language is installed yet."], ["a download", "downloading", "Almost Ready", "still being downloaded"], ["a language", "installed", "Ready", ""]]) {
+    const g = await app("guide", "linux", { ...linux, models: packs(english), onboardingCompleted: false });
+    const guide = await g.open();
+    await guide.locator("[data-onboard-next]").waitFor();
+    while (await guide.locator("[data-onboard-next]").count()) await guide.locator("[data-onboard-next]").click();
+    const title = await guide.locator(".modal-dialog h3").innerText();
+    check(`the guide with ${name}: ${heading}`, title === heading && (!says || (await has(guide, says))), await guide.locator(".modal-dialog").innerText());
+    let left = "";
+    for (let i = 0; i < 24 && !left; i++) {
+      await guide.keyboard.press("Tab");
+      left = await guide.evaluate(() => { const el = document.activeElement; return el === document.body || el.closest(".modal-dialog") ? "" : el.outerHTML.slice(0, 80); });
+    }
+    check(`the guide with ${name}: Tab stays in it`, left === "", left);
+    await guide.keyboard.press("Escape");
+    await guide.waitForTimeout(80);
+    check(`the guide with ${name}: Esc closes it`, await guide.locator(".modal-dialog").count() === 0 && g.called("onboarding.complete").length === 1 && await guide.evaluate(() => !document.querySelector(".studio-shell").inert));
+    await g.kill();
+  }
+
+  /* The display never has the keyboard on Linux and Windows */
+  for (const [os, more] of [["linux", linux], ["windows", { platform: "windows", keyMode: "raw" }], ["macos", { platform: "macos", keyMode: "raw" }]]) {
+    const h = await app("display", os, { ...more, models: packs("available", "installed"), hudVisible: true, ui: { preset: "glass-pill", theme: "dark", hudShowLivePreview: true } });
+    const hud = await h.open("/hud.html", { width: 560, height: 400 });
+    await hud.locator("[data-lang-toggle]").first().click();
+    await hud.locator(".hud-lang-popover").waitFor();
+    const fields = await hud.locator(".hud-lang-popover input").count();
+    const first = await hud.locator(".hud-lang-popover [data-lang-pick]").nth(1).getAttribute("data-lang-pick");
+    check(`${os}: the language list of the display ${os === "macos" ? "has its search" : "has no search, and begins with an installed language"}`, os === "macos" ? fields === 1 : fields === 0 && ["fr", "de"].includes(first), `${fields} ${first}`);
+    await tell(hud, "dictation.state", failed);
+    const seen = await text(hud);
+    check(`${os}: an error in the display leads to Languages, a page that is there`, /Languages/.test(seen) && !/Models/.test(seen), seen);
+    await h.kill();
+  }
+
+  /* While speaking: no sound, and a text that only waits for the keys */
+  const s = await app("silent", "linux", { ...linux, models: packs("installed") });
+  const silent = await s.open();
+  await tell(silent, "dictation.state", { phase: "listening_speech", sessionId: "s1", elapsedMs: 2100, clipboardOnlyNotice: "No sound comes from the microphone." });
+  const told = await has(silent, "No sound comes from the microphone.");
+  await tell(silent, "dictation.state", { phase: "listening_speech", sessionId: "s1", elapsedMs: 2600, clipboardOnlyNotice: "" });
+  check("a silent microphone is told while speaking, and taken back", told && !/No sound comes/.test(await text(silent)));
+  await tell(silent, "dictation.final", { sessionId: "s1", transcriptId: "tr-9", rawText: "one", cleanedText: "One", lang: "en", rtl: false, wordCount: 1, injected: false, pasteWaits: true, durationMs: 900, words: [] });
+  check("a text that waits for the keys is not called unpasted", !/Not pasted/.test(await text(silent)), await text(silent));
+  const plain = await silent.evaluate(async () => {
+    const { failText } = await import("./js/ipc.js");
+    return [failText("Export failed", new Error("Bloodhush may not use “/etc/x.txt”. Choose another folder.")), failText("Export failed", new Error("timeout"))];
+  });
+  check("a whole sentence of the app speaks for itself", plain[0].startsWith("Bloodhush may not use") && plain[1] === "Export failed: timeout", plain.join(" | "));
+  await s.kill();
+}
+
 // Only some of it: node tests/ui/native.mjs layout
 const wanted = (part) => !process.argv[2] || process.argv.slice(2).includes(part);
 const byName = (name) => WHO.find((w) => w[0] === name);
@@ -560,6 +647,7 @@ const parts = {
   words: () => WHO.map(words),
   rest: () => [rest()],
   person: () => [person()],
+  faults: () => [faults()],
   layout: () => [
     layout(hold, ["light", "dark"]), layout(hold, ["oled", "blood"]), layout(hold, ["cyberpunk"]),
     layout(permission, ["light", "cyberpunk"]), layout(byName("linux setup"), ["dark"]), layout(byName("linux none"), ["blood"]),

@@ -589,6 +589,12 @@ export function dismissClipboardNotice({ fromDisplay = false } = {}) {
   } catch { /* cross-window sync unavailable */ }
 }
 
+/** What to say about a failed request. A whole sentence of the app speaks for itself. */
+export function failText(what, err) {
+  const message = String(err?.message || "");
+  return /^[A-Z“].*\.$/s.test(message) ? message : `${what}: ${message || "no answer"}`;
+}
+
 /**
  * Run a state-mutating RPC. Awaits the response, then re-syncs the store from the backend
  * snapshot (never touching live dictation fields) so UI reflects what the backend really accepted.
@@ -604,8 +610,7 @@ export async function mutate(method, params = {}, { optimistic } = {}) {
     }
     return result;
   } catch (err) {
-    // a whole sentence of the app speaks for itself
-    store.pushToast(/^[A-Z].*\.$/.test(err.message) ? err.message : `${method} failed: ${err.message}`, "error");
+    store.pushToast(failText("That did not work", err), "error");
     if (isLiveBackend()) {
       try { store.mergeSnapshot(await rpc("state.getSnapshot"), { skipDictation: true }); } catch { /* offline */ }
     }

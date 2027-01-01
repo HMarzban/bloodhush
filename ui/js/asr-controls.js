@@ -9,7 +9,7 @@
 
 import { icon } from "./icons.js";
 import { store, resolveAccent, resolveCustomHudAccent, STUDIO_HUE_SL } from "./store.js";
-import { rpc, mutate } from "./ipc.js";
+import { rpc, mutate, failText } from "./ipc.js";
 
 export function escapeHtml(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -107,12 +107,17 @@ function langName(o) {
 }
 
 /** Searchable list panel shared by Studio pickers and the HUD language chip. */
-export function renderLanguagePanel(state, { scope, query, value, includeAuto = true }) {
+export function renderLanguagePanel(state, { scope, query, value, includeAuto = true, search = true }) {
   const matches = state.languageOptions.filter((o) => matchLanguage(o, query));
+  if (!search) {
+    // A long list without a search begins with what can be used now
+    const here = new Set(state.models.packs.filter((p) => p.status === "installed").map((p) => p.id));
+    matches.sort((a, b) => here.has(b.packId) - here.has(a.packId));
+  }
   const showAuto = includeAuto && matchLanguage({ code: "auto", labelEn: "auto detect", labelNative: "", packId: "", rtl: false }, query);
   return `
         <div class="lang-picker-panel" role="dialog" aria-label="Choose language">
-          <input type="search" class="input" id="lang-search-${escapeHtml(scope)}" data-lang-search="${escapeHtml(scope)}" placeholder="Search languages…" value="${escapeHtml(query)}" aria-label="Search languages" autocomplete="off" />
+          ${search ? `<input type="search" class="input" id="lang-search-${escapeHtml(scope)}" data-lang-search="${escapeHtml(scope)}" placeholder="Search languages…" value="${escapeHtml(query)}" aria-label="Search languages" autocomplete="off" />` : ""}
           <div class="lang-picker-list" data-keep-scroll="lang-${escapeHtml(scope)}-${escapeHtml(query)}" role="listbox" aria-label="Languages">
             ${showAuto ? `
               <button type="button" class="lang-option-btn" role="option" aria-selected="${value === "auto"}" data-lang-pick="auto" data-lang-scope="${escapeHtml(scope)}">
@@ -422,7 +427,7 @@ export function wireAsrControls(root) {
       const list = res?.models || res?.loaded;
       if (Array.isArray(list)) store.update((s) => { s.models.loadedInfo = list; });
     } catch (err) {
-      store.pushToast(`Inspect failed: ${err.message}`, "error");
+      store.pushToast(failText("Inspect failed", err), "error");
     }
   });
 }

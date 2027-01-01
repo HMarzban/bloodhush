@@ -385,7 +385,11 @@ export function mountHud(container, { isPreview = false } = {}) {
           micConnecting, lastError: visibleError,
         })}
         ${profileMenuOpen ? renderProfilePopover(profiles, profile.id) : ""}
-        ${langMenuOpen ? `<div class="hud-surface hud-lang-popover">${renderLanguagePanel(state, { scope: "hud", query: langUi.langQuery, value: dictation.activeLangSetting || "auto" })}</div>` : ""}
+        ${langMenuOpen ? `<div class="hud-surface hud-lang-popover">${renderLanguagePanel(state, {
+          scope: "hud", query: langUi.langQuery, value: dictation.activeLangSetting || "auto",
+          // The display of Linux and Windows never takes the keyboard: letters would go into the document behind it
+          search: state.platform === "macos",
+        })}</div>` : ""}
         ${!isNotch && visibleError ? renderHudErrorBanner(visibleError) : ""}
         ${visibleNotice && !notchAbsorbsNotice && !(isNotch && popoverOpen) ? `
           <div class="hud-notice-banner" role="status" aria-live="polite">
@@ -957,7 +961,7 @@ function resolveHudError(err) {
 
 function renderErrorCta(action) {
   if (action === "open_models") {
-    return `<button type="button" class="hud-error-cta" data-hud-action="error-open-models">${icon("layers", { size: 12 })} Models</button>`;
+    return `<button type="button" class="hud-error-cta" data-hud-action="error-open-models">${icon("layers", { size: 12 })} Languages</button>`;
   }
   if (action === "open_settings") {
     return `<button type="button" class="hud-error-cta" data-hud-action="error-open-settings">${icon("settings", { size: 12 })} Settings</button>`;

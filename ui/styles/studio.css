@@ -213,6 +213,12 @@
     gap: 6px;
   }
   .lid-banner > span > svg { flex-shrink: 0; }
+  .file-job-text {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 4;
+    overflow: hidden;
+  }
   .inset-row-col.is-disabled {
     opacity: 0.52;
   }
