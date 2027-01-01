@@ -126,6 +126,7 @@ keep
 
 # ---- remove, with the copy that the installer left ----
 mkdir -p "$HOME/.config/autostart"; touch "$HOME/.config/autostart/app.bloodhush.desktop.desktop"
+mkdir -p "$HOME/.cache/app.bloodhush.desktop/uploads"; touch "$HOME/.cache/app.bloodhush.desktop/uploads/a.wav"
 export GSETTINGS_BACKEND=keyfile # the settings of this HOME, without a session
 keys=org.gnome.settings-daemon.plugins.media-keys; at=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings
 has_gnome=$(gsettings list-keys $keys 2>/dev/null | grep -x custom-keybindings)

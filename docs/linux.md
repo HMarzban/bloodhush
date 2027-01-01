@@ -1,57 +1,85 @@
 # Bloodhush on Linux
 
-The Linux release does part of what the macOS app does. It was tested on Ubuntu 24.04 in a virtual machine, not on a physical computer. Reports are welcome in the [issues](https://github.com/HMarzban/bloodhush/issues).
-
-## What works
-
-| Function | On Linux |
-| --- | --- |
-| Window | Opens as a page in your browser, on `127.0.0.1` |
-| Start and stop | The **Dictate** and **Stop** buttons in the page. No key works in other apps. |
-| Text | Goes to the clipboard, and you paste it |
-| Recordings | WAV only |
-| Floating display, menu bar item | Not available |
+Bloodhush for Linux is an app with its own window, an icon in the top bar and a key that works in every app. It was tested on the GNOME desktop of Ubuntu 24.04, with Wayland and with X11, in a virtual machine and not on a physical computer. KDE Plasma and other desktops were not tested. Reports are welcome in the [issues](https://github.com/HMarzban/bloodhush/issues).
 
 ## Requirements
 
 - An x86_64 computer.
-- glibc 2.39: Ubuntu 24.04, Debian 13 or newer. On Ubuntu 22.04 and Debian 12 the app does not start and reports `GLIBC_2.39 not found`.
-- The ALSA library: `libasound2`, or `libasound2t64` on Ubuntu.
-- For copying: `xclip` on X11 or `wl-clipboard` on Wayland. Without them, use the **Copy** button in the page.
+- Ubuntu 22.04, Debian 12 or newer, or another system with glibc 2.35 or newer.
+- WebKitGTK 4.1, GTK 3 and ALSA. The `.deb` brings them.
+- A microphone.
 
-## Install
+## Install on Ubuntu and Debian
 
-1. Download `bloodhush-linux-x86_64.tar.gz` and `SHA256SUMS.txt` from the [latest release](https://github.com/HMarzban/bloodhush/releases/latest).
-2. Check the file, unpack it and start the app:
+1. Download `bloodhush-linux-x86_64.deb` from the [latest release](https://github.com/HMarzban/bloodhush/releases/latest).
+2. Open the file. On Ubuntu, App Center shows **Potentially unsafe**. It says so about every package that does not come from Ubuntu. Choose **Install**.
 
-   ```bash
-   sha256sum -c SHA256SUMS.txt --ignore-missing
-   tar -xzf bloodhush-linux-x86_64.tar.gz
-   cd bloodhush-linux-x86_64
-   ./bloodhush
-   ```
+Or in a terminal, in the folder of the download:
 
-3. Optional: run `./install.sh` in the same folder. It adds Bloodhush to your application menu and to `~/.local/bin`, without `sudo`.
+```bash
+sudo apt install ./bloodhush-linux-x86_64.deb
+```
+
+To be sure that the file is the one from the release, download `SHA256SUMS.txt` too and run `sha256sum -c SHA256SUMS.txt --ignore-missing`.
+
+## Install on other systems
+
+```bash
+tar -xzf bloodhush-linux-x86_64.tar.gz
+cd bloodhush-linux-x86_64
+./install.sh
+```
+
+It installs for your user only, without `sudo`. If WebKitGTK is missing, it names the command that installs it.
 
 ## Dictate
 
-1. Open **Languages** and download a language.
-2. Press **Dictate** and speak.
-3. Press **Stop**. Bloodhush copies the text.
-4. Paste it where you need it.
+1. Open Bloodhush from your app menu. A short guide downloads a language and sets up the key.
+2. Click into the app where the text should go.
+3. Hold the key, speak, and let go. Bloodhush puts the text there. You can also tap the key to start and tap it again to stop.
 
-Closing the page leaves the app running. To get the page back, open Bloodhush again. To end the app, press **Quit** in the page.
+Which key it is depends on the desktop:
+
+| Desktop | Key | Typing into other apps |
+| --- | --- | --- |
+| GNOME with Wayland, the default on Ubuntu | **Ctrl+Alt+Space**. The guide sets it up, and you can change it in the keyboard settings of GNOME. | GNOME asks once. Turn on **Allow Remote Interaction** and press **Share**. |
+| X11 | The right **Ctrl** key. Change it in **Settings**, **Shortcuts**. | Works without a question. |
+
+On Wayland, GNOME shows an orange sign in the top bar for a few seconds after each text. It is GNOME's sign for an app that may type. Bloodhush does not look at your screen.
+
+Without the permission the text goes to the clipboard, and you press Ctrl+V.
+
+For a key of your own on any desktop, let the keyboard settings run `bloodhush --toggle`. It starts and stops the dictation.
+
+## The window and the icon
+
+The **Close** button of the window only hides it. The icon in the top bar opens it again and has **Quit**.
+
+GNOME on Debian and Fedora shows no such icons unless you add the extension [AppIndicator](https://extensions.gnome.org/extension/615/appindicator-support/). Without it, open Bloodhush again from the app menu to see its window. **Quit** is in **Settings**, **General**.
+
+## When something does not work
+
+- **No sound arrives.** Open the sound settings of your system, choose the microphone under **Input** and speak: the bar there must move. Bloodhush uses that microphone.
+- **The key does nothing.** In GNOME, open **Settings**, **Keyboard**, **View and Customize Shortcuts**, **Custom Shortcuts**. The entry for Bloodhush must be there, and no other may use the same keys.
+- **The app says `GLIBC_2.35 not found`.** The system is too old for Bloodhush.
+
+## In a terminal
+
+`bloodhush --help` lists what the app can do without a window, for example `bloodhush --transcribe recording.wav`. The commands are on the page [Command line](command-line.md).
+
+## Update
+
+Install the new file in the same way. Settings, languages and texts stay. Press **Quit** first, or open the app again after the update: a running app stays the old one until it ends. `install.sh` ends it for you.
+
+Did you install 1.0.1 with its `install.sh`? Remove it before you install the `.deb`, or you have the app twice: run `./install.sh --uninstall` in the folder of 1.0.1. Your data stays.
 
 ## Data
 
-Settings, languages and the history of your texts are in `~/.local/share/app.bloodhush.desktop`. If `XDG_DATA_HOME` is set, the folder is there instead.
-
-The page accepts only the user who started the app. Other users of the same computer cannot read the history.
-
-While you transcribe a recording, a copy is in `~/.cache/app.bloodhush.desktop/uploads`, or under `XDG_CACHE_HOME` if it is set. If the app is killed before it has finished, that copy stays. You can delete it.
+Settings, languages and the history of your texts are in `~/.local/share/app.bloodhush.desktop`, or under `XDG_DATA_HOME` if it is set. What can be made again is in `~/.cache/app.bloodhush.desktop`. Nothing is sent anywhere.
 
 ## Remove
 
-1. Press **Quit** in the page.
-2. If you used the installer, run `./install.sh --uninstall` in the unpacked folder.
-3. Delete the unpacked folder and the two folders named under [Data](#data).
+1. Press **Quit** in the menu of the icon.
+2. With the `.deb`: `sudo apt remove bloodhush`. With the archive: `~/.local/share/bloodhush/install.sh --uninstall`.
+3. After the `.deb`, GNOME keeps the key. Delete it in **Settings**, **Keyboard**, **View and Customize Shortcuts**, **Custom Shortcuts**.
+4. Delete the two folders named under [Data](#data) if you do not want your texts, settings and languages any more.

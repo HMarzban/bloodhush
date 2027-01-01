@@ -70,6 +70,7 @@ case "${1:-}" in
     forget_key
     remove_files
     rm -f "${config}/autostart/${id}.desktop"
+    rm -rf "${XDG_CACHE_HOME:-${HOME}/.cache}/${id}"
     refresh_menus
     say "Bloodhush is removed."
     if [[ -d "${own}" ]]; then
