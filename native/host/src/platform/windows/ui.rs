@@ -22,9 +22,9 @@ use windows::Win32::Graphics::DirectComposition::{
 use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_CLOAK, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET, DT_CENTER, DT_NOPREFIX,
-    DT_SINGLELINE, DeleteObject, DrawTextW, EndPaint, FW_NORMAL, FillRect, GetMonitorInfoW, HDC, InvalidateRect,
-    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, OUT_DEFAULT_PRECIS, PAINTSTRUCT, ScreenToClient, SelectObject,
-    SetBkMode, SetTextColor, TRANSPARENT,
+    DT_SINGLELINE, DeleteObject, DrawTextW, EndPaint, FW_NORMAL, FillRect, GetMonitorInfoW, HDC, HMONITOR,
+    InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint, MonitorFromRect,
+    OUT_DEFAULT_PRECIS, PAINTSTRUCT, ScreenToClient, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleHandleW};
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
@@ -155,6 +155,31 @@ impl Remembered {
             r.left, r.top, r.right, r.bottom, u8::from(max), self.look.theme, u8::from(self.told_tray)
         )
     }
+}
+
+/// Moves `r` into `work`, and makes it smaller only when it is larger than that.
+fn fit(r: RECT, work: RECT) -> RECT {
+    let (w, h) = ((r.right - r.left).min(work.right - work.left), (r.bottom - r.top).min(work.bottom - work.top));
+    let (left, top) = (r.left.clamp(work.left, work.right - w), r.top.clamp(work.top, work.bottom - h));
+    RECT { left, top, right: left + w, bottom: top + h }
+}
+
+/// The remembered place, or one on the nearest screen when a corner would lie on none: the screens may have changed.
+fn still_on_screen(r: RECT) -> RECT {
+    // The edge that Windows adds to a window and nobody sees may hang over
+    let (l, t, right, b) = (r.left + 16, r.top + 16, r.right - 16, r.bottom - 16);
+    let seen = [(l, t), (right, t), (l, b), (right, b)].into_iter().all(|(x, y)| {
+        let monitor = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL) };
+        !monitor.is_invalid() && y < areas(monitor).1.bottom
+    });
+    if seen { r } else { fit(r, areas(unsafe { MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST) }).1) }
+}
+
+/// The whole monitor and the part of it without the taskbar.
+fn areas(monitor: HMONITOR) -> (RECT, RECT) {
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let _ = unsafe { GetMonitorInfoW(monitor, &mut info) };
+    (info.rcMonitor, info.rcWork)
 }
 
 /* ---- Where the floating display stands ---- */
@@ -470,11 +495,10 @@ fn monitor_at_pointer() -> (RECT, RECT, f64) {
         let mut at = POINT::default();
         let _ = GetCursorPos(&mut at);
         let monitor = MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST);
-        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let _ = GetMonitorInfoW(monitor, &mut info);
+        let (screen, work) = areas(monitor);
         let (mut dpi, mut same) = (96, 96);
         let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut same);
-        (info.rcMonitor, info.rcWork, f64::from(dpi) / 96.0)
+        (screen, work, f64::from(dpi) / 96.0)
     }
 }
 
@@ -693,11 +717,10 @@ impl Ui {
             let mut first = SW_SHOWNORMAL;
             let place = self.remembered.borrow().place;
             if let Some((rect, maximized)) = place {
-                // Brings a window back that would lie on a screen that is gone
                 let place = WINDOWPLACEMENT {
                     length: size_of::<WINDOWPLACEMENT>() as u32,
                     showCmd: SW_HIDE.0 as u32,
-                    rcNormalPosition: rect,
+                    rcNormalPosition: still_on_screen(rect),
                     ..Default::default()
                 };
                 let _ = unsafe { SetWindowPlacement(window, &place) };
@@ -1350,6 +1373,18 @@ mod tests {
         assert_eq!((at.x, at.y, at.w), (-1840, 1240 - 280 - 56, 1120));
         let at = hud_place(0, (10, 20, 560, 140), left, left, 2.0);
         assert_eq!((at.x, at.y), (-2540, -160));
+    }
+
+    #[test]
+    fn a_window_from_a_larger_screen_is_fitted_into_this_one() {
+        let work = RECT { left: 0, top: 0, right: 1280, bottom: 752 };
+        let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+        assert_eq!(fit(r(240, 106, 1360, 846), work), r(160, 12, 1280, 752));
+        assert_eq!(fit(r(-900, 10, 900, 1400), work), r(0, 0, 1280, 752));
+        assert_eq!(fit(r(10, 20, 900, 700), work), r(10, 20, 900, 700));
+        // Far from every screen that there is
+        let back = still_on_screen(r(30000, 30000, 30800, 30600));
+        assert!(back.left < 30000 && back.top < 30000, "{back:?}");
     }
 
     #[test]
