@@ -43,7 +43,7 @@ use super::tray::{self, Tray};
 use super::web::{self, Kind, Page};
 use super::{control, keys, shell};
 use crate::shim::{lede_internal_bump_active_app_gen, lede_internal_push_ipc, lede_internal_push_tray_cmd};
-use crate::{LEDE_ERR_INTERNAL, LEDE_ERR_UNSUPPORTED, LEDE_OK, LEDE_TRAY_CMD_END, LEDE_TRAY_CMD_QUIT, push_json_str};
+use crate::{LEDE_ERR_INTERNAL, LEDE_ERR_UNSUPPORTED, LEDE_OK, LEDE_TRAY_CMD_END, LEDE_TRAY_CMD_LOCKED, LEDE_TRAY_CMD_QUIT, push_json_str};
 
 const RUN_JOBS: u32 = WM_APP + 1;
 const TIMER_REVEAL: usize = 1;
@@ -1190,7 +1190,12 @@ unsafe extern "system" fn root_proc(window: HWND, msg: u32, wparam: WPARAM, lpar
             with_ui(|ui| ui.hud.get().map(Hud::reveal));
             return LRESULT(0);
         }
-        WM_WTSSESSION_CHANGE => keys::hook_again(),
+        WM_WTSSESSION_CHANGE => {
+            if wparam.0 as u32 == WTS_SESSION_LOCK {
+                with_ui(|ui| ui.push_command(LEDE_TRAY_CMD_LOCKED));
+            }
+            keys::hook_again();
+        }
         WM_POWERBROADCAST if wparam.0 as u32 == PBT_APMRESUMEAUTOMATIC => keys::hook_again(),
         // Explorer can send the next news while it is told about the icon, so this only leaves a note
         WM_SETTINGCHANGE | WM_DPICHANGED | WM_DISPLAYCHANGE => {
