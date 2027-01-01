@@ -765,6 +765,24 @@ async function recording() {
       await page.waitForTimeout(120);
       check("x11: Super is in the chord, though the page never hears it", saves().at(-1).split("+").sort().join("+") === "KeyP+MetaLeft+ShiftLeft" && saves().length === 2, saves().join());
       await page.keyboard.up("KeyP"); await page.keyboard.up("ShiftLeft");
+      for (const c of ["KeyP", "ShiftLeft", "MetaLeft"]) await app_("up", c);
+      // The desktop takes the keyboard for as long as Super is down
+      const on = async () => await capture.getAttribute("aria-pressed") === "true";
+      const blur = () => page.evaluate(() => window.dispatchEvent(new Event("blur")));
+      await capture.click();
+      await app_("down", "MetaLeft"); await blur();
+      await page.waitForTimeout(2300);
+      check("x11: Super may be held for long before the rest", await on());
+      await app_("down", "ShiftLeft"); await app_("down", "KeyO");
+      await page.waitForTimeout(120);
+      check("x11: and the chord is saved then", saves().at(-1).split("+").sort().join("+") === "KeyO+MetaLeft+ShiftLeft" && saves().length === 3, saves().join());
+      for (const c of ["KeyO", "ShiftLeft", "MetaLeft"]) await app_("up", c);
+      await capture.click();
+      await app_("down", "AltLeft"); await app_("down", "MetaLeft"); await blur();
+      await page.waitForTimeout(1200);
+      await app_("up", "MetaLeft"); await app_("up", "AltLeft");
+      await page.waitForTimeout(1200);
+      check("x11: who lets go and stays in another app ends the recording", !(await on()) && saves().length === 3, saves().join());
     }
     // The page is drawn again when a toast goes away: a recording goes on, and so does what was said about a key
     const again = () => page.evaluate(async () => { const { store } = await import("./js/store.js"); store.pushToast("something else"); });

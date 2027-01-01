@@ -282,7 +282,9 @@ export function mountShortcutRecorder(container, binding, { platform, bindings =
      at once when the window is hidden, after a second without the keyboard, because some desktops take it for a moment for Super */
   let awayTimer = 0;
   const leave = () => { stopRecording(); stopTesting(); };
-  const onAway = () => { clearTimeout(awayTimer); awayTimer = setTimeout(leave, 1000); };
+  // on X11 Super takes the keyboard for as long as it is held, and the app tells of every key: so wait until all are up
+  const held = () => listenInApp && activeDown.size + testDownSet.size > 0;
+  const onAway = () => { clearTimeout(awayTimer); awayTimer = setTimeout(() => (held() ? onAway() : leave()), 1000); };
   const onBack = () => clearTimeout(awayTimer);
   const onHidden = () => { if (document.hidden) leave(); };
   function watchAway(on) {
