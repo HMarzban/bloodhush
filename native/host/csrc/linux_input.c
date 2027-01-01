@@ -163,7 +163,7 @@ typedef struct {
     xcb_connection_t *c;
     xcb_window_t root;
     uint32_t id_mask; /* of the numbers a client may give its windows */
-    uint8_t xkb, xtest, xinput;
+    uint8_t xkb, xtest, xinput, xres;
 } XConn;
 
 /* keysym of every key without modifiers, for each of up to four layouts */
@@ -217,6 +217,19 @@ static bool x_open(XConn *k) {
         free(x_reply(k, x_request(k, k->xkb, use, sizeof use, true)));
     }
     return true;
+}
+
+/* The process a window belongs to, as the X server knows it. 0 when it can't say. */
+static uint32_t x_pid(XConn *k, xcb_window_t win) {
+    uint8_t major = k->xres ? k->xres : (k->xres = x_extension(k, "X-Resource"));
+    if (!major) return 0;
+    uint32_t req[4] = {0, 1, win, 2 /* LocalClientPid */}, pid = 0, words = 0;
+    ((uint8_t *)req)[1] = 4; /* XResQueryClientIds */
+    uint8_t *r = x_reply(k, x_request(k, major, req, sizeof req, true));
+    if (r) memcpy(&words, r + 4, 4);
+    if (words >= 4) memcpy(&pid, r + 32 + 12, 4); /* after the client, the mask and the length of the value */
+    free(r);
+    return pid;
 }
 
 static void x_close(XConn *k) {
@@ -786,6 +799,14 @@ static void transfer_go_on(xcb_window_t w, xcb_atom_t prop) {
     }
 }
 
+/* Some apps (Alacritty) talk to the clipboard over a connection of its own: then the process counts. */
+static bool from_front(xcb_window_t win) {
+    if (!g_clip.active) return false;
+    if (((g_clip.active ^ win) & ~g_clip.x.id_mask) == 0) return true;
+    uint32_t pid = x_pid(&g_clip.x, win);
+    return pid && pid == x_pid(&g_clip.x, g_clip.active);
+}
+
 static void on_request(const xcb_selection_request_event_t *q) {
     Content *c = q->selection == AT(CLIPBOARD) ? g_clip.ours : q->selection == XCB_ATOM_PRIMARY ? g_clip.ours_primary : NULL;
     xcb_atom_t prop = q->property ? q->property : q->target;
@@ -803,7 +824,7 @@ static void on_request(const xcb_selection_request_event_t *q) {
     if (text) {
         g_clip.fetched = true;
         g_clip.taken++;
-        if (g_clip.active && ((g_clip.active ^ q->requestor) & ~g_clip.x.id_mask) == 0) g_clip.taken_front++;
+        if (from_front(q->requestor)) g_clip.taken_front++;
     }
     TALK("selection asked by %x: %u %s", q->requestor, q->target, ok ? "given" : "refused");
     xcb_selection_notify_event_t n = {.response_type = XCB_SELECTION_NOTIFY, .time = q->time, .requestor = q->requestor,

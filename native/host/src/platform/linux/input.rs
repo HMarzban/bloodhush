@@ -562,6 +562,7 @@ mod tests {
     const SCREEN: &str = "BLOODHUSH_TEST_SCREEN";
 
     /// A field that prints its text whenever it changes. The clipboard holds a password, offered as KeePassXC does.
+    /// With only a 2 in it, it pastes over a second connection to the screen, as Alacritty does.
     const FIELD: &str = r#"
 import gi, sys
 gi.require_version("Gtk", "3.0"); gi.require_version("Gdk", "3.0")
@@ -571,6 +572,11 @@ for i, target in enumerate(["UTF8_STRING", "x-kde-passwordManagerHint"]):
     Gtk.selection_add_target(w, Gdk.SELECTION_CLIPBOARD, Gdk.Atom.intern(target, False), i)
 w.connect("selection-get", lambda w, data, i, t: data.set(data.get_target(), 8, [b"older", b"secret"][i]))
 e.connect("changed", lambda e: print(e.get_text(), flush=True))
+def paste(e):
+    if e.get_text() == "2":
+        e.stop_emission_by_name("paste-clipboard")
+        e.insert_text(Gtk.Clipboard.get_for_display(second, Gdk.SELECTION_CLIPBOARD).wait_for_text(), 1)
+second = Gdk.Display.open(Gdk.Display.get_default().get_name()); e.connect("paste-clipboard", paste)
 w.connect("focus-in-event", lambda *a: print("ready", flush=True))
 w.show_all(); Gtk.selection_owner_set(w, Gdk.SELECTION_CLIPBOARD, 0); Gtk.main()
 "#;
@@ -633,6 +639,10 @@ print(clip.wait_for_text(), told.get_data().decode() if told else "no hint")
         press("key x");
         assert_eq!(inject_text("Three.", 100, 0), LEDE_OK);
         until("the third, where nobody knows what is there", || *text.lock().unwrap() == "One. Two.xThree.");
+        thread::sleep(Duration::from_millis(300));
+        press("key ctrl+a 2");
+        assert_eq!(inject_text("Four.", 100, 0), LEDE_OK, "the app in front took it, over another connection");
+        until("the fourth", || *text.lock().unwrap() == "2Four.");
         thread::sleep(Duration::from_millis(300));
         press("key ctrl+a ctrl+v");
         until("the old clipboard", || *text.lock().unwrap() == "older");
