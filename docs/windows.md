@@ -33,7 +33,7 @@ The **Close** button of the window only hides it. The icon beside the clock open
 ## When something does not work
 
 - **No sound arrives.** Open Windows **Settings**, **Privacy & security**, **Microphone**. Switch on **Microphone access** and **Let desktop apps access your microphone**.
-- **The text does not appear in an app that runs as administrator.** Windows lets no other app type there. Bloodhush puts the text on the clipboard, and you press Ctrl+V.
+- **Nothing happens in an app that runs as administrator.** While its window is in front, Windows hides your key presses from other apps and lets them type nothing there. Start and stop from the tray icon instead: Bloodhush then puts the text on the clipboard, and you press Ctrl+V.
 
 ## In a terminal
 

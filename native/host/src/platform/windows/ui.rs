@@ -778,7 +778,12 @@ impl Ui {
             if visible {
                 let _ = ShowWindow(window, if IsIconic(window).as_bool() { SW_RESTORE } else { SW_SHOW });
                 self.studio_page.show(true);
-                let _ = SetForegroundWindow(window);
+                if !SetForegroundWindow(window).as_bool() {
+                    // Windows keeps the keyboard where the person types. The window still has to be seen: it says what is wrong
+                    for place in [HWND_TOPMOST, HWND_NOTOPMOST] {
+                        let _ = SetWindowPos(window, Some(place), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    }
+                }
                 if self.studio_page.was_given_up() {
                     post(Ui::start_webview_over);
                 }
