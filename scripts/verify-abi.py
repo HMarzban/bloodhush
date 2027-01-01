@@ -372,7 +372,7 @@ def main() -> int:
     plat_mod = root / "native/host/src/platform/mod.rs"
     plat_impls = {
         "macos": root / "native/host/src/platform/macos.rs",
-        "linux": root / "native/host/src/platform/linux.rs",
+        "linux": root / "native/host/src/platform/linux/mod.rs",
         "windows": root / "native/host/src/platform/windows.rs",
     }
 
