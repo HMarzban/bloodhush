@@ -2,6 +2,7 @@
 //! The pipe carries the user's SID in its name and lets in nobody else.
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PIPE_CONNECTED, ERROR_PIPE_BUSY, HANDLE, HLOCAL, LocalFree};
 use windows::Win32::Security::Authorization::{
@@ -14,7 +15,7 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeServerProcessId, PIPE_READMODE_MESSAGE,
-    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE, PIPE_WAIT, WaitNamedPipeW,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE, PIPE_WAIT, PeekNamedPipe, WaitNamedPipeW,
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
@@ -100,6 +101,24 @@ fn serve(pipe: HANDLE, mut take: impl FnMut(u32) -> bool) {
     let _ = unsafe { CloseHandle(pipe) };
 }
 
+/// Waits up to a second for the answer. The first copy may be frozen, and then this one must not freeze as well.
+fn answers(pipe: HANDLE) -> bool {
+    let start = Instant::now();
+    loop {
+        let mut there = 0;
+        if unsafe { PeekNamedPipe(pipe, None, 0, None, Some(&mut there), None) }.is_err() {
+            return false;
+        }
+        if there > 0 {
+            return true;
+        }
+        if start.elapsed() > Duration::from_secs(1) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 fn ask(name: &HSTRING, cmd: u32) -> i32 {
     unsafe {
         let mut pipe = Err(windows::core::Error::empty());
@@ -134,6 +153,7 @@ fn ask(name: &HSTRING, cmd: u32) -> i32 {
         let mut buf = [0u8; 4];
         let mut n = 0;
         let ok = WriteFile(pipe, Some(&cmd.to_le_bytes()), None, None).is_ok()
+            && answers(pipe)
             && ReadFile(pipe, Some(&mut buf), Some(&mut n), None).is_ok()
             && n == 4;
         let _ = CloseHandle(pipe);
@@ -206,5 +226,15 @@ mod tests {
         assert_eq!(ask(&name, STOP), LEDE_OK);
         assert_eq!(server.join().unwrap(), [1, 99]);
         assert_eq!(ask(&name, 1), LEDE_ERR_DEVICE_UNAVAIL);
+    }
+
+    #[test]
+    fn a_frozen_first_copy_does_not_freeze_the_second() {
+        let name = pipe_name(&format!("bloodhush-frozen-{}", std::process::id())).unwrap();
+        let pipe = open_server(&name).unwrap();
+        let start = Instant::now();
+        assert_eq!(ask(&name, 1), LEDE_ERR_IO, "it runs, but does not answer");
+        assert!(start.elapsed() < Duration::from_secs(3));
+        let _ = unsafe { CloseHandle(pipe) };
     }
 }

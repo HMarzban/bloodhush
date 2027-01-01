@@ -96,12 +96,11 @@ begin
     end;
   if Step = usPostUninstall then
   begin
-    Data := ExpandConstant('{userappdata}\app.bloodhush.desktop');
+    Data := ExpandConstant('{localappdata}\app.bloodhush.desktop');
     if DirExists(Data) and (SuppressibleMsgBox('Delete your texts, settings and languages too?' + #13#10#13#10 + Data,
       mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES) then
     begin
       DelTree(Data, True, True, True);
-      DelTree(ExpandConstant('{localappdata}\app.bloodhush.desktop'), True, True, True);
     end
     else
       // Only what the app can make again

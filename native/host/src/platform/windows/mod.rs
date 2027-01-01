@@ -9,7 +9,7 @@
 //! - `console.rs` words on a terminal when it was started from one
 //! - `shell.rs` program in front, file dialogs, start with Windows, microphone switch
 //!
-//! Data lies in `%APPDATA%\app.bloodhush.desktop`, everything that can be made again in `%LOCALAPPDATA%`.
+//! Everything lies in `%LOCALAPPDATA%\app.bloodhush.desktop`: texts stay on this computer, company networks copy the roaming folder.
 
 use core::ffi::{c_char, c_void};
 use std::path::PathBuf;
@@ -153,7 +153,7 @@ impl PlatformOps for WindowsPlatform {
     }
 
     fn app_data_dir(app_id: &str) -> PathBuf {
-        folder("APPDATA", app_id)
+        folder("LOCALAPPDATA", app_id)
     }
 
     fn app_cache_dir(app_id: &str) -> PathBuf {

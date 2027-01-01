@@ -97,7 +97,7 @@ try {
     Check "a window after $($Watch.ElapsedMilliseconds) ms" $Shown
     $Window = [Win]::Find($Id, "Bloodhush")
     Check "no console window" ([Win]::Find($Id, "ConsoleWindowClass") -eq [IntPtr]::Zero)
-    Check "the page runs" (Wait-For { Test-Path (Join-Path $env:APPDATA "app.bloodhush.desktop\*") })
+    Check "the page runs" (Wait-For { Test-Path (Join-Path $env:LOCALAPPDATA "app.bloodhush.desktop\*.json") })
     Check "WebView2 keeps its data in the local folder" (Wait-For { Test-Path (Join-Path $env:LOCALAPPDATA "app.bloodhush.desktop\webview") })
     # The page is there when the title bar has its colour: it is remembered in this file when the window closes
     Start-Sleep -Seconds 3
