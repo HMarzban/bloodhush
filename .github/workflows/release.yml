@@ -38,11 +38,11 @@ jobs:
         uses: actions/checkout@v7
 
       - name: The public address is set and the tag matches the app version
-        if: startsWith(github.ref, 'refs/tags/v') || inputs.tag_name != ''
         env:
-          TAG: ${{ inputs.tag_name || github.ref_name }}
+          TAG: ${{ inputs.tag_name || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '' }}
         run: |
           ./scripts/set-repo.sh --check
+          test -n "$TAG" || { echo "A trial without a tag: nothing is published"; exit 0; }
           VERSION="$(sed -n 's/^pub const LEDE_VERSION: str = "\(.*\)"/\1/p' packages/lede_app/src/main.blood)"
           test "${TAG%%-*}" = "v$VERSION" || { echo "Tag $TAG, but the app says $VERSION" >&2; exit 1; }
 

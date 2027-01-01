@@ -15,7 +15,7 @@ from pathlib import Path
 
 JS, HTML = Path("design/instruments/landing.js"), Path("design/instruments/landing.html")
 README, WEB = Path("README.md"), [Path("website/robots.txt"), Path("website/sitemap.xml"), Path("website/llms.txt"), *sorted(Path("design/instruments/tools/still").glob("*.html"))]
-REPO, SITE = r'(const SITE = \{ repo: ")([^"]*)"', r'<link rel="canonical" href="([^"]+)">'
+REPO, SITE = r'(const SITE = \{\s*repo: ")([^"]*)"', r'<link rel="canonical" href="([^"]+)">'
 read = lambda p: p.read_text(encoding="utf8")
 write = lambda p, s: p.write_text(s, encoding="utf8", newline="\n")
 args = sys.argv[1:]
