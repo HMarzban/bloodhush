@@ -87,8 +87,9 @@ const uint8_t *lede_internal_icon(int32_t index, size_t *len_out);
 
 /* Only there when GTK was built for X11 */
 #define LEDE_X11_FNS(X) \
-    X(gdk_x11_window_get_type) X(gdk_x11_window_get_xid) X(gdk_x11_get_server_time) X(gdk_x11_window_set_user_time) X(gdk_x11_window_set_frame_sync_enabled) \
-    X(gdk_x11_get_default_xdisplay) X(gdk_x11_get_default_root_xwindow) X(gdk_x11_get_xatom_by_name) X(XSendEvent) X(XFlush)
+    X(gdk_x11_display_get_type) X(gdk_x11_window_get_type) X(gdk_x11_window_get_xid) X(gdk_x11_get_server_time) X(gdk_x11_window_set_user_time) X(gdk_x11_window_set_frame_sync_enabled) \
+    X(gdk_x11_get_default_xdisplay) X(gdk_x11_get_default_root_xwindow) X(gdk_x11_get_xatom_by_name) X(XSendEvent) X(XFlush) \
+    X(XSetIOErrorHandler) X(XSetIOErrorExitHandler)
 
 static struct {
 #define X(name) __typeof__(name) *name;
@@ -150,6 +151,37 @@ static bool lede_has_env(const char *name) {
     return value && value[0];
 }
 
+/* At a log-out the X server can go before the app is told to end: on Wayland it always does. GDK then ends the process on the
+   spot, with the running dictation. Instead it counts as SIGTERM does; until then every call on this display does nothing.
+   The exit handler needs libX11 1.7 (2020); without it all stays as GDK has it. */
+static gboolean lede_on_terminate(gpointer data);
+
+static gboolean lede_end_without_screen(gpointer data) {
+    lede_on_terminate(data);
+    return G_SOURCE_REMOVE;
+}
+
+static int lede_on_screen_gone(Display *x) {
+    (void)x;
+    return 0;
+}
+
+static void lede_after_screen_gone(Display *x, void *data) {
+    (void)x; (void)data;
+    static bool told;
+    if (!told && !g_queues) _exit(1); /* nothing was begun yet */
+    if (!told) G.g_idle_add(lede_end_without_screen, NULL);
+    told = true;
+}
+
+static void lede_outlive_screen(void) {
+    GdkDisplay *display = G.gdk_display_get_default();
+    if (!G.gdk_x11_display_get_type || !G.XSetIOErrorHandler || !G.XSetIOErrorExitHandler) return;
+    if (!G.g_type_check_instance_is_a((GTypeInstance *)display, G.gdk_x11_display_get_type())) return;
+    G.XSetIOErrorHandler(lede_on_screen_gone);
+    G.XSetIOErrorExitHandler(G.gdk_x11_get_default_xdisplay(), lede_after_screen_gone, NULL);
+}
+
 int32_t lede_linux_gtk_ready(void) {
     if (g_gtk != LEDE_UI_NOT_TRIED) return g_gtk;
     /* GDK would try the usual socket of a Wayland session, which is there over SSH too */
@@ -168,6 +200,7 @@ int32_t lede_linux_gtk_ready(void) {
     setlocale(LC_ALL, "");
     setlocale(LC_NUMERIC, "C");
     if (!G.gtk_init_check(NULL, NULL)) return g_gtk = LEDE_UI_NO_DISPLAY;
+    lede_outlive_screen();
     return g_gtk = LEDE_UI_READY;
 }
 
