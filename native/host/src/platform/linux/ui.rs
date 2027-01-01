@@ -194,6 +194,12 @@ unsafe extern "C" fn lede_internal_free(text: *mut c_char) {
     }
 }
 
+/// The person closed the Studio with the button of its title bar. The app goes on, which a desktop without a tray cannot show.
+#[unsafe(no_mangle)]
+extern "C" fn lede_internal_studio_closed() {
+    tray::window_hidden();
+}
+
 // ---- No window ----
 
 /// What to install, in the words of this distribution.

@@ -25,6 +25,7 @@
 bool lede_internal_ui_file(const char *ui_dir, const char *uri, char *path_out, size_t path_len, const char **mime_out);
 char *lede_internal_drop_script(const char *uri_list, size_t len); /* NULL: no recording among them */
 void lede_internal_free(char *text);
+void lede_internal_studio_closed(void);
 const uint8_t *lede_internal_icon(int32_t index, size_t *len_out);
 
 /* ---- The libraries, loaded when the first window is wanted ---- */
@@ -464,9 +465,10 @@ static gboolean lede_on_drag_drop(GtkWidget *page, GdkDragContext *context, gint
 }
 
 /* ---- Studio ---- */
-static gboolean lede_on_studio_close(GtkWidget *window, GdkEvent *event, gpointer data) {
+static gboolean lede_on_close(GtkWidget *window, GdkEvent *event, gpointer data) {
     (void)event; (void)data;
     G.gtk_widget_hide(window);
+    if (window == g_studio.window) lede_internal_studio_closed();
     return TRUE;
 }
 
@@ -553,7 +555,7 @@ int32_t lede_linux_open_studio(void *queues, const char *ui_dir, int32_t width, 
         G.gtk_window_set_default_size(window, MIN(width > 0 ? width : 1080, room.width), MIN(height > 0 ? height : 720, room.height));
         G.gtk_window_set_position(window, GTK_WIN_POS_CENTER);
         G.gtk_container_add((GtkContainer *)window, g_studio.page);
-        LEDE_ON(window, "delete-event", lede_on_studio_close);
+        LEDE_ON(window, "delete-event", lede_on_close);
         LEDE_ON(g_studio.page, "drag-motion", lede_on_drag_motion);
         LEDE_ON(g_studio.page, "drag-leave", lede_on_drag_leave);
         LEDE_ON(g_studio.page, "drag-drop", lede_on_drag_drop);
@@ -731,7 +733,7 @@ int32_t lede_linux_open_hud(int32_t x, int32_t y, int32_t width, int32_t height)
         if (clear) G.gtk_widget_set_visual(g_hud.window, clear);
         G.gtk_widget_set_app_paintable(g_hud.window, TRUE);
         G.gtk_container_add((GtkContainer *)window, g_hud.page);
-        LEDE_ON(window, "delete-event", lede_on_studio_close);
+        LEDE_ON(window, "delete-event", lede_on_close);
         LEDE_ON(g_hud.page, "load-changed", lede_on_hud_load);
         LEDE_ON(g_hud.page, "draw", lede_on_hud_draw);
         LEDE_ON(G.gdk_screen_get_default(), "monitors-changed", lede_on_monitors);
