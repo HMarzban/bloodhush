@@ -50,6 +50,11 @@ static const bool g_talk =
 
 static uint64_t now(void) { return lede_internal_now_ms(); }
 
+static bool on_wayland(void) {
+    const char *w = getenv("WAYLAND_DISPLAY");
+    return w && *w;
+}
+
 static uint32_t first_char(const char *s) {
     const unsigned char *b = (const unsigned char *)s;
     int more = b[0] >= 0xf0 ? 3 : b[0] >= 0xe0 ? 2 : b[0] >= 0xc0 ? 1 : 0;
@@ -1137,7 +1142,7 @@ static struct {
     void *_Atomic rust;
     _Atomic int keys;    /* LEDE_KEYS_* */
     _Atomic int paste;   /* LEDE_PERM_* */
-    _Atomic uint32_t repeat_delay, repeat_interval; /* of a held key, 0 when it does not repeat */
+    _Atomic int32_t repeat_delay; /* of a held key in ms, 0 when it does not repeat, -1 when nobody told */
     _Atomic uint64_t pressed_at; /* the desktop's shortcut: its modifiers may still be held */
     char label[96];      /* under mu */
     char data_dir[512];  /* under mu, set before the thread runs */
@@ -1154,7 +1159,7 @@ static struct {
     GSettings *list, *ours;
     char ours_path[256];
     GSettings *keyboard;
-} g_bus = {.mu = PTHREAD_MUTEX_INITIALIZER, .finished = PTHREAD_COND_INITIALIZER, .paste = LEDE_PERM_NOT_REQUIRED};
+} g_bus = {.mu = PTHREAD_MUTEX_INITIALIZER, .finished = PTHREAD_COND_INITIALIZER, .paste = LEDE_PERM_NOT_REQUIRED, .repeat_delay = -1};
 
 typedef struct {
     bool done, late;
@@ -1708,8 +1713,7 @@ static bool gnome_find(char *path, size_t size) {
 static void gnome_look(void) {
     char path[256], label[96] = "", command[1200];
     bool on = g.g_settings_get_boolean(g_bus.keyboard, "repeat");
-    atomic_store(&g_bus.repeat_delay, on ? g.g_settings_get_uint(g_bus.keyboard, "delay") : 0);
-    atomic_store(&g_bus.repeat_interval, on ? g.g_settings_get_uint(g_bus.keyboard, "repeat-interval") : 0);
+    atomic_store(&g_bus.repeat_delay, on ? (int32_t)g.g_settings_get_uint(g_bus.keyboard, "delay") : 0);
     if (!gnome_find(path, sizeof path)) {
         g_bus.ours_path[0] = 0; /* the object stays until another entry comes: this may run inside its signal */
         set_keys(LEDE_KEYS_DESKTOP_SETUP, "");
@@ -2240,10 +2244,21 @@ int32_t lede_linux_desktop_key_label(char *out, size_t size) {
     return n;
 }
 
-/* How soon and how often a held key repeats, in ms. 0: it does not. */
-void lede_linux_key_repeat(uint32_t *delay, uint32_t *interval) {
-    *delay = atomic_load(&g_bus.repeat_delay);
-    *interval = atomic_load(&g_bus.repeat_interval);
+/* After how many ms a held key repeats, 0 when it does not, -1 when nobody tells. GNOME says it, and every X server does;
+ * it is asked each time, because desktops set it a while after the login. */
+int32_t lede_linux_key_repeat(void) {
+    if (on_wayland()) return atomic_load(&g_bus.repeat_delay);
+    XConn k;
+    if (!x_open(&k)) return -1;
+    uint8_t req[8] = {0, 6}; /* XkbGetControls */
+    uint16_t core = 0x100, delay = 0;
+    uint32_t on = 0;
+    memcpy(req + 4, &core, 2);
+    uint8_t *r = k.xkb ? x_reply(&k, x_request(&k, k.xkb, req, sizeof req, true)) : NULL;
+    if (r) memcpy(&delay, r + 20, 2), memcpy(&on, r + 56, 4);
+    free(r);
+    x_close(&k);
+    return !r ? -1 : on & 1 ? delay : 0;
 }
 
 void lede_linux_desktop_key_seen(void) { atomic_store(&g_bus.pressed_at, now()); }
@@ -2289,11 +2304,6 @@ int32_t lede_linux_desktop_key_remove(void) {
 }
 
 /* ------------------------------------------------------------------------------------------------ paste */
-
-static bool on_wayland(void) {
-    const char *w = getenv("WAYLAND_DISPLAY");
-    return w && *w;
-}
 
 typedef struct {
     Job job;

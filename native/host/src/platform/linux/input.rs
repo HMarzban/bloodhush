@@ -20,7 +20,7 @@ unsafe extern "C" {
     fn lede_linux_desktop_key_setup(parent: core::ffi::c_ulong) -> i32;
     fn lede_linux_desktop_key_remove() -> i32;
     fn lede_linux_desktop_key_seen();
-    fn lede_linux_key_repeat(delay: *mut u32, interval: *mut u32);
+    fn lede_linux_key_repeat() -> i32;
     fn lede_linux_paste_permission() -> i32;
     fn lede_linux_paste_ask(parent: core::ffi::c_ulong) -> i32;
     fn lede_linux_paste(text: *const c_char, restore_delay_ms: u32, flags: u32) -> i32;
@@ -121,11 +121,15 @@ struct HeldKey {
 const SILENCE_MS: u64 = 250;
 /// A tap is told as one this long, whenever it turns out to have been one.
 const TAP_MS: u64 = 80;
+/// When the first repeat of a held key comes, in milliseconds after the press: at the earliest, and at the latest.
+type Delay = (u64, u64);
+/// What desktops and people set, where nobody says it. GNOME starts with 500, KDE and Sway with 600, an X server with 660.
+const ANY_DELAY: Delay = (250, 660);
 
 impl HeldKey {
     /// When the silence says that the key is up.
-    fn deadline(&self, delay: u64) -> u64 {
-        if self.repeats == 0 { self.last + delay + SILENCE_MS } else { self.last + SILENCE_MS }
+    fn deadline(&self, delay: Delay) -> u64 {
+        if self.repeats == 0 { self.last + delay.1 + SILENCE_MS } else { self.last + SILENCE_MS }
     }
 
     fn up_at(&self) -> u64 {
@@ -133,11 +137,11 @@ impl HeldKey {
     }
 
     /// One start of `--toggle`. Returns what the key did, with its time.
-    fn pressed(&mut self, now: u64, delay: u64) -> Vec<(u32, u64)> {
+    fn pressed(&mut self, now: u64, delay: Delay) -> Vec<(u32, u64)> {
         let mut out = Vec::new();
         if self.down_at.is_some() {
             // The first repeat cannot come before the delay is over: until then it is a second tap
-            if now < self.deadline(delay) && (self.repeats > 0 || now + 100 >= self.last + delay) {
+            if now < self.deadline(delay) && (self.repeats > 0 || now + 100 >= self.last + delay.0) {
                 self.repeats += 1;
                 self.last = now;
                 return out;
@@ -159,23 +163,22 @@ static HELD: Mutex<HeldKey> = Mutex::new(HeldKey { down_at: None, last: 0, repea
 
 /// `bloodhush --toggle` was run. Call it from any thread; it pushes what the key did and wakes the main loop.
 pub fn desktop_key_pressed(queues: &Arc<ShimQueues>) {
-    let (mut delay, mut interval) = (0, 0);
-    unsafe {
-        lede_linux_desktop_key_seen();
-        lede_linux_key_repeat(&mut delay, &mut interval);
-    }
     let now = crate::shim::monotonic_elapsed_ms();
+    let delay = unsafe {
+        lede_linux_desktop_key_seen();
+        lede_linux_key_repeat()
+    };
     let push = |cmds: Vec<(u32, u64)>| {
         if let Ok(mut q) = queues.tray_cmds.lock() {
             q.extend(cmds);
         }
         LinuxPlatform::wake_main_loop();
     };
-    if delay == 0 {
-        // Nobody knows whether this key repeats: a shortcut of another desktop, or repeating is switched off
-        return push(vec![(crate::LEDE_TRAY_CMD_TOGGLE_DICTATION, now)]);
-    }
-    let delay = u64::from(delay);
+    let delay = match delay {
+        0 => return push(vec![(crate::LEDE_TRAY_CMD_TOGGLE_DICTATION, now)]), // repeating is switched off
+        told @ 1.. => (told as u64, told as u64),
+        _ => ANY_DELAY, // a shortcut of another desktop, which may repeat or not
+    };
     let Ok(mut held) = HELD.lock() else { return };
     let was_down = held.down_at.is_some();
     push(held.pressed(now, delay));
@@ -313,13 +316,17 @@ mod tests {
 
     /// Plays the moments at which GNOME ran `--toggle`, with a watcher that looks at every millisecond.
     fn play(starts: &[u64]) -> Vec<(u32, u64)> {
+        play_with(starts, (500, 500))
+    }
+
+    fn play_with(starts: &[u64], delay: Delay) -> Vec<(u32, u64)> {
         let (mut key, mut out) = (HeldKey::default(), Vec::new());
         for t in 0..starts.last().unwrap() + 2000 {
-            if key.down_at.is_some() && t >= key.deadline(500) {
+            if key.down_at.is_some() && t >= key.deadline(delay) {
                 out.extend(key.released());
             }
             if starts.contains(&t) {
-                out.extend(key.pressed(t, 500));
+                out.extend(key.pressed(t, delay));
             }
         }
         out
@@ -341,6 +348,17 @@ mod tests {
     fn a_tap_is_short_whenever_it_is_told() {
         assert_eq!(play(&[100]), [(DOWN, 100), (UP, 180)]);
         assert_eq!(play(&[100, 5000]), [(DOWN, 100), (UP, 180), (DOWN, 5000), (UP, 5080)]);
+    }
+
+    #[test]
+    fn a_held_key_is_one_press_also_where_nobody_tells_the_delay() {
+        for first in [200, 300, 500, 600, 660] {
+            let held: Vec<u64> = std::iter::once(100).chain((100 + first..3000).step_by(30)).collect();
+            assert_eq!(play_with(&held, ANY_DELAY), [(DOWN, 100), (UP, *held.last().unwrap())], "{first}");
+        }
+        assert_eq!(play_with(&[100, 1500], ANY_DELAY), [(DOWN, 100), (UP, 180), (DOWN, 1500), (UP, 1580)]);
+        // Too close to tell from a held key: then the second one is its end, and the dictation ends as it should
+        assert_eq!(play_with(&[100, 800], ANY_DELAY), [(DOWN, 100), (UP, 800)]);
     }
 
     #[test]
@@ -567,6 +585,7 @@ print(told.get_data().decode() if told else "nothing")
             queues.key_events.lock().unwrap().drain(..).map(|e| (e.kind, e.raw_keycode, e.modifiers)).collect()
         };
 
+        assert_eq!(unsafe { lede_linux_key_repeat() }, 321, "the X server knows the delay of a held key");
         press("key h i comma 1");
         assert_eq!(heard(), [], "typing stays in the thread");
         press("keydown 50 key 43 keyup 50");
@@ -619,7 +638,7 @@ print(told.get_data().decode() if told else "nothing")
         }
         use std::io::BufRead;
         let quiet = |c: &mut Command| c.stdin(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-        let mut screen = quiet(Command::new("Xvfb").args(["-displayfd", "1", "-screen", "0", "800x600x24", "-nolisten", "tcp"]).stdout(Stdio::piped()));
+        let mut screen = quiet(Command::new("Xvfb").args(["-displayfd", "1", "-screen", "0", "800x600x24", "-nolisten", "tcp", "-ardelay", "321"]).stdout(Stdio::piped()));
         let mut number = String::new();
         std::io::BufReader::new(screen.stdout.take().unwrap()).read_line(&mut number).unwrap();
         let display = format!(":{}", number.trim());
