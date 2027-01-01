@@ -25,6 +25,8 @@
 - Style: the preview and the colour slider show what will be.
 - Vocabulary: the system no longer corrects the word you teach, and one click on Add is enough.
 - A long History scrolls in its list only, not the page as well.
+- A message that goes away no longer ends the recording of a shortcut.
+- Files: the box names the formats it reads, and a file of another kind is refused by its name.
 
 ## [1.0.1] - 2027-01-01
 
