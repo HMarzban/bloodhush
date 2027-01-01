@@ -42,6 +42,8 @@ async function app(name, os, more) {
     if (method === "file.pickAndEnqueue" || method === "history.export") return { cancelled: true };
     if (method === "dictation.start") return { sessionId: "s1" };
     if (method === "data.noticeRead") state.dataNotice = "";
+    if (method === "shortcut.newsRead") state.keyNews = false;
+    if (method === "shortcut.save") Object.assign(state.shortcuts.find((k) => k.actionId === params.actionId), params);
     if (method === "history.delete" && more.all) { more.all.splice(more.all.findIndex((r) => r.id === params.id), 1); state.history = more.all.slice(0, 50); return { deleted: true }; }
     if (method === "history.query") {
       const hits = (more.all || state.history).filter((r) => (!params.source || r.source === params.source) && r.cleanedText.toLowerCase().includes((params.q || "").toLowerCase()));
@@ -108,7 +110,7 @@ const WHO = [
   ["windows", "windows", { platform: "windows", keyMode: "raw" }, { start: "Right Ctrl" }],
   ["linux x11", "linux", { platform: "linux_x11", keyMode: "raw" }, { start: "Right Ctrl" }],
   ["linux hold", "linux", { platform: "linux_wayland", keyMode: "desktop_hold", keyLabel: "Ctrl+Alt+Space" }, { start: "Hold and speak", desktop: "Hold it while you speak" }],
-  ["linux toggle", "linux", { platform: "linux_wayland", keyMode: "desktop_toggle", keyLabel: "Super+Alt+D" }, { start: "Press, speak, press again", desktop: "Holding does not work here" }],
+  ["linux toggle", "linux", { platform: "linux_wayland", keyMode: "desktop_toggle", keyLabel: "Super+Alt+D" }, { start: "Press, speak, press again", desktop: "Holding works only while Repeat Keys is on" }],
   ["linux setup", "linux", { platform: "linux_wayland", keyMode: "desktop_setup" }, { start: "Press Dictate and speak", button: true }],
   ["linux none", "linux", { platform: "linux_wayland", keyMode: "none" }, { start: "Press Dictate and speak", desktop: "bloodhush --toggle" }],
   ["windows none", "windows", { platform: "windows", keyMode: "none" }, { start: "Press Dictate and speak", desktop: "The key does not work here" }],
@@ -443,7 +445,25 @@ async function rest() {
     await page.waitForTimeout(50);
     check(`and ${uri} is ${path}`, a.called("file.enqueue").at(-1)?.params.paths[0] === path, JSON.stringify(a.called("file.enqueue").at(-1)));
   }
+  /* What cannot be read is told, and what can goes on */
+  const drop = async (...paths) => {
+    const before = a.called("file.enqueue").length;
+    await page.evaluate((list) => window.dispatchEvent(new CustomEvent("bloodhush-native-file-drop", { detail: { paths: list } })), paths);
+    await page.waitForTimeout(60);
+    return a.called("file.enqueue").slice(before).flatMap((c) => c.params.paths);
+  };
+  check("the box says what it reads", await has(page, "Reads WAV files"));
+  for (const [path, name] of [["/home/me/song.flac", "song.flac"], ["/home/me/notes.txt", "notes.txt"], ["/home/me/A folder", "A folder"]]) {
+    check(`${name} is refused in words`, (await drop(path)).length === 0 && (await has(page, `cannot read ${name}. It reads WAV files.`)), await text(page));
+  }
+  check("of several files the recordings are taken", (await drop("/a/one.WAV", "/a/two.mp3", "/a/three.wav")).join() === "/a/one.WAV,/a/three.wav" && (await has(page, "cannot read two.mp3")));
+  check("and many others are counted", (await drop("/a/1", "/a/2", "/a/3")).length === 0 && (await has(page, "cannot read 3 of these files")));
   await a.kill();
+  const onMac = await app("mac files", "macos", { platform: "macos", keyMode: "raw", supportedMediaExtensions: ["wav", "mp3", "mov"], captureTab: "files" });
+  const macFiles = await onMac.open();
+  await go(macFiles, "files");
+  check("on the Mac it is the longer list", await has(macFiles, "Reads WAV, MP3 and MOV files"), await text(macFiles));
+  await onMac.kill();
 
   /* A question that the desktop or Windows really has */
   const p = await app("permission", "linux", { platform: "linux_wayland", keyMode: "desktop_hold", keyLabel: "Ctrl+Alt+Space", permissions: { ...none, accessibility: "not_determined" } });
@@ -705,6 +725,105 @@ async function kept() {
   await b.kill();
 }
 
+/* Settings > Shortcuts > record: which keys are taken, and from whom the page hears them */
+async function recording() {
+  for (const [name, os, more] of [["windows", "windows", { platform: "windows", keyMode: "raw" }], ["macos", "macos", { platform: "macos", keyMode: "raw" }], ["x11", "linux", { platform: "linux_x11", keyMode: "raw" }]]) {
+    const a = await app(`record ${name}`, os, more);
+    const page = await a.open();
+    await go(page, "settings/shortcuts");
+    await page.locator('[data-select-action="ui.cycle_preset"]').click();
+    const capture = page.locator('[data-role="capture-btn"]');
+    const says = () => page.locator(".conflict-box").innerText();
+    // On X11 the app hears the keys too, and it does not name a letter that somebody writes
+    const app_ = (type, keyCode) => (name === "x11" ? page.tell("shortcut.key_event", { type, keyCode, activeKeys: [], elapsedMs: 0 }) : null);
+    const saves = () => a.called("shortcut.save").map((c) => c.params.keys.join("+"));
+    const press = async (...codes) => {
+      for (const c of codes) { await app_("down", codes.length > 1 && !/^Shift/.test(codes[0]) || !/^(Key|Digit|Space)/.test(c) ? c : "Key0"); await page.keyboard.down(c); }
+      await page.waitForTimeout(90);
+      for (const c of codes.reverse()) { await page.keyboard.up(c); await app_("up", c); }
+    };
+    for (const keys of [["KeyA"], ["Digit4"], ["Space"], ["Comma"], ["ShiftLeft", "KeyD"]]) {
+      if (await capture.getAttribute("aria-pressed") !== "true") await capture.click();
+      await press(...keys);
+      await page.waitForTimeout(420); // longer than a modifier alone needs to be taken
+      const told = await says();
+      check(`${name}: ${keys.join("+")} is refused, with the reason`, /Not saved/.test(told) && /You need it for your text/.test(told) && !saves().length, `${told} ${saves()}`);
+    }
+    check(`${name}: and the field still waits for a key`, await capture.getAttribute("aria-pressed") === "true");
+    await press("ControlRight");
+    await page.waitForTimeout(420);
+    check(`${name}: the key of another action is refused, and the action is named`, /Not saved/.test(await says()) && /Dictate/.test(await says()) && !saves().length, `${await says()} ${saves()}`);
+    if (await capture.getAttribute("aria-pressed") !== "true") await capture.click();
+    await press("F8");
+    await page.waitForTimeout(100);
+    check(`${name}: a function key is saved, once`, saves().join() === "F8" && /Clean/.test(await says()), `${saves()} ${await says()}`);
+    if (name === "x11") {
+      await capture.click();
+      // Super never reaches the page; the letter does, and late
+      await app_("down", "MetaLeft"); await page.keyboard.down("ShiftLeft"); await app_("down", "ShiftLeft");
+      await page.keyboard.down("KeyP"); await app_("down", "KeyP");
+      await page.waitForTimeout(120);
+      check("x11: Super is in the chord, though the page never hears it", saves().at(-1).split("+").sort().join("+") === "KeyP+MetaLeft+ShiftLeft" && saves().length === 2, saves().join());
+      await page.keyboard.up("KeyP"); await page.keyboard.up("ShiftLeft");
+    }
+    // The page is drawn again when a toast goes away: a recording goes on, and so does what was said about a key
+    const again = () => page.evaluate(async () => { const { store } = await import("./js/store.js"); store.pushToast("something else"); });
+    await capture.click();
+    await again();
+    check(`${name}: a toast does not end the recording`, await capture.getAttribute("aria-pressed") === "true");
+    await press("ControlRight");
+    await page.waitForTimeout(420);
+    await again();
+    check(`${name}: nor does it take the reason away`, /Not saved/.test(await says()), await says());
+    const quick = await page.locator('[data-role="quick-pick"]').allInnerTexts();
+    check(`${name}: no quick pick is the key of another action`, quick.every((q) => !/Right Ctrl/.test(q)), quick.join());
+    check(`${name}: no page error`, a.problems.length === 0, a.problems.join(" | "));
+    await a.kill();
+  }
+  const t = await app("taken", "linux", { platform: "linux_x11", keyMode: "raw", shortcutsTaken: ["dictate.toggle"] });
+  const page = await t.open();
+  await go(page, "settings/shortcuts");
+  const before = await page.locator(".conflict-box").innerText();
+  await page.locator('[data-select-action="dictate.toggle"]').click();
+  check("x11: a chord that another program holds is told, at that action only", /Another program has this key too/.test(await page.locator(".conflict-box").innerText()) && !/Another program/.test(before), before);
+  await t.kill();
+}
+
+/* From 1.0.1, where no key worked: told once, and nothing is set up without a click */
+async function news() {
+  const ask = { ...none, accessibility: "not_determined" };
+  for (const [name, os, more, says, buttons] of [
+    ["gnome", "linux", { platform: "linux_wayland", keyMode: "desktop_setup", permissions: ask }, "a key to dictate with", ["Set Up the Key", "Allow Auto-Paste"]],
+    ["the key is there", "linux", { platform: "linux_wayland", keyMode: "desktop_hold", keyLabel: "Ctrl+Alt+Space", permissions: ask }, "hold Ctrl+Alt+Space and speak", ["Allow Auto-Paste"]],
+    ["x11", "linux", { platform: "linux_x11", keyMode: "raw" }, "hold Right Ctrl and speak", []],
+    ["windows", "windows", { platform: "windows", keyMode: "raw" }, "hold Right Ctrl and speak", []],
+  ]) {
+    const a = await app(`news ${name}`, os, { ...more, keyNews: true });
+    const page = await a.open();
+    const bar = page.locator("[data-key-news]");
+    const got = (await bar.locator("button").allInnerTexts()).filter(Boolean);
+    check(`news, ${name}: the window says it, with its buttons`, (await bar.innerText()).includes(says) && got.join() === buttons.join(), `${await bar.innerText()} ${got}`);
+    check(`news, ${name}: nothing is set up by itself`, !a.called("shortcut.setupKey").length && !a.called("permissions.request").length);
+    for (const b of buttons) await bar.getByRole("button", { name: b }).click();
+    await page.waitForTimeout(80);
+    check(`news, ${name}: each button asks for its thing`, a.called("shortcut.setupKey").length === Number(buttons.includes("Set Up the Key")) && a.called("permissions.request").length === Number(buttons.includes("Allow Auto-Paste")));
+    await bar.locator('[data-action="key-news-read"]').click();
+    await page.waitForTimeout(80);
+    check(`news, ${name}: once read it is gone`, await bar.count() === 0 && a.called("shortcut.newsRead").length === 1 && a.problems.length === 0, a.problems.join());
+    await a.kill();
+  }
+  for (const [name, os, more] of [
+    ["a new person, in the guide", "linux", { platform: "linux_wayland", keyMode: "desktop_setup", keyNews: true, onboardingCompleted: false }],
+    ["somebody who knows", "linux", { platform: "linux_wayland", keyMode: "desktop_setup" }],
+    ["a desktop without keys", "linux", { platform: "linux_wayland", keyMode: "none", keyNews: true }],
+  ]) {
+    const a = await app(`no news ${name}`, os, more);
+    const page = await a.open();
+    check(`no news for ${name}`, await page.locator("[data-key-news]").count() === 0);
+    await a.kill();
+  }
+}
+
 /* Settings > Shortcuts > Test: the key must not start a dictation meanwhile */
 async function keyTest() {
   const a = await app("key test", "windows", { platform: "windows", keyMode: "raw" });
@@ -749,6 +868,7 @@ const parts = {
   person: () => [person()],
   faults: () => [faults()],
   kept: () => [kept(), keyTest()],
+  keys: () => [recording(), news()],
   layout: () => [
     layout(hold, ["light", "dark"]), layout(hold, ["oled", "blood"]), layout(hold, ["cyberpunk"]),
     layout(permission, ["light", "cyberpunk"]), layout(byName("linux setup"), ["dark"]), layout(byName("linux none"), ["blood"]),

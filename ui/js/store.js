@@ -646,6 +646,8 @@ export function createInitialState() {
     },
     fileJobs: [],
     dataNotice: "",
+    keyNews: false,
+    shortcutsTaken: [],
     history: [],
     dictionary: [],
     snippets: [],
@@ -1015,6 +1017,8 @@ class LedeStore {
         }
       }
       if (typeof snapshot.dataNotice === "string") s.dataNotice = snapshot.dataNotice;
+      if (typeof snapshot.keyNews === "boolean") s.keyNews = snapshot.keyNews;
+      if (Array.isArray(snapshot.shortcutsTaken)) s.shortcutsTaken = snapshot.shortcutsTaken;
       if (Array.isArray(snapshot.history)) s.history = snapshot.history.map(normalizeRecord);
     });
   }

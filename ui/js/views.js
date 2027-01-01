@@ -19,7 +19,7 @@ import {
 import { rpc, mutate, failText, isLiveBackend, reconnect, quitApp, hasNativeBridge, getTransportMode, dismissClipboardNotice, isNotSaved, OFFLINE_MESSAGE, DOWNLOAD_FAILED } from "./ipc.js";
 import { playEarcon } from "./earcons.js";
 import { mountHud } from "./presets.js";
-import { mountShortcutRecorder, renderKeycaps, renderStartKey } from "./shortcuts.js";
+import { mountShortcutRecorder, renderKeycaps, renderStartKey, startKeyLabel, SHORTCUT_LABELS } from "./shortcuts.js";
 import { SpectrumRenderer } from "./spectrum.js";
 
 /* ==========================================================================
@@ -81,20 +81,6 @@ const PROFILE_LABELS = {
   email: "Email",
   meetings: "Meetings",
   raw: "Raw",
-};
-
-const SHORTCUT_LABELS = {
-  "dictate.primary": "Dictate",
-  "dictate.toggle": "Hands-Free",
-  "dictate.command": "Rewrite Selection",
-  "dictate.send": "Commit & Return",
-  "dictate.cancel": "Cancel",
-  "profile.switcher": "Switch Profile",
-  "ui.cycle_preset": "Switch HUD",
-  "history.paste_last": "Paste Last",
-  "meeting.toggle": "Meeting",
-  "studio.toggle": "Show Window",
-  "dictate.flipLanguage": "Flip Language",
 };
 
 const SHORTCUT_MODES = { hybrid: "Hybrid", hold: "Hold", toggle: "Toggle", double_tap: "Double-Tap", chord: "Chord" };
@@ -440,7 +426,7 @@ function computeStructuralKey(state, localUi, section) {
     models.packs.map((p) => [p.id, p.status, p.progress, p.speedBps, p.pinnedInRam]),
     state.ui, state.customHud, state.asr, state.profiles, state.shortcuts, state.rewriteConfig,
     state.dictionary, state.snippets, state.permissions, state.audio, state.languageOptions.length,
-    state.history.length, state.history.map((h) => h.id), localUi.historyLimit, localUi.historySeq, state.dataNotice,
+    state.history.length, state.history.map((h) => h.id), localUi.historyLimit, localUi.historySeq, state.dataNotice, state.keyNews, state.shortcutsTaken,
     state.fileJobs.length, state.fileJobs.map((j) => [j.id, j.status, j.progress, j.text?.length || 0, j.words?.length || 0, j.error || ""]),
   ]);
 }
@@ -729,6 +715,7 @@ export function mountStudio(root) {
                 <button type="button" class="btn btn-sm btn-ghost btn-icon" data-action="data-notice-read" aria-label="Dismiss notice" title="Dismiss">${icon("x", { size: 13 })}</button>
               </div>
             ` : ""}
+            ${renderKeyNews(state, localUi)}
             ${renderSection(section, state, localUi)}
           </div>
         </main>
@@ -811,6 +798,7 @@ export function mountStudio(root) {
     window.removeEventListener("bloodhush-native-file-drop", onNativeFileDrop);
     clearTimeout(customHudSyncTimer);
     runCleanups();
+    localUi.recorder?.end();
   };
 }
 
@@ -1197,19 +1185,38 @@ function renderTranscriptPanel(state, isListening) {
   `;
 }
 
+/** What this system can read, such as ["wav"]. */
+const readableTypes = (state) => state.supportedMediaExtensions.map((ext) => String(ext).trim().toLowerCase().replace(/^\./, "")).filter(Boolean);
+
+/** The same in words: "WAV files", "MP3 and WAV files". */
+function readableWords(state) {
+  const names = readableTypes(state).map((ext) => ext.toUpperCase());
+  return `${names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0]} files`;
+}
+
+/** Those of `items` that can be read. The others are named. */
+function onlyReadable(items, nameOf) {
+  const state = store.getState();
+  const types = readableTypes(state);
+  const baseName = (item) => String(nameOf(item)).split(/[\\/]/).filter(Boolean).pop() || "";
+  const good = items.filter((item) => types.some((ext) => baseName(item).toLowerCase().endsWith(`.${ext}`)));
+  const bad = items.filter((item) => !good.includes(item)).map(baseName);
+  if (bad.length) {
+    const which = bad.length > 2 ? `${bad.length} of these files` : bad.join(" and ");
+    store.pushToast(`${BRAND.name} cannot read ${which}. It reads ${readableWords(state)}.`, "error");
+  }
+  return good;
+}
+
 function renderFilesPanel(state) {
   const { fileJobs, connectionMode } = state;
-  const exts = Array.isArray(state.supportedMediaExtensions) && state.supportedMediaExtensions.length
-    ? state.supportedMediaExtensions
-    : ["wav"];
-  const acceptAttr = exts.map((ext) => {
-    const clean = String(ext || "").trim().toLowerCase();
-    return clean.startsWith(".") ? clean : `.${clean}`;
-  }).filter((ext) => ext.length > 1).join(",");
+  const exts = readableTypes(state);
+  const acceptAttr = exts.map((ext) => `.${ext}`).join(",");
   return `
     <div class="dropzone" id="file-dropzone">
       ${icon("upload", { size: 22 })}
       <span class="ui-prose">Drop audio files</span>
+      <span class="text-xs muted ui-prose">Reads ${escapeHtml(readableWords(state))}</span>
       <div class="row">
         ${connectionMode === "native" ? `
           <button type="button" class="btn" data-action="browse-audio-files">Choose Files</button>
@@ -1869,6 +1876,20 @@ function renderGeneralSettings(state, localUi) {
 
 const PLATFORM_OPTIONS = [["macos", "macOS"], ["windows", "Windows"], ["linux_x11", "Linux X11"], ["linux_wayland", "Linux Wayland"]];
 
+/** The page is drawn anew for many reasons, also when a toast goes away. What is being recorded, and the word about a key that
+ * was refused, must outlive that: as long as the key is the same, the recorder moves to its new place as it is. */
+function keepRecorder(host, state, localUi, mount) {
+  const key = host && JSON.stringify([selectedShortcut(state, localUi), state.shortcuts, state.shortcutsTaken, state.platform]);
+  const last = localUi.recorder;
+  if (last && last.key === key) {
+    host.replaceWith(last.host);
+    return;
+  }
+  localUi.recorder = null;
+  last?.end();
+  if (host) localUi.recorder = { key, host, end: mount() };
+}
+
 function selectedShortcut(state, localUi) {
   return state.shortcuts.find((s) => s.actionId === localUi.selectedActionId) || state.shortcuts[0];
 }
@@ -1888,6 +1909,30 @@ function renderShortcutSettings(state, localUi) {
 /** The one button that asks the desktop for a key: in the guide and in Settings. */
 const setupKeyButton = `<button type="button" class="btn btn-sm btn-primary" data-action="setup-key">Set Up the Key</button>`;
 
+/** Once, for somebody who used the version in which no key worked and nothing was pasted. The guide tells everybody else.
+ * It sets up nothing by itself: that is what the buttons are for. */
+function renderKeyNews(state, localUi) {
+  const canSetUp = state.keyMode === "desktop_setup";
+  if (!state.keyNews || state.showOnboarding || !(keyWorks(state) || canSetUp)) return "";
+  const mode = desktopHasKey(state) ? state.keyMode : state.shortcuts[0].mode;
+  const how = canSetUp ? "New: a key to dictate with, in any app. If your desktop asks, allow it."
+    : !["desktop_hold", "hold", "hybrid"].includes(mode) ? `New: press ${startKeyLabel(state)}, speak, and press it again, in any app.`
+      : `New: hold ${startKeyLabel(state)} and speak, in any app.`;
+  const canPaste = permissionKinds(state).includes("accessibility") && !isAllowed(state.permissions.accessibility);
+  const busy = localUi.permPending.accessibility === "opening";
+  return `
+    <div class="notice-bar" role="status" data-key-news>
+      <span class="ui-prose">${escapeHtml(how)}</span>
+      <div class="row-wrap">
+        ${canSetUp ? setupKeyButton : ""}
+        ${canPaste ? `<button type="button" class="btn btn-sm" data-req-perm="accessibility" title="${escapeHtml(permissionMeta("accessibility", state.platform).how)}" ${busy ? `aria-busy="true"` : ""}>Allow Auto-Paste</button>` : ""}
+        <button type="button" class="btn btn-sm btn-ghost btn-icon" data-action="key-news-read" aria-label="Dismiss notice" title="Dismiss">${icon("x", { size: 13 })}</button>
+      </div>
+      ${canPaste ? `<span class="text-xs muted ui-prose">Auto-Paste puts the text at your cursor. ${escapeHtml(permissionMeta("accessibility", state.platform).how)}</span>` : ""}
+    </div>
+  `;
+}
+
 /** Where the desktop hears the keys, or nobody does: what works, what does not, and how to change it. */
 function renderDesktopKey(state) {
   if (!state.keyMode) return "";
@@ -1898,7 +1943,7 @@ function renderDesktopKey(state) {
         ${settingRow("Dictate", `<span class="row">${renderStartKey(state)}<button type="button" class="btn btn-sm" data-action="setup-key">Change</button></span>`)}
         <div class="inset-row-col ui-prose">${holds
           ? "Hold it while you speak. Or tap it to start, and tap again to stop."
-          : "Press it to start, and press again to stop. Holding does not work here: this desktop does not say when a key is let go."}</div>
+          : "Press it to start, and press it again to stop. Holding works only while Repeat Keys is on, in the accessibility settings of your desktop, under Typing."}</div>
       </div>
       <p class="text-xs muted ui-prose">Your desktop listens for this key, so it is also in the keyboard settings of your desktop, where Change leads. On GNOME, go there to “View and Customize Shortcuts”, then “Custom Shortcuts”. ${escapeHtml(BRAND.name)} hears no other keys here: cancel and stop with the buttons.</p>
     `;
@@ -2239,14 +2284,14 @@ function wireShellEvents(root, state, localUi) {
 }
 
 function wirePermissionControls(container, localUi) {
-  container.querySelector('[data-action="setup-key"]')?.addEventListener("click", async () => {
+  container.querySelectorAll('[data-action="setup-key"]').forEach((btn) => btn.addEventListener("click", async () => {
     try {
       const res = await rpc("shortcut.setupKey");
       if (!res?.ok) store.pushToast("Open the keyboard settings of your desktop to set the key.", "info");
     } catch (err) {
       store.pushToast(failText("The key could not be set up", err), "error");
     }
-  });
+  }));
 
   container.querySelectorAll("[data-req-perm]").forEach((btn) => {
     btn.addEventListener("click", async () => {
@@ -2404,6 +2449,9 @@ function wireViewEvents(root, state, localUi, cleanups) {
   });
   root.querySelector('[data-action="data-notice-read"]')?.addEventListener("click", () => {
     mutate("data.noticeRead", {}, { optimistic: (s) => { s.dataNotice = ""; } });
+  });
+  root.querySelector('[data-action="key-news-read"]')?.addEventListener("click", () => {
+    mutate("shortcut.newsRead", {}, { optimistic: (s) => { s.keyNews = false; } });
   });
   root.querySelector('[data-action="dismiss-clipboard-notice"]')?.addEventListener("click", () => {
     dismissClipboardNotice();
@@ -2592,10 +2640,14 @@ function wireViewEvents(root, state, localUi, cleanups) {
     });
   });
   const recorderHost = root.querySelector("#active-shortcut-recorder");
-  if (recorderHost) {
+  keepRecorder(recorderHost, state, localUi, () => {
     // The recorder saves `{ ...binding }` back, so it gets the stored binding, not the short display label
-    cleanups.push(mountShortcutRecorder(recorderHost, selectedShortcut(state, localUi), {
+    const selected = selectedShortcut(state, localUi);
+    return mountShortcutRecorder(recorderHost, selected, {
       platform: state.platform,
+      bindings: state.shortcuts,
+      taken: state.shortcutsTaken.includes(selected.actionId),
+      listenInApp: state.platform === "linux_x11" && isLiveBackend(),
       onSave: (updated) => {
         mutate("shortcut.save", updated).then((r) => {
           if (r !== undefined) store.pushToast(`Saved ${updated.displayLabel}`, "success");
@@ -2603,8 +2655,8 @@ function wireViewEvents(root, state, localUi, cleanups) {
       },
       onBeginCapture: (actionId) => rpc("shortcut.beginCapture", { actionId }),
       onEndCapture: () => rpc("shortcut.endCapture", {}),
-    }));
-  }
+    });
+  });
   wireLocalPick("select-action", "selectedActionId");
 
   // Settings > Profiles
@@ -2903,7 +2955,7 @@ function addQueuedJobs(ids, names) {
 }
 
 async function handleBrowserFiles(fileList, lang) {
-  const files = [...(fileList || [])].filter(Boolean);
+  const files = onlyReadable([...(fileList || [])].filter(Boolean), (file) => file.name);
   if (!files.length) return;
   if (store.getState().connectionMode === "http") {
     const uploadedPaths = [];
@@ -2942,7 +2994,9 @@ function droppedPaths(uriList) {
   });
 }
 
-async function enqueueFiles(paths, lang) {
+async function enqueueFiles(dropped, lang) {
+  const paths = onlyReadable(dropped, (path) => path);
+  if (!paths.length) return;
   const res = await mutate("file.enqueue", { paths, lang });
   addQueuedJobs(Array.isArray(res?.jobIds) ? res.jobIds : [], paths);
 }

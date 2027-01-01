@@ -13,6 +13,29 @@ const MODIFIER_CODES = new Set([
   "MetaLeft", "MetaRight", "ShiftLeft", "ShiftRight", "Fn",
 ]);
 
+/** The names of the actions in Settings. As in core_shortcuts. */
+export const SHORTCUT_LABELS = {
+  "dictate.primary": "Dictate",
+  "dictate.toggle": "Hands-Free",
+  "dictate.command": "Rewrite Selection",
+  "dictate.send": "Commit & Return",
+  "dictate.cancel": "Cancel",
+  "profile.switcher": "Switch Profile",
+  "ui.cycle_preset": "Switch HUD",
+  "history.paste_last": "Paste Last",
+  "meeting.toggle": "Meeting",
+  "studio.toggle": "Show Window",
+  "dictate.flipLanguage": "Flip Language",
+};
+
+/** Keys that people need to write. As in core_shortcuts. */
+const WRITING_KEY = /^(Key[A-Z]|Digit.*|Numpad.*|Bracket.*|Intl.*|Space|Enter|Tab|Backspace|Delete|Minus|Equal|Backslash|Semicolon|Quote|Backquote|Comma|Period|Slash)$/;
+
+/** Alone or with Shift such a key is no shortcut: with Shift + D every capital D would start a dictation. */
+const writesText = (keys) => keys.some((k) => WRITING_KEY.test(k)) && !keys.some((k) => MODIFIER_CODES.has(k) && !k.startsWith("Shift"));
+
+const sameKeys = (a, b) => a.length === b.length && a.every((k) => b.includes(k));
+
 const PLATFORM_GLYPHS = {
   macos: {
     AltLeft: "Left ⌥", AltRight: "Right ⌥",
@@ -169,12 +192,23 @@ function keyInUse(keys, sig, platform) {
 }
 
 /**
- * Real-time OS conflict check mirroring packages/core_shortcuts rules.
+ * May this action have these keys? Mirrors packages/core_shortcuts, which has the last word when they are saved.
+ * `bindings` are those of all actions.
  */
-export function checkShortcutConflict(keys, mode = "chord", platform = "macos") {
-  const alts = safeAlternativesFor(platform);
+export function checkShortcutConflict(keys, mode = "chord", platform = "macos", { actionId = "", bindings = [] } = {}) {
+  const ownerOf = (wanted) => bindings.find((b) => b.enabled !== false && b.actionId !== actionId && sameKeys(b.keys || [], wanted));
+  const alts = safeAlternativesFor(platform).filter((a) => !ownerOf(a.keys));
   if (!keys || !keys.length) {
     return { severity: "clean", reason: "No binding configured.", suggestedAlternatives: alts };
+  }
+  const onlyWhileSpeaking = keys.length === 1 && { "dictate.send": "Enter", "dictate.cancel": "Escape" }[actionId] === keys[0];
+  if (writesText(keys) && !onlyWhileSpeaking) {
+    const add = platform === "macos" ? "⌘, ⌥ or ⌃" : platform === "windows" ? "Ctrl, Alt or Win" : "Ctrl, Alt or Super";
+    return { severity: "blocked", conflictWith: "A key for writing", reason: `You need it for your text. Add ${add}, or take a function key.`, suggestedAlternatives: alts };
+  }
+  const owner = ownerOf(keys);
+  if (owner) {
+    return { severity: "blocked", conflictWith: SHORTCUT_LABELS[owner.actionId] || owner.label || owner.actionId, reason: "This action has the key already. Take another key, or change that action first.", suggestedAlternatives: alts };
   }
 
   const sig = normalizeChordSignature(keys);
@@ -212,10 +246,15 @@ export function platformLabel(platform) {
   return "Linux (X11)";
 }
 
+/** What the app on X11 calls a key that was written and that it does not name. */
+const UNNAMED_KEY = /^Key\d+$/;
+
 /**
  * Mount the interactive Live Smart Shortcut Recorder + Live Hold/Double-Tap Timing Bar + Test Strip.
+ * `listenInApp`: the app says which keys go down, not the page. The desktop on X11 keeps Super for itself.
+ * `taken`: another program has the saved key as well.
  */
-export function mountShortcutRecorder(container, binding, { platform, onSave, onBeginCapture, onEndCapture }) {
+export function mountShortcutRecorder(container, binding, { platform, bindings = [], taken = false, listenInApp = false, onSave, onBeginCapture, onEndCapture }) {
   const holdThresholdMs = binding.holdThresholdMs || 220;
   const doubleTapMs = binding.doubleTapWindowMs || 320;
   const maxTimingMs = Math.max(400, doubleTapMs + 100);
@@ -227,6 +266,7 @@ export function mountShortcutRecorder(container, binding, { platform, onSave, on
   let lastModTap = { code: null, ts: 0 };
   let activeDown = new Set();
   let serverConflict = null;
+  let refused = null; // what was pressed and cannot be the key, until the next key goes down
   let unsubNative = null;
   let holdStartTs = 0;
   let timingRaf = 0;
@@ -285,16 +325,22 @@ export function mountShortcutRecorder(container, binding, { platform, onSave, on
     });
   }
 
+  const verdict = (keys, mode) => checkShortcutConflict(keys, mode, platform, { actionId: binding.actionId, bindings });
+
   function render() {
-    const conflict = recording && serverConflict && serverConflict.severity
+    const saved = draftMode === binding.mode && sameKeys(draftKeys, binding.keys || []);
+    const own = verdict(draftKeys, draftMode);
+    const conflict = refused || (recording && serverConflict && serverConflict.severity
       ? {
         severity: serverConflict.severity,
         conflictWith: serverConflict.conflictWith,
         reason: serverConflict.reason,
         suggestedAlternatives: serverConflict.suggestedAlternatives || [],
       }
-      : checkShortcutConflict(draftKeys, draftMode, platform);
-    const alts = safeAlternativesFor(platform);
+      : taken && saved && own.severity !== "blocked"
+        ? { severity: "warning", reason: "Another program has this key too. Both hear it, and its letter may land in your text." }
+        : own);
+    const alts = verdict([], "chord").suggestedAlternatives;
     const holdPct = Math.round((holdThresholdMs / maxTimingMs) * 100);
     const dtPct = Math.round((doubleTapMs / maxTimingMs) * 100);
 
@@ -340,7 +386,7 @@ export function mountShortcutRecorder(container, binding, { platform, onSave, on
           <div class="row" style="align-items:flex-start;min-inline-size:0;flex:1">
             ${icon(conflict.severity === "clean" ? "check" : "alert", { size: 15 })}
             <div class="ui-prose">
-              <strong>${conflict.severity === "clean" ? "Clean" : conflict.severity === "blocked" ? "Blocked (OS Reserved)" : "Conflict Warning"}:</strong>
+              <strong>${conflict.severity === "clean" ? "Clean" : conflict.severity === "blocked" ? refused || !saved ? "Not saved" : "Blocked" : "Conflict Warning"}:</strong>
               ${conflict.conflictWith ? `<span> ${escapeHtml(conflict.conflictWith)} — </span>` : " "}
               <span>${escapeHtml(conflict.reason || "")}</span>
             </div>
@@ -352,6 +398,7 @@ export function mountShortcutRecorder(container, binding, { platform, onSave, on
           ` : ""}
         </div>
 
+        ${alts.length ? `
         <div class="row-between" style="flex-wrap:wrap;gap:8px">
           <div class="row-wrap">
             <span class="text-xs muted ui-prose">Quick picks:</span>
@@ -360,6 +407,7 @@ export function mountShortcutRecorder(container, binding, { platform, onSave, on
             `).join("")}
           </div>
         </div>
+        ` : ""}
 
         <div class="shortcut-test-strip ${testing ? "is-armed" : ""}" data-role="test-strip">
           <div class="row" style="min-inline-size:0;flex:1">
@@ -437,8 +485,7 @@ export function mountShortcutRecorder(container, binding, { platform, onSave, on
   }
 
   function commitDraft() {
-    const conflict = checkShortcutConflict(draftKeys, draftMode, platform);
-    if (conflict.severity === "blocked") return;
+    if (verdict(draftKeys, draftMode).severity === "blocked") return;
     onSave?.({
       ...binding,
       keys: [...draftKeys],
@@ -452,7 +499,25 @@ export function mountShortcutRecorder(container, binding, { platform, onSave, on
     ev.preventDefault();
     ev.stopPropagation();
     if (ev.repeat) return;
-    processDown(ev.code);
+    if (!listenInApp) {
+      processDown(ev.code);
+    } else if (ev.code === "Backspace") {
+      processDown(ev.code);
+      activeDown.delete(ev.code);
+    } else if (writesText([ev.code])) {
+      // The app does not pass on what is written. Was it pressed with a key that only the app hears?
+      setTimeout(() => { if (recording && writesText([...activeDown, ev.code])) refuse([...activeDown, ev.code]); }, 60);
+    }
+  }
+
+  /** It is no key for an action. Recording goes on, with the keys that are saved. */
+  function refuse(keys) {
+    refused = verdict(keys, "chord");
+    draftKeys = [...(binding.keys || [])];
+    draftMode = binding.mode || "hybrid";
+    lastModTap = { code: null, ts: 0 };
+    clearTimeout(releaseTimer);
+    render();
   }
 
   function processDown(code) {
@@ -468,8 +533,14 @@ export function mountShortcutRecorder(container, binding, { platform, onSave, on
     }
     if (activeDown.has(code)) return;
 
+    clearTimeout(releaseTimer); // a second key after a short tap
+    refused = null;
     activeDown.add(code);
     const ordered = sortPhysicalKeys([...activeDown]);
+    if (verdict(ordered, "chord").conflictWith === "A key for writing") {
+      refuse(ordered);
+      return;
+    }
     draftKeys = ordered;
     holdStartTs = performance.now();
     startTimingLoop(holdStartTs, "Holding");
@@ -496,7 +567,7 @@ export function mountShortcutRecorder(container, binding, { platform, onSave, on
   }
 
   function onKeyUp(ev) {
-    if (!recording) return;
+    if (!recording || listenInApp) return;
     processUp(ev.code);
   }
 
@@ -507,7 +578,7 @@ export function mountShortcutRecorder(container, binding, { platform, onSave, on
       render();
       return;
     }
-    if (!ev.keyCode) return;
+    if (!ev.keyCode || UNNAMED_KEY.test(ev.keyCode)) return;
     if (ev.type === "down") processDown(ev.keyCode);
     else if (ev.type === "up") processUp(ev.keyCode);
   }
@@ -519,7 +590,7 @@ export function mountShortcutRecorder(container, binding, { platform, onSave, on
       holdStartTs = 0;
       stopTimingLoop();
     }
-    if (activeDown.size === 0 && draftKeys.length === 1 && MODIFIER_CODES.has(draftKeys[0])) {
+    if (!refused && activeDown.size === 0 && draftKeys.length === 1 && MODIFIER_CODES.has(draftKeys[0])) {
       clearTimeout(releaseTimer);
       releaseTimer = setTimeout(() => {
         if (recording && activeDown.size === 0 && draftKeys.length === 1) {
@@ -533,6 +604,7 @@ export function mountShortcutRecorder(container, binding, { platform, onSave, on
   function startRecording() {
     recording = true;
     serverConflict = null;
+    refused = null;
     activeDown.clear();
     holdStartTs = 0;
     unsubNative = store.onKeyEvent(onNativeKey);
@@ -546,6 +618,7 @@ export function mountShortcutRecorder(container, binding, { platform, onSave, on
     if (!recording) return;
     recording = false;
     serverConflict = null;
+    refused = null;
     holdStartTs = 0;
     clearTimeout(releaseTimer);
     stopTimingLoop();
@@ -567,8 +640,11 @@ export function mountShortcutRecorder(container, binding, { platform, onSave, on
       stopTesting();
       return;
     }
-    if (ev.repeat) return;
-    testDownSet.add(ev.code);
+    if (!ev.repeat && !listenInApp) testDown(ev.code);
+  }
+
+  function testDown(code) {
+    testDownSet.add(code);
     syncPressedCaps();
     testDownTs = performance.now();
     startTimingLoop(testDownTs, "Testing");
@@ -597,9 +673,19 @@ export function mountShortcutRecorder(container, binding, { platform, onSave, on
     if (!testing) return;
     ev.preventDefault();
     ev.stopPropagation();
+    if (!listenInApp) testUp(ev.code);
+  }
+
+  function onNativeTestKey(ev) {
+    if (!testing || !ev.keyCode || UNNAMED_KEY.test(ev.keyCode) || ev.keyCode === "Escape" && !draftKeys.includes("Escape")) return;
+    if (ev.type === "down") testDown(ev.keyCode);
+    else if (ev.type === "up") testUp(ev.keyCode);
+  }
+
+  function testUp(code) {
     const heldMs = testDownTs ? Math.round(performance.now() - testDownTs) : 0;
     const pressed = sortPhysicalKeys([...testDownSet]);
-    testDownSet.delete(ev.code);
+    testDownSet.delete(code);
     syncPressedCaps();
     if (testDownSet.size === 0) {
       testDownTs = 0;
@@ -654,6 +740,7 @@ export function mountShortcutRecorder(container, binding, { platform, onSave, on
       label: `Press ${formatBindingLabel(draftKeys, draftMode, platform)} now to test timing (Esc stops test).`,
       elapsedMs: 0,
     };
+    if (listenInApp) unsubNative = store.onKeyEvent(onNativeTestKey);
     window.addEventListener("keydown", onTestKeyDown, true);
     window.addEventListener("keyup", onTestKeyUp, true);
     render();
@@ -665,6 +752,8 @@ export function mountShortcutRecorder(container, binding, { platform, onSave, on
     testDownSet.clear();
     testDownTs = 0;
     stopTimingLoop();
+    unsubNative?.();
+    unsubNative = null;
     window.removeEventListener("keydown", onTestKeyDown, true);
     window.removeEventListener("keyup", onTestKeyUp, true);
     onEndCapture?.();

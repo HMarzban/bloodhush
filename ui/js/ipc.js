@@ -966,7 +966,7 @@ function handleDemoRpc(method, params) {
     case "shortcut.setupKey":
       broadcastLocal("shortcut.key_mode_changed", { keyMode: "desktop_hold", keyLabel: "Ctrl+Alt+Space" });
       return { ok: true };
-    case "shortcut.validate": return checkShortcutConflict(params.keys || [], params.mode || "chord", s.platform);
+    case "shortcut.validate": return checkShortcutConflict(params.keys || [], params.mode || "chord", s.platform, { actionId: params.actionId, bindings: s.shortcuts });
     case "shortcut.save":
       store.update((st) => {
         const idx = st.shortcuts.findIndex((k) => k.actionId === params.actionId);
