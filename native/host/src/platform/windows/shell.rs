@@ -19,8 +19,9 @@ use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FileOpenDialog, FileSaveDialog,
-    IFileOpenDialog, IFileSaveDialog, IShellItem, SIGDN_FILESYSPATH, ShellExecuteW,
+    FOLDERID_Documents, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FileOpenDialog,
+    FileSaveDialog, IFileDialog, IFileOpenDialog, IFileSaveDialog, IShellItem, KF_FLAG_DEFAULT, SHGetKnownFolderItem,
+    SIGDN_FILESYSPATH, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumThreadWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, IDCANCEL, PostMessageW,
@@ -293,6 +294,7 @@ pub fn cancel_dialog() {
 pub fn pick_files(owner: Option<HWND>, extensions: &str, many: bool) -> Result<Vec<String>> {
     with_dialog(owner, |owner| unsafe {
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        open_in_documents(&dialog);
         let mut options = dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST;
         if many {
             options |= FOS_ALLOWMULTISELECT;
@@ -310,9 +312,19 @@ pub fn pick_files(owner: Option<HWND>, extensions: &str, many: bool) -> Result<V
     })
 }
 
+/// The folder of the first dialog ever. Without it Windows takes the folder the app was started in, and at sign-in that is System32.
+fn open_in_documents(dialog: &IFileDialog) {
+    unsafe {
+        if let Ok(folder) = SHGetKnownFolderItem::<IShellItem>(&FOLDERID_Documents, KF_FLAG_DEFAULT, None) {
+            let _ = dialog.SetDefaultFolder(&folder);
+        }
+    }
+}
+
 pub fn pick_target(owner: Option<HWND>, name: &str) -> Result<Option<String>> {
     with_dialog(owner, |owner| unsafe {
         let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?;
+        open_in_documents(&dialog);
         dialog.SetOptions(dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT)?;
         dialog.SetFileName(&HSTRING::from(name))?;
         if let Some(ext) = Path::new(name).extension().and_then(|e| e.to_str()) {
