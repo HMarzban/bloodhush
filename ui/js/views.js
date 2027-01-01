@@ -651,10 +651,12 @@ export function mountStudio(root) {
 
     // Auto-clear permission waiting rows the instant permissions.changed marks a permission granted
     for (const kind of Object.keys(localUi.permPending)) {
-      if (isAllowed(state.permissions?.[kind])) {
-        delete localUi.permPending[kind];
-      }
+      const now = state.permissions?.[kind];
+      // macOS says "denied" also before anybody was asked; a desktop says it when the person said no
+      const saidNo = String(state.platform).startsWith("linux") && now === "denied" && localUi.permSeen?.[kind] !== "denied";
+      if (isAllowed(now) || saidNo) delete localUi.permPending[kind];
     }
+    localUi.permSeen = { ...state.permissions };
 
     // Streaming fast path: nothing structural changed, so the shell, toolbar, meter canvas and HUD preview stay mounted
     const structuralKey = computeStructuralKey(state, localUi, section);
@@ -864,7 +866,9 @@ function permissionMeta(kind, platform) {
   if (platform === "macos") return { ...mac, how: `Enable ${BRAND.name} in ${mac.pane}`, settings: true };
   const { title, hint } = mac;
   if (kind === "accessibility") {
-    return { title, hint, how: `When your desktop asks, allow ${BRAND.name} to use the keyboard. It asks once.`, settings: false };
+    // GNOME calls it "Remote Desktop", does not name the app, and "Share" stays grey until its switch is on
+    const how = "Your desktop asks once. If you see “Allow Remote Interaction”, turn it on, then press “Share”.";
+    return { title, hint, how, before: `To put the text at the cursor: ${how[0].toLowerCase()}${how.slice(1)}`, denied: "Text is copied, and you press Ctrl+V. To paste by itself, allow it here.", settings: false };
   }
   return platform === "windows"
     ? { title, hint, how: "In Windows Settings › Privacy & security › Microphone, switch on “Let desktop apps access your microphone”", settings: true }
@@ -906,6 +910,7 @@ function renderPermissionRows(state, localUi) {
     const status = state.permissions?.[kind] || "not_determined";
     const allowed = isAllowed(status);
     const pending = allowed ? null : (localUi.permPending[kind] || null);
+    const note = allowed || pending ? "" : status === "denied" ? meta.denied : meta.before;
     return `
       <div class="perm-row" data-perm-row="${kind}" title="${escapeHtml(meta.hint)}">
         <div class="row-between">
@@ -920,6 +925,7 @@ function renderPermissionRows(state, localUi) {
             ${meta.settings ? `<button type="button" class="btn btn-sm btn-ghost" data-open-perm-settings="${kind}">Open Settings</button>` : ""}
           </div>
         </div>
+        ${note ? `<span class="text-xs muted ui-prose">${escapeHtml(note)}</span>` : ""}
         ${status === "chosen_apps" ? `
           <span class="text-xs muted ui-prose">Pastes in the apps you set to Always. With Ask First, macOS asks you once a day. In other apps the text goes to your clipboard.</span>
         ` : ""}
@@ -2166,6 +2172,8 @@ function wirePermissionControls(container, localUi) {
             store.pushToast(`${PERMISSIONS[kind]?.title || "Permission"} enabled.`, "success");
           } else {
             store.pushToast(`${systemName(store.getState().platform)} still says no.`, "info");
+            // Linux: a second no changes nothing the app could hear of, so the button to ask comes back here
+            if (next[kind] === "denied" && String(store.getState().platform).startsWith("linux")) delete localUi.permPending[kind];
           }
           store.update((s) => Object.assign(s.permissions, next));
         }

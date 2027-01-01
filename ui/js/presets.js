@@ -145,7 +145,7 @@ export function mountHud(container, { isPreview = false } = {}) {
       if (transcript !== prevTranscript) {
         textEl.innerHTML = transcript;
         prevTranscript = transcript;
-        scrollDockToEnd(textEl);
+        scrollToNewest(textEl, root.dataset.phase);
       }
     }
     setText(root.querySelector(".hud-dock-wordcount"), `${wordCount} words`);
@@ -414,7 +414,7 @@ export function mountHud(container, { isPreview = false } = {}) {
       spectrum.restoreLevels(levels);
       spectrum.setPhase(phase);
     }
-    scrollDockToEnd(container.querySelector(".hud-dock-transcript"));
+    scrollToNewest(container.querySelector(".hud-dock-transcript, .hud-preview-line"), phase);
 
     wireLanguagePickers(container, langUi, {
       onPick: (_scope, code) => { setDictationLanguage(code); },
@@ -614,9 +614,15 @@ function setText(el, text) {
   if (el && el.textContent !== text) el.textContent = text;
 }
 
-/** The dock's transcript scrolls; keep its newest words in view. */
-function scrollDockToEnd(el) {
-  if (el?.classList.contains("hud-dock-transcript")) el.scrollTop = el.scrollHeight;
+/** Keep the newest words in view: at the bottom of the dock's transcript, at the end of a single line. A finished text
+    shows its beginning. */
+function scrollToNewest(el, phase) {
+  if (!el) return;
+  if (el.classList.contains("hud-dock-transcript")) { el.scrollTop = el.scrollHeight; return; }
+  if (!el.classList.contains("hud-preview-line")) return;
+  const over = isActiveDictationPhase(phase) ? el.scrollWidth - el.clientWidth : 0;
+  el.scrollLeft = el.dir === "rtl" ? -over : over;
+  el.toggleAttribute("data-cut", over > 0);
 }
 
 function isListeningPhase(phase) {

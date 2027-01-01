@@ -253,8 +253,17 @@ async function rest() {
   const asks = await p.open();
   await go(asks, "settings");
   check("Linux: pasting has its row, without a settings page that does not exist", (await asks.locator("[data-perm-row]").count()) === 1 && (await has(asks, "Auto-Paste")) && (await asks.locator("[data-open-perm-settings]").count()) === 0);
+  check("Linux: says before the question what to press in it", await has(asks, "To put the text at the cursor: your desktop asks once. If you see “Allow Remote Interaction”"));
   await asks.locator("[data-req-perm]").click();
-  check("Linux: says what to do when the desktop asks", (await has(asks, "When your desktop asks")) && !NOT_HERE.test(await text(asks)), await text(asks));
+  check("Linux: and while the desktop asks", (await has(asks, "Waiting…")) && (await has(asks, "Your desktop asks once")) && !NOT_HERE.test(await text(asks)), await text(asks));
+  p.state.permissions = { ...none, accessibility: "denied" };
+  await asks.evaluate((msg) => window.__LEDE_ON_MESSAGE__(msg), { jsonrpc: "2.0", method: "permissions.changed", params: p.state.permissions });
+  await asks.locator("[data-perm-row] [data-req-perm]").waitFor();
+  check("Linux: after a no it says how the text comes now, and asks again when wanted", (await has(asks, "Text is copied, and you press Ctrl+V. To paste by itself, allow it here.")) && !(await has(asks, "Waiting…")));
+  const before = p.called("permissions.request").length;
+  await asks.locator("[data-req-perm]").click();
+  await asks.waitForTimeout(50);
+  check("Linux: the button asks the desktop again", p.called("permissions.request").length === before + 1);
   await p.kill();
   const w = await app("permission", "windows", { platform: "windows", keyMode: "raw", permissions: { ...none, microphone: "denied" } });
   const mic = await w.open();
@@ -273,6 +282,49 @@ async function rest() {
     check(`${os}: the notch hangs at the top centre`, await hud.evaluate(() => { const r = document.querySelector(".hud-notch-assembly").getBoundingClientRect(); return r.top <= 1 && Math.abs(r.left + r.right - innerWidth) < 3; }));
     check(`${os}: no error in the display`, h.problems.length === 0, h.problems.join(" | "));
     await h.kill();
+  }
+
+  /* Nothing moves while nothing happens: an animation that runs all day keeps the processor awake */
+  for (const os of ["linux", "windows"]) {
+    const r = await app("rest", os, { platform: os === "linux" ? "linux_x11" : "windows", keyMode: "raw", hudVisible: true, ui: { preset: "notch-island", theme: "dark", hudShowLivePreview: true } });
+    const moving = [];
+    const look = async (page, name) => {
+      await page.waitForTimeout(700);
+      moving.push(...(await page.evaluate(() => document.getAnimations().filter((a) => a.playState === "running").map((a) => a.animationName || a.transitionProperty))).map((n) => `${name}: ${n}`));
+    };
+    const studio = await r.open();
+    for (const name of ["dictate", "history", "languages", "profiles", "settings"]) { await go(studio, name); await look(studio, name); }
+    const hud = await r.open("/hud.html", { width: 560, height: 180 });
+    await hud.locator(".hud-notch-heartbeat").waitFor({ state: "attached" });
+    await look(hud, "notch");
+    check(`${os}: nothing moves while the app rests`, moving.length === 0, moving.join());
+    await r.kill();
+  }
+
+  /* One line for a long sentence: what was just said is what is read */
+  for (const preset of ["notch-island", "glass-pill"]) for (const [dir, lang, word, last] of [["ltr", "en", "checklist ", "shipping"], ["rtl", "fa", "\u0641\u0647\u0631\u0633\u062a ", "\u067e\u0627\u06cc\u0627\u0646"]]) {
+    const l = await app("line", "linux", { platform: "linux_x11", keyMode: "raw", hudVisible: true, ui: { preset, theme: "dark", hudShowLivePreview: true } });
+    const hud = await l.open("/hud.html", { width: 560, height: 180 });
+    await hud.locator('[data-hud-action="commit"]').first().waitFor({ state: "attached" });
+    const tell = (method, params) => hud.evaluate((msg) => window.__LEDE_ON_MESSAGE__(msg), { jsonrpc: "2.0", method, params });
+    await tell("dictation.state", { phase: "listening_speech", sessionId: "s1", elapsedMs: 10 });
+    const seen = async () => hud.evaluate(() => {
+      const line = document.querySelector(".hud-preview-line");
+      const range = document.createRange();
+      range.selectNodeContents(line);
+      const box = line.getBoundingClientRect();
+      const all = range.getBoundingClientRect();
+      return { start: all.left >= box.left - 1, end: all.right <= box.right + 1, cut: line.hasAttribute("data-cut") };
+    });
+    await tell("dictation.partial", { sessionId: "s1", openText: word.trim(), tailText: last, interimText: "", stableText: "", words: [], rtl: dir === "rtl", lang });
+    await hud.waitForTimeout(600);
+    const short = await seen();
+    await tell("dictation.partial", { sessionId: "s1", openText: word.repeat(30).trim(), tailText: last, interimText: "", stableText: "", words: [], rtl: dir === "rtl", lang });
+    await hud.waitForTimeout(100);
+    const long = await seen();
+    const newest = dir === "rtl" ? long.start && !long.end : long.end && !long.start;
+    check(`${preset} ${dir}: a short line is whole, a long one shows its newest words`, short.start && short.end && !short.cut && newest && long.cut, JSON.stringify({ short, long }));
+    await l.kill();
   }
 
   /* A font family that is not installed costs the Linux web view a walk through all fonts, before the first picture */

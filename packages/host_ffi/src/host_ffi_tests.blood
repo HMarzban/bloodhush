@@ -29,6 +29,7 @@ test "Notices after dictating name the keys of this system" {
     }
     assert inject_notice(LEDE_INJECT_CLIPBOARD_ONLY, core_protocol.Platform.Macos) is .Some(n) && n.contains("permission")
     assert inject_notice(LEDE_INJECT_COPIED_ELEVATED, core_protocol.Platform.Windows) is .Some(n) && n.contains("administrator")
+    assert inject_notice(LEDE_INJECT_TRIED, core_protocol.Platform.LinuxX11) is .Some(n) && n.contains("Click")
     assert inject_notice(-1i32, core_protocol.Platform.LinuxX11) is .None
 }
 

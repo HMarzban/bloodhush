@@ -143,7 +143,8 @@ pub fn inject_notice(rc: i32, plat: core_protocol.Platform) -> Option<str> {
         LEDE_INJECT_TRIED => .Some(if is_mac {
             "Copied, press ⌘V. If macOS does not ask, set this app to Always in System Settings."
         } else {
-            COPIED_PRESS_CTRL_V
+            // Ctrl+V was pressed, and no app took the text: no text field had the cursor
+            "Copied. Click where you want the text, then press Ctrl+V."
         })
         LEDE_INJECT_OWN_WINDOW => .Some(if is_mac { "Copied, press ⌘V where you want the text" } else { COPIED_PRESS_CTRL_V })
         LEDE_INJECT_COPIED_ELEVATED => .Some("Copied. The app in front runs as administrator: press Ctrl+V there.")

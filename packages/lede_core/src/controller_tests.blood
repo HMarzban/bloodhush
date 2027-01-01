@@ -661,6 +661,37 @@ test "Live permission auto-detection emits permissions.changed and re-registers 
     }
 }
 
+test "Linux: a question the desktop has only after the start reaches the page at once, without a timer and without new keys" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        FakeHostCtrl.set_platform(core_protocol.Platform.LinuxWayland)
+        let perms = core_protocol.PermissionsSnapshot {
+            microphone: core_protocol.PermissionState.NotRequired
+            accessibility: core_protocol.PermissionState.NotRequired
+            input_monitoring: core_protocol.PermissionState.NotRequired
+            system_audio: core_protocol.PermissionState.NotRequired
+        }
+        FakeHostCtrl.set_permissions(perms)
+        let ctrl = LedeController.init()?
+        ctrl.tick(1000u64)
+        let keys = FakeHostCtrl.hotkey_register_calls()
+        let now = 1001u64
+        for (state, word) in [
+            (core_protocol.PermissionState.NotDetermined, "not_determined"),
+            (core_protocol.PermissionState.Denied, "denied"),
+            (core_protocol.PermissionState.Granted, "granted"),
+        ] {
+            FakeHostCtrl.clear_outbound_messages()
+            perms.accessibility = state
+            FakeHostCtrl.set_permissions(perms)
+            ctrl.tick(now)
+            now += 1u64
+            assert FakeHostCtrl.outbound_messages().any({ m => m.contains("permissions.changed") && m.contains("\"accessibility\":\"$word\"") })
+            assert ctrl.next_poll_timeout_ms(now) == 30_000u32
+        }
+        assert FakeHostCtrl.hotkey_register_calls() == keys
+    }
+}
+
 test "permissions.openSettings forwards kind to DesktopHost and returns ok:true" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
         let ctrl = LedeController.init()?

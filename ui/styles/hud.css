@@ -395,6 +395,15 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .hud-preview-line[data-cut] {
+    -webkit-mask-image: linear-gradient(to right, transparent, #000 20px);
+    mask-image: linear-gradient(to right, transparent, #000 20px);
+    text-overflow: clip;
+  }
+  .hud-preview-line[data-cut][dir="rtl"] {
+    -webkit-mask-image: linear-gradient(to left, transparent, #000 20px);
+    mask-image: linear-gradient(to left, transparent, #000 20px);
+  }
   .hud-open-text {
     color: var(--ink-primary);
     font-weight: 450;
@@ -575,6 +584,11 @@
     background: var(--color-recording);
     animation: notch-heartbeat 2.8s ease-in-out var(--hud-clock, 0ms) infinite;
     flex-shrink: 0;
+  }
+  /* The resting notch is always there. Where the web view draws in its own process, a dot that breathes all day is a
+     processor that never sleeps (Linux: 1000 wake-ups a second, 7 %). */
+  :is([data-native-platform="linux"], [data-native-platform="windows"]) .hud-notch-heartbeat {
+    animation: none;
   }
   @keyframes notch-heartbeat {
     0%, 100% { opacity: 0.95; transform: scale(1); }

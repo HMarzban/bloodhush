@@ -154,6 +154,18 @@ test "Linux evdev and X11 keycodes map to canonical DOM names" {
     assert wayland == [key_ev(false, "Enter", 6u64)]
 }
 
+test "No key of a full keyboard is without the name the page records, on Linux and Windows" {
+    // evdev codes 1 to 111 without the Japanese and Brazilian keys, which the page does not name either
+    for kc in 1u16..112u16 {
+        let foreign = kc == 84u16 || kc == 85u16 || kc >= 89u16 && kc <= 95u16 || kc == 101u16
+        if !foreign { assert evdev_keycode_to_name(kc) != "Key$kc" }
+    }
+    let evdev = [(41u16, "Backquote"), (40u16, "Quote"), (96u16, "NumpadEnter"), (71u16, "Numpad7"), (82u16, "Numpad0"), (102u16, "Home"), (119u16, "Pause"), (183u16, "F13"), (194u16, "F24")]
+    for (code, name) in evdev { assert evdev_keycode_to_name(code) == name }
+    let vk = [(0xC0u16, "Backquote"), (0xDEu16, "Quote"), (0x67u16, "Numpad7"), (0x60u16, "Numpad0"), (0x24u16, "Home"), (0x13u16, "Pause"), (0x7Cu16, "F13"), (0x87u16, "F24"), (0x7Bu16, "F12")]
+    for (code, name) in vk { assert win32_vk_to_name(code) == name }
+}
+
 test "Download temp file names are unique per job" {
     assert download_part_name("en-ru-uk", 0u64) == "en-ru-uk.0.gz.part"
     assert download_part_name("en-ru-uk", 1u64) != download_part_name("en-ru-uk", 0u64)

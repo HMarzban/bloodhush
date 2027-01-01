@@ -902,7 +902,8 @@ pub fn LedeController.next_poll_timeout_ms(ctrl: LedeController, now_ms: u64) ->
         || ctrl.fsm.active_keys.len() > 0u64 {
         return 100u32
     }
-    if !(perm_is_resolved(ctrl.permissions.microphone)
+    // The Linux host wakes the loop when the desktop has answered
+    if !is_linux(ctrl.platform) && !(perm_is_resolved(ctrl.permissions.microphone)
         && perm_is_resolved(ctrl.permissions.accessibility)
         && perm_is_resolved(ctrl.permissions.input_monitoring)) {
         if ctrl.last_perm_poll_ms == 0u64 {
@@ -1115,6 +1116,8 @@ priv fn take_permissions(mut ctrl: LedeController, next: core_protocol.Permissio
     ctrl.permissions = next
     ctrl.perm_unchanged_polls = 0u32
     emit_notif<core_protocol.PermissionsSnapshot>("permissions.changed", next)
+    // On Linux the only permission is for pasting, and the keys do not wait for it
+    if is_linux(ctrl.platform) { return }
     if !perm_is_resolved(before.accessibility) && perm_is_resolved(next.accessibility)
         || !perm_is_resolved(before.input_monitoring) && perm_is_resolved(next.input_monitoring) {
         ctrl.rearm_keys = true
@@ -3452,9 +3455,18 @@ priv fn perm_poll_interval_ms(unchanged_polls: u32) -> u64 {
     }
 }
 
+priv fn is_linux(platform: core_protocol.Platform) -> bool {
+    platform is core_protocol.Platform.LinuxX11 || platform is core_protocol.Platform.LinuxWayland
+}
+
 /// Live permission auto-detection (zero restart) with exponential backoff (1s -> 2s -> 4s -> 8s -> 15s -> 30s)
-/// while microphone, accessibility, or inputMonitoring is not yet granted/not_required.
+/// while microphone, accessibility, or inputMonitoring is not yet granted/not_required. Linux needs no backoff: reading is
+/// free there, the desktop tells a while after the start that it has a question at all, and the host wakes the loop.
 priv fn tick_permissions(mut ctrl: LedeController, now_ms: u64) needs { DesktopHost } {
+    if is_linux(ctrl.platform) {
+        recheck_permissions_now(mut ctrl)
+        return
+    }
     if perm_is_resolved(ctrl.permissions.microphone)
         && perm_is_resolved(ctrl.permissions.accessibility)
         && perm_is_resolved(ctrl.permissions.input_monitoring) {
