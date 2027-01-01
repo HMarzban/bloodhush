@@ -274,7 +274,7 @@ jobs:
           **macOS:** replace the app in Applications. macOS treats it as a new app: if the key or pasting stops working, remove Bloodhush from Accessibility and Input Monitoring in Privacy & Security and allow it again.
 
           ### Checksums
-          `shasum -a 256 -c SHA256SUMS.txt --ignore-missing`
+          Mac and Linux: `shasum -a 256 -c SHA256SUMS.txt --ignore-missing`. Windows: the [Windows guide](https://github.com/HMarzban/bloodhush/blob/main/docs/windows.md) has the line for PowerShell.
 
           Bloodhush is an independent project, not made or endorsed by Telegram, the authors of TinyASR or the makers of Blood.
           EOF
