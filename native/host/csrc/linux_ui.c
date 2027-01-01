@@ -26,6 +26,9 @@ bool lede_internal_ui_file(const char *ui_dir, const char *uri, char *path_out, 
 char *lede_internal_drop_script(const char *uri_list, size_t len); /* NULL: no recording among them */
 void lede_internal_free(char *text);
 void lede_internal_studio_closed(void);
+/* The theme and colour of the Studio's page, "light rgb(245, 245, 247)", kept from one start to the next */
+bool lede_internal_ground_last(char *out, size_t out_len);
+void lede_internal_ground_keep(const char *ground);
 const uint8_t *lede_internal_icon(int32_t index, size_t *len_out);
 
 /* ---- The libraries, loaded when the first window is wanted ---- */
@@ -285,11 +288,13 @@ static const char LEDE_BOOT_STUDIO[] =
     "document.addEventListener('DOMContentLoaded', function () {"
     "  var last = '';"
     "  function ground() {"
-    "    var c = getComputedStyle(document.body).backgroundColor;"
+    "    var c = document.documentElement.dataset.theme + ' ' + getComputedStyle(document.body).backgroundColor;"
     "    if (c !== last) window.webkit.messageHandlers.bloodhushGround.postMessage(last = c);"
     "  }"
-    "  new MutationObserver(ground).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });"
-    "  ground();"
+    "  setTimeout(function () {" /* by now the page knows its settings */
+    "    new MutationObserver(ground).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });"
+    "    ground();"
+    "  }, 150);"
     "}, { once: true });";
 
 static void lede_on_message(WebKitUserContentManager *manager, WebKitJavascriptResult *result, gpointer data) {
@@ -301,11 +306,14 @@ static void lede_on_message(WebKitUserContentManager *manager, WebKitJavascriptR
 }
 
 /* Dark or light as the desktop says. GTK 3 and WebKitGTK do not read GNOME's switch themselves */
+static bool g_dark;
+
 static void lede_on_scheme(GSettings *desktop, const char *key, gpointer data) {
     (void)data;
     GtkSettings *gtk = G.gtk_settings_get_default();
     char *scheme = G.g_settings_get_string(desktop, key);
-    if (scheme && !strcmp(scheme, "prefer-dark")) G.g_object_set(gtk, "gtk-application-prefer-dark-theme", TRUE, NULL);
+    g_dark = scheme && !strcmp(scheme, "prefer-dark");
+    if (g_dark) G.g_object_set(gtk, "gtk-application-prefer-dark-theme", TRUE, NULL);
     else G.gtk_settings_reset_property(gtk, "gtk-application-prefer-dark-theme");
     G.g_free(scheme);
 }
@@ -325,7 +333,7 @@ static void lede_follow_scheme(void) {
 
 /* The title bar belongs to the desktop. GNOME draws it as light or dark as the whole session and not as the window asks, a
    white bar over a dark page; there it is GTK's header bar, with the same buttons in the same places */
-static GtkCssProvider *g_bar;
+static GtkCssProvider *g_colours; /* of the window and its bar */
 
 static void lede_make_bar(const char *title) {
     const char *desktop = getenv("XDG_CURRENT_DESKTOP");
@@ -335,9 +343,6 @@ static void lede_make_bar(const char *title) {
     G.gtk_header_bar_set_title((GtkHeaderBar *)bar, title);
     G.gtk_header_bar_set_show_close_button((GtkHeaderBar *)bar, TRUE);
     G.gtk_widget_show(bar);
-    g_bar = G.gtk_css_provider_new();
-    G.gtk_style_context_add_provider_for_screen(G.gdk_screen_get_default(), (GtkStyleProvider *)g_bar,
-                                                GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
     G.gtk_window_set_titlebar((GtkWindow *)g_studio.window, bar);
 }
 
@@ -345,17 +350,16 @@ static void lede_make_bar(const char *title) {
 static void lede_set_ground(const GdkRGBA *c) {
     G.webkit_web_view_set_background_color((WebKitWebView *)g_studio.page, c);
     bool dark = 0.3 * c->red + 0.6 * c->green + 0.1 * c->blue < 0.5;
-    if (g_bar) {
-        int ink = dark ? 255 : 0;
-        char *css = G.g_strdup_printf(
-            "#bloodhush-bar { background: rgb(%d,%d,%d); color: rgba(%d,%d,%d,.85); min-height: 38px; padding: 0 8px;"
-            " border: none; box-shadow: none; text-shadow: none; }"
-            "#bloodhush-bar:backdrop { color: rgba(%d,%d,%d,.5); }"
-            "#bloodhush-bar button.titlebutton { color: inherit; }",
-            (int)(c->red * 255 + .5), (int)(c->green * 255 + .5), (int)(c->blue * 255 + .5), ink, ink, ink, ink, ink, ink);
-        G.gtk_css_provider_load_from_data(g_bar, css, -1, NULL);
-        G.g_free(css);
-    }
+    int ink = dark ? 255 : 0;
+    char *css = G.g_strdup_printf(
+        "#bloodhush, #bloodhush-bar { background: rgb(%d,%d,%d); }"
+        "#bloodhush-bar { color: rgba(%d,%d,%d,.85); min-height: 38px; padding: 0 8px;"
+        " border: none; box-shadow: none; text-shadow: none; }"
+        "#bloodhush-bar:backdrop { color: rgba(%d,%d,%d,.5); }"
+        "#bloodhush-bar button.titlebutton { color: inherit; }",
+        (int)(c->red * 255 + .5), (int)(c->green * 255 + .5), (int)(c->blue * 255 + .5), ink, ink, ink, ink, ink, ink);
+    G.gtk_css_provider_load_from_data(g_colours, css, -1, NULL);
+    G.g_free(css);
     GdkWindow *win = lede_xid(&g_studio) ? G.gtk_widget_get_window(g_studio.window) : NULL;
     if (!win) return;
     const char *variant = dark ? "dark" : "light"; /* for the desktops that listen */
@@ -363,11 +367,20 @@ static void lede_set_ground(const GdkRGBA *c) {
                           8, GDK_PROP_MODE_REPLACE, (const guchar *)variant, (gint)strlen(variant));
 }
 
+/* "light rgb(245, 245, 247)": the colour, and the theme when asked for */
+static bool lede_read_ground(const char *text, char theme[32], GdkRGBA *color) {
+    int at = 0;
+    return sscanf(text, "%31[a-z] %n", theme, &at) == 1 && at && G.gdk_rgba_parse(color, text + at) && color->alpha == 1.0;
+}
+
 static void lede_on_ground(WebKitUserContentManager *manager, WebKitJavascriptResult *result, gpointer data) {
     (void)manager; (void)data;
-    char *text = G.jsc_value_to_string(G.webkit_javascript_result_get_js_value(result));
+    char *text = G.jsc_value_to_string(G.webkit_javascript_result_get_js_value(result)), theme[32];
     GdkRGBA c;
-    if (text && G.gdk_rgba_parse(&c, text) && c.alpha == 1.0) lede_set_ground(&c);
+    if (text && lede_read_ground(text, theme, &c)) {
+        lede_set_ground(&c);
+        lede_internal_ground_keep(text);
+    }
     G.g_free(text);
 }
 
@@ -601,13 +614,25 @@ int32_t lede_linux_open_studio(void *queues, const char *ui_dir, int32_t width, 
         G.g_unix_signal_add(SIGINT, lede_on_terminate, NULL);
         G.g_unix_signal_add(SIGHUP, lede_on_terminate, NULL);
 
-        lede_make_page(&g_studio, LEDE_BOOT_STUDIO);
+        /* The window is there before its page: in the page's last colour, or at the very first start in that of the desktop.
+           The page too starts in its last theme, before it has read the settings */
+        char last[64], theme[32];
+        GdkRGBA ground;
+        bool known = lede_internal_ground_last(last, sizeof(last)) && lede_read_ground(last, theme, &ground);
+        char *boot = known ? G.g_strdup_printf("document.documentElement.dataset.theme = '%s';%s", theme, LEDE_BOOT_STUDIO) : NULL;
+        lede_make_page(&g_studio, boot ? boot : LEDE_BOOT_STUDIO);
+        G.g_free(boot);
         G.webkit_web_view_load_uri((WebKitWebView *)g_studio.page, g_studio.uri); /* its process starts while the window is made */
         lede_follow_scheme();
+        if (!known) G.gdk_rgba_parse(&ground, g_dark ? "#0a0a0a" : "#f5f5f7");
 
         GtkWindow *window = (GtkWindow *)(g_studio.window = G.gtk_window_new(GTK_WINDOW_TOPLEVEL));
         if (!title || !title[0]) title = "Bloodhush";
         G.gtk_window_set_title(window, title);
+        G.gtk_widget_set_name(g_studio.window, "bloodhush");
+        g_colours = G.gtk_css_provider_new();
+        G.gtk_style_context_add_provider_for_screen(G.gdk_screen_get_default(), (GtkStyleProvider *)g_colours,
+                                                    GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
         lede_make_bar(title);
         GdkRectangle room = { 0, 0, 1024, 768 };
         GdkMonitor *monitor = lede_monitor();
@@ -625,7 +650,7 @@ int32_t lede_linux_open_studio(void *queues, const char *ui_dir, int32_t width, 
         LEDE_ON(g_studio.page, "drag-data-received", lede_on_drag_data);
         G.gtk_widget_show(g_studio.page);
         G.gtk_widget_realize(g_studio.window);
-        lede_set_ground(&(GdkRGBA){ 0.0392, 0.0392, 0.0392, 1.0 });
+        lede_set_ground(&ground);
         G.g_idle_add(lede_set_icon, NULL);
     }
     lede_present(&g_studio, startup_id);

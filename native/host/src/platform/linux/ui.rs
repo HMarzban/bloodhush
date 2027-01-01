@@ -200,6 +200,26 @@ extern "C" fn lede_internal_studio_closed() {
     tray::window_hidden();
 }
 
+fn ground_file() -> PathBuf {
+    LinuxPlatform::app_cache_dir("app.bloodhush.desktop").join("ground")
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn lede_internal_ground_last(out: *mut c_char, out_len: usize) -> bool {
+    std::fs::read_to_string(ground_file()).is_ok_and(|last| unsafe { write_c_string(last.trim(), out, out_len) } > 0)
+}
+
+/// The next start shows its window in this colour while the page is on its way. Losing it costs a flicker, so no error.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn lede_internal_ground_keep(ground: *const c_char) {
+    let (Some(ground), file) = (unsafe { crate::cstr_to_str(ground) }, ground_file()) else { return };
+    if std::fs::read_to_string(&file).is_ok_and(|last| last == ground) {
+        return;
+    }
+    let _ = file.parent().map(std::fs::create_dir_all);
+    let _ = std::fs::write(&file, ground);
+}
+
 // ---- No window ----
 
 /// What to install, in the words of this distribution.
