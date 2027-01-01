@@ -8,6 +8,12 @@
 ### Changed
 - "At work" is a drawn press instead of a film of a Mac window. Its key can be held by hand, with a pointer, a finger or the space bar: let go, and what was heard until then is printed.
 - One picture for every shared link and for GitHub: the same press, with the name on the paper.
+- "This page on a phone" is no longer among the things nobody has tried.
+
+### Fixed
+- On a phone, what a tapped dot or ring says stands above the towers. Before, it stood below them, often off the screen.
+- On a phone, the press is less tall, so that Safari's bar hides less of its key.
+- An arrow no longer stands alone on the next line, and no line begins with a comma.
 
 ## [1.0.1] - 2027-01-01
 

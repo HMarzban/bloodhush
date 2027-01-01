@@ -27,9 +27,9 @@ window.Press = (host, take, fixed, placed) => { // fixed: sizes of your own inst
     const hx = x0 + post * 2 + 4, hw = x1 - x0 - post * 4 - 8;
     for (const [k, v] of [["--x", hx + pad + "px"], ["--w", hw - pad * 2 + "px"], ["--f", f + "px"], ["--l", l + "px"]]) host.style.setProperty(k, v);
     const high = (text) => { set.textContent = text; told = ""; return max(1, round(set.offsetHeight / l)); }, rows = high(SET.at(-1)[1]), lines = high(TEXT); // as many lines as the words need here
-    const hh = 40 + rows * l + 32, top = 36, rest = top + 22, sheet = rest + hh - 26;
-    const ty = rest + hh + (wide ? 18 : 12), by = ty + l * (wide ? 1.6 : 1.5), foot = round(by + lines * l + (wide ? 26 : 18)), fall = round(by + lines * l / 2 - hh / 2 - rest);
-    return { wide, rim, f, l, x0, x1, post, hx, hw, hh, top, rest, sheet, pad, ty, by, foot, fall, S: wide ? 68 : 38, kx: wide ? 98 : 62, ky: wide ? foot - 6 : foot + 116, h: wide ? foot + 48 : foot + 142 };
+    const hh = 40 + rows * l + (wide ? 32 : 26), top = 36, rest = top + 22, sheet = rest + hh - 26;
+    const ty = rest + hh + (wide ? 18 : 9), by = ty + l * (wide ? 1.6 : 1.5), foot = round(by + lines * l + (wide ? 26 : 15)), fall = round(by + lines * l / 2 - hh / 2 - rest);
+    return { wide, rim, f, l, x0, x1, post, hx, hw, hh, top, rest, sheet, pad, ty, by, foot, fall, S: wide ? 68 : 38, kx: wide ? 98 : 62, ky: wide ? foot - 6 : foot + 100, h: wide ? foot + 48 : foot + 126 };
   };
 
   /* ---- what never moves ---- */

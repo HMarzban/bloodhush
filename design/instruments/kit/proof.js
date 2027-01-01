@@ -23,7 +23,7 @@ window.Proof = (host) => {
     [0,1,"the command key asks for a rewrite once, then forgets about it.","","Bs","dictate.command hotkey triggers one-shot Local Rewrite and resets on commit or cancel","packages/lede_core/src/controller_tests.blood#L1184"],
     [0,1,"on macOS 27.3 you may allow it in some apps only. it understands that, and stops asking.","","Bs","Choose Apps counts as a permission: the listener for the key starts and macOS is not asked again and again","packages/lede_core/src/controller_tests.blood#L2190"],
     [0,1,"a permission that arrives while you talk does not make it miss your finger leaving the key.","","Bs","A permission that comes while the key is held does not start the listener anew before the dictation ends","packages/lede_core/src/controller_tests.blood#L2215"],
-    [0,0,"a keyboard that is not American","the tests compare tables of key numbers. they have no keyboard.","3"],
+    [0,0,"a keyboard that is not American","the tests compare tables of key numbers. they have no keyboard.","2"],
     [1,1,"the key numbers of Windows get the right names.","","B","Win32 virtual-key codes map to canonical DOM names","packages/host_ffi/src/keys_tests.blood#L82"],
     [1,1,"the key numbers of Linux get the right names.","","B","Linux evdev and X11 keycodes map to canonical DOM names","packages/host_ffi/src/keys_tests.blood#L117"],
     [1,2,"Windows: the tests crash. no file yet.","22 of 42 tests finished there, then the program fell over.","3"],
@@ -31,7 +31,7 @@ window.Proof = (host) => {
     [1,2,"Linux: recordings.","wav only.",""],
     [1,2,"Ubuntu 22.04 and Debian 12.","it does not start. their system library is too old for it.",""],
     [1,2,"Linux: tidying up.","the app is killed before a recording is written down, and the copy stays in the cache folder.",""],
-    [1,0,"Linux on a real computer","it ran in a virtual one, with a microphone made of software.","2"],
+    [1,0,"Linux on a real computer","it ran in a virtual one, with a microphone made of software.","1"],
     [1,0,"Linux with KDE.","tried with Xfce and GNOME.",""],
     [1,0,"Linux with Chrome.","tried with Firefox, and not with the one Ubuntu gives you.",""],
     [2,1,"24 disguised addresses, and only those of your own machine pass.","","B","is_loopback_http_url enforces strict http:// ASCII loopback grammar across 24 vectors","packages/core_protocol/src/protocol_tests.blood#L206"],
@@ -123,7 +123,6 @@ window.Proof = (host) => {
     [4,1,"it sleeps until there is something to do, then wakes at once.","","R","headless_pump_wakes_immediately_and_services_cfrunloop_timers","native/host/src/shim.rs#L1872"],
     [4,2,"after an update, macOS takes the permissions back.","to macOS every new version is a stranger, because Apple has not checked it. take Bloodhush off the list and add it again.","1"],
     [4,2,"the first double click.","macOS blocks the app, for the same reason. the steps are below.","2"],
-    [4,0,"this page on a phone","it was drawn for one, and tried in a small window.","1"],
     [4,0,"every button.","a browser presses some of them in a test. nobody has pressed them all.",""],
     [4,0,"a screen reader.","a dictation app should be good at this. we have no record of a try.",""],
     [4,0,"macOS 26.","it was tried on 15 and on 27.",""],
@@ -207,7 +206,7 @@ window.Proof = (host) => {
     [6,1,"nothing at all, handed to the language detector, is handled.","","R","new_lid_and_last_json_wrappers_are_null_safe","native/host/src/shim.rs#L1146"],
     [6,1,"sound comes out in the order it went in.","","R","spsc_audio_ring_fifo_order","native/host/src/shim.rs#L1247"],
     [6,2,"rare names.","of 17 words full of technical names, 7 came out wrong. with the names in your list first, 1.",""],
-    [6,0,"an accent","we measured the accent of one computer voice.","4"],
+    [6,0,"an accent","we measured the accent of one computer voice.","3"],
     [6,0,"a room with other people in it.","our clips were made in perfect silence.",""],
     [6,0,"a whisper.","with this name, we really should know.",""],
     [6,0,"two people at once.","our clips have one voice each.",""],
@@ -284,6 +283,7 @@ window.Proof = (host) => {
 #${host.id} .told{min-height:208px;margin-top:20px}@media(min-width:520px){#${host.id} .told{min-height:158px}}#${host.id} .told p{margin:0;text-wrap:pretty}#${host.id} .told .own{margin-top:8px;overflow-wrap:anywhere}
 #${host.id} .told .own a{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1;overflow:hidden;word-break:break-all}#${host.id} .sky .own a{-webkit-line-clamp:2;word-break:normal}
 #${host.id} .told .is{margin-bottom:6px}
+#${host.id} .tall{display:flex;flex-direction:column}#${host.id} .tall .told{order:-1;min-height:204px;margin:0 0 12px}
 #${host.id} .names{position:relative;height:42px}#${host.id} .names span{position:absolute;white-space:nowrap;line-height:1.45}#${host.id} .names i{display:block;font-style:normal;color:var(--dark)}#${host.id} .names .on{color:var(--white)}
 #${host.id} .known{margin-top:var(--g3)}#${host.id} .sky+.known{margin-top:var(--g4)}#${host.id} ul{margin:12px 0 0;padding:0;list-style:none;display:grid;gap:8px}
 #${host.id} li button{appearance:none;font:inherit;color:var(--dim);background:none;border:0;padding:0;display:grid;grid-template-columns:13px 1fr;gap:12px;text-align:start;cursor:pointer;transition:color var(--answer)}
@@ -302,7 +302,7 @@ window.Proof = (host) => {
   /* ---- where everything stands ---- */
   const plan = (w) => {
     const across = w < 560 ? 4 : 8, sky = w > 840, gap = across === 4 ? 8 : 10, pitch = Math.min(24, Math.floor(((w - gap * (across - 1)) / across - 4) / WIDE)), body = pitch * WIDE + 4, step = (w - body) / (across - 1);
-    rack.classList.toggle("sky", sky);
+    rack.classList.toggle("sky", sky); rack.classList.toggle("tall", across === 4); // two rows of towers fill a phone: what was tapped is said above them
     let y = sky ? 48 : 4; const lines = [];
     for (let i = 0; i < racks.length; i += across) {
       const row = racks.slice(i, i + across), tall = Math.max(...row.map((r) => r.rows)) * pitch + 4; y += tall;

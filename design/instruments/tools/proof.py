@@ -245,7 +245,6 @@ FAILS = [
 
 # ---- nobody tried it, or nobody wrote it down. the same order
 UNKNOWN = [
-    ("win", "* this page on a phone", "it was drawn for one, and tried in a small window.", AGENTS, "phones or desktop Safari"),
     ("other", "* Linux on a real computer", "it ran in a virtual one, with a microphone made of software.", TRIAL, None),
     ("key", "* a keyboard that is not American", "the tests compare tables of key numbers. they have no keyboard.", CODE, None),
     ("hear", "* an accent", "we measured the accent of one computer voice.", RAW, "macOS say"),

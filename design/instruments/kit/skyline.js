@@ -163,7 +163,7 @@
     /* ---- what it says ---- */
     const tell = () => {
       const k = T[over] || own, mine = k === own, few = k.names.length < 4, more = k.names.filter((n) => n !== k.names[0]), first = mine && !few ? name(tongue) : k.names[0], rest = mine ? k.names.filter((n) => n !== first) : more, kinds = k.langs.length - k.names.length;
-      const html = `${mine ? "yours: " : ""}<span class="stamp">${esc(few ? k.names.join(", ") : first)}</span>${few ? "" : ` with ${esc(and(rest))}`}, ${k.mb.toFixed(1)} MB. <span>${kinds > 0 && k.names.length === 1 ? `${k.langs.length} dialects or scripts. ` : ""}${k.old ? "an older version. " : ""}${mine ? "" : touchy ? "tap it to make it yours." : "click to make it yours."}</span>`;
+      const html = `${mine ? "yours: " : ""}<span class="stamp">${esc(few ? k.names.join(", ") : first)}</span>${few ? "" : ` with ${esc(and(rest))},`} ${k.mb.toFixed(1)} MB. <span>${kinds > 0 && k.names.length === 1 ? `${k.langs.length} dialects or scripts. ` : ""}${k.old ? "an older version. " : ""}${mine ? "" : touchy ? "tap it to make it yours." : "click to make it yours."}</span>`;
       if (says.dataset.was !== html) { says.dataset.was = html; says.innerHTML = html; }
       [...$(".sr").children].forEach((o, i) => o.setAttribute("aria-selected", i === own.n));
     };
