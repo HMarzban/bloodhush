@@ -1,0 +1,48 @@
+# Bloodhush on Windows
+
+Bloodhush for Windows is an app with its own window, an icon beside the clock and a key that works in every app. It was tested on Windows 11 in a virtual machine, not on a physical computer. Reports are welcome in the [issues](https://github.com/HMarzban/bloodhush/issues).
+
+## Requirements
+
+- Windows 11, or Windows 10 version 1809 or newer, on an x86_64 computer. On an ARM computer with Windows 11 it runs through the translation that Windows has built in.
+- The Microsoft Edge WebView2 Runtime. Windows 11 has it. If it is missing, Bloodhush says so and names the [page to get it](https://go.microsoft.com/fwlink/p/?LinkId=2124703).
+- A microphone.
+
+## Install
+
+1. Download `bloodhush-windows-x86_64-setup.exe` from the [latest release](https://github.com/HMarzban/bloodhush/releases/latest) and open it. It installs for your user only and asks for no administrator password.
+2. Windows shows **Windows protected your PC**. The app is not signed: a certificate costs money every year, and this project has none. To go on, choose **More info**, then **Run anyway**.
+3. To be sure that the file is the one from the release, compare its checksum with `SHA256SUMS.txt`. In PowerShell:
+
+   ```powershell
+   Get-FileHash .\bloodhush-windows-x86_64-setup.exe
+   ```
+
+Without an installer: download `bloodhush-windows-x86_64.zip`, right-click it, choose **Properties**, tick **Unblock**, unpack it and open `bloodhush.exe`. Keep the files together.
+
+## Dictate
+
+1. Open **Languages** and download a language.
+2. Click into the app where the text should go.
+3. Hold the right **Ctrl** key, speak, and let go. Bloodhush types the text there.
+
+Another key: **Settings**, **Shortcut**. Right Alt is not a good choice on many keyboards, because it types characters such as @ and €.
+
+The **Close** button of the window only hides it. The icon beside the clock opens it again and has **Quit**. Windows may keep the icon behind the arrow **^**. Drag it out to always see it.
+
+## When something does not work
+
+- **No sound arrives.** Open Windows **Settings**, **Privacy & security**, **Microphone**. Switch on **Microphone access** and **Let desktop apps access your microphone**.
+- **The text does not appear in an app that runs as administrator.** Windows lets no other app type there. Bloodhush puts the text on the clipboard, and you press Ctrl+V.
+
+## In a terminal
+
+`bloodhush --help` lists what the app can do without a window, for example `bloodhush --transcribe recording.wav`. The commands are on the page [Command line](command-line.md). The app is in `%LOCALAPPDATA%\Programs\Bloodhush`.
+
+## Data
+
+Settings, languages and the history of your texts are in `%LOCALAPPDATA%\app.bloodhush.desktop`. Nothing is sent anywhere.
+
+## Remove
+
+Windows **Settings**, **Apps**, **Installed apps**, **Bloodhush**, **Uninstall**. It asks whether your texts, settings and languages should go too. If you used the zip, press **Quit** in the menu of the icon and delete the folder, then the folder named under [Data](#data).

@@ -148,7 +148,7 @@ try {
     $Told = Wait-For { [Win]::Seen($Window) -or [Win]::Seen([Win]::Find($Id, "BloodhushDisplay")) } 5000
     Start-Sleep -Milliseconds 700
     Save-Picture "toggle-while-closed"
-    Write-Host "      the key $(if ($Told) { 'says' } else { 'does not say' }) what is missing while the window is closed"
+    Check "without a language the key says so, also while the window is closed" $Told
     Run $Com "--toggle" | Out-Null
     [Win]::PostMessage($Window, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
     Wait-For { -not [Win]::IsWindowVisible($Window) } | Out-Null

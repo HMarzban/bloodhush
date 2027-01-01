@@ -3,8 +3,9 @@
 use core::ffi::c_char;
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 
-use windows::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, HWND, LPARAM, WIN32_ERROR};
+use windows::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, HWND, LPARAM, WIN32_ERROR, WPARAM};
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::System::Registry::{
@@ -12,17 +13,20 @@ use windows::Win32::System::Registry::{
     RegSetKeyValueW,
 };
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
+use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
+use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
     FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FileOpenDialog, FileSaveDialog,
     IFileOpenDialog, IFileSaveDialog, IShellItem, SIGDN_FILESYSPATH, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, SW_SHOWNORMAL,
+    EnumChildWindows, EnumThreadWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, IDCANCEL, PostMessageW,
+    SW_SHOWNORMAL, WM_COMMAND,
 };
-use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
+use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, Result, w};
 
 use crate::{
     LEDE_ERR_BUF_TOO_SMALL, LEDE_ERR_INTERNAL, LEDE_ERR_INVALID_ARG, LEDE_ERR_IO, LEDE_LOGIN_ENABLED,
@@ -255,8 +259,39 @@ fn pattern(extensions: &str) -> String {
         .join(";")
 }
 
-pub fn pick_files(owner: Option<HWND>, extensions: &str, many: bool) -> windows::core::Result<Vec<String>> {
-    unsafe {
+/// The thread of the file dialog that is open, or 0.
+static DIALOG_THREAD: AtomicU32 = AtomicU32::new(0);
+
+/// A file dialog runs on a thread of its own. So it can be closed when Windows shuts down while the thread of the windows
+/// waits for the main thread, and the main thread for the dialog.
+fn with_dialog<T: Send>(owner: Option<HWND>, show: impl FnOnce(Option<HWND>) -> Result<T> + Send) -> Result<T> {
+    let owner = owner.map(|w| w.0 as usize);
+    let work = move || unsafe {
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        OleInitialize(None)?;
+        DIALOG_THREAD.store(GetCurrentThreadId(), Ordering::Release);
+        let chosen = show(owner.map(|w| HWND(w as *mut _)));
+        DIALOG_THREAD.store(0, Ordering::Release);
+        OleUninitialize();
+        chosen
+    };
+    std::thread::scope(|s| s.spawn(work).join()).unwrap_or_else(|_| Err(windows::core::Error::empty()))
+}
+
+/// Presses Cancel in the open file dialog, and in the question that stands before it.
+pub fn cancel_dialog() {
+    unsafe extern "system" fn cancel(window: HWND, _: LPARAM) -> BOOL {
+        let _ = unsafe { PostMessageW(Some(window), WM_COMMAND, WPARAM(IDCANCEL.0 as usize), LPARAM(0)) };
+        true.into()
+    }
+    let thread = DIALOG_THREAD.load(Ordering::Acquire);
+    if thread != 0 {
+        let _ = unsafe { EnumThreadWindows(thread, Some(cancel), LPARAM(0)) };
+    }
+}
+
+pub fn pick_files(owner: Option<HWND>, extensions: &str, many: bool) -> Result<Vec<String>> {
+    with_dialog(owner, |owner| unsafe {
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
         let mut options = dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST;
         if many {
@@ -272,11 +307,11 @@ pub fn pick_files(owner: Option<HWND>, extensions: &str, many: bool) -> windows:
         }
         let items = dialog.GetResults()?;
         (0..items.GetCount()?).filter_map(|i| items.GetItemAt(i).map(|item| path_of(&item)).transpose()).collect()
-    }
+    })
 }
 
-pub fn pick_target(owner: Option<HWND>, name: &str) -> windows::core::Result<Option<String>> {
-    unsafe {
+pub fn pick_target(owner: Option<HWND>, name: &str) -> Result<Option<String>> {
+    with_dialog(owner, |owner| unsafe {
         let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?;
         dialog.SetOptions(dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT)?;
         dialog.SetFileName(&HSTRING::from(name))?;
@@ -289,7 +324,7 @@ pub fn pick_target(owner: Option<HWND>, name: &str) -> windows::core::Result<Opt
             return Ok(None);
         }
         Ok(path_of(&dialog.GetResult()?))
-    }
+    })
 }
 
 pub fn write_paths(paths: &[String], out: *mut c_char, out_len: usize, needed_out: *mut usize) -> i32 {

@@ -299,8 +299,7 @@ impl PlatformOps for WindowsPlatform {
         if out.is_null() || out_len == 0 {
             return LEDE_ERR_INVALID_ARG;
         }
-        let types = filter_ext.to_owned();
-        match ui::call(move |ui| shell::pick_files(ui.studio_window(), &types, allow_multiple)) {
+        match ui::studio_window().map(|owner| shell::pick_files(owner, filter_ext, allow_multiple)) {
             Some(Ok(paths)) => shell::write_paths(&paths, out, out_len, needed_out),
             Some(Err(_)) => LEDE_ERR_INTERNAL,
             None => LEDE_ERR_UNSUPPORTED,
@@ -311,8 +310,7 @@ impl PlatformOps for WindowsPlatform {
         if out.is_null() || out_len == 0 {
             return LEDE_ERR_INVALID_ARG;
         }
-        let name = default_name.to_owned();
-        match ui::call(move |ui| shell::pick_target(ui.studio_window(), &name)) {
+        match ui::studio_window().map(|owner| shell::pick_target(owner, default_name)) {
             Some(Ok(path)) => shell::write_path(path.as_deref(), out, out_len),
             Some(Err(_)) => LEDE_ERR_INTERNAL,
             None => LEDE_ERR_UNSUPPORTED,

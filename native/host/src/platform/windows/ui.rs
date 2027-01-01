@@ -9,9 +9,9 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
-use std::sync::{Condvar, Mutex, mpsc};
+use std::sync::{Mutex, mpsc};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{CreateCoreWebView2CompositionControllerCompletedHandler, CreateCoreWebView2ControllerCompletedHandler};
@@ -43,7 +43,7 @@ use super::tray::{self, Tray};
 use super::web::{self, Kind, Page};
 use super::{control, keys, shell};
 use crate::shim::{lede_internal_bump_active_app_gen, lede_internal_push_ipc, lede_internal_push_tray_cmd};
-use crate::{LEDE_ERR_INTERNAL, LEDE_ERR_UNSUPPORTED, LEDE_OK, LEDE_TRAY_CMD_QUIT, push_json_str};
+use crate::{LEDE_ERR_INTERNAL, LEDE_ERR_UNSUPPORTED, LEDE_OK, LEDE_TRAY_CMD_END, LEDE_TRAY_CMD_QUIT, push_json_str};
 
 const RUN_JOBS: u32 = WM_APP + 1;
 const TIMER_REVEAL: usize = 1;
@@ -67,7 +67,7 @@ static JOBS: Mutex<VecDeque<Job>> = Mutex::new(VecDeque::new());
 static ROOT: AtomicIsize = AtomicIsize::new(0);
 static THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 /// Set when the main thread has saved everything, for a Windows that waits to shut down.
-static SAVED: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+static SAVED: AtomicBool = AtomicBool::new(false);
 /// Windows sends the same news several times. One look is enough.
 static LOOK_AGAIN: AtomicBool = AtomicBool::new(false);
 static SCREEN_CHANGED: AtomicBool = AtomicBool::new(false);
@@ -262,9 +262,7 @@ pub fn start(queues: usize, pages: &Path) -> bool {
     if thread.as_ref().is_some_and(|t| !t.is_finished()) {
         return true;
     }
-    if let Ok(mut saved) = SAVED.0.lock() {
-        *saved = false;
-    }
+    SAVED.store(false, Ordering::Release);
     let pages = pages.to_owned();
     let (ready, wait) = mpsc::channel();
     let Ok(handle) = std::thread::Builder::new().name("windows".into()).spawn(move || run(queues, &pages, ready)) else {
@@ -293,6 +291,12 @@ pub fn post(job: impl FnOnce(&Rc<Ui>) + Send + 'static) -> bool {
     true
 }
 
+/// The window of the Studio while it is open, for a dialog that belongs to it.
+pub fn studio_window() -> Option<Option<HWND>> {
+    let window = call(|ui| ui.studio.get().filter(|&w| unsafe { IsWindowVisible(w) }.as_bool()).map(|w| w.0 as isize))?;
+    Some(window.map(|w| HWND(w as *mut _)))
+}
+
 pub fn call<R: Send + 'static>(job: impl FnOnce(&Rc<Ui>) -> R + Send + 'static) -> Option<R> {
     let (tx, rx) = mpsc::channel();
     post(move |ui| {
@@ -302,10 +306,7 @@ pub fn call<R: Send + 'static>(job: impl FnOnce(&Rc<Ui>) -> R + Send + 'static) 
 }
 
 pub fn stop() {
-    if let Ok(mut saved) = SAVED.0.lock() {
-        *saved = true;
-        SAVED.1.notify_all();
-    }
+    SAVED.store(true, Ordering::Release);
     let Ok(mut thread) = THREAD.lock() else { return };
     let Some(handle) = thread.take() else { return };
     post(|ui| ui.close());
@@ -429,6 +430,19 @@ fn run(queues: usize, pages: &Path, ready: mpsc::Sender<bool>) {
         if ole {
             OleUninitialize();
         }
+    }
+}
+
+/// At the end of the session, for four seconds at most. This thread goes on answering the others meanwhile: a file dialog
+/// cannot close without the window it belongs to, and the main thread waits for that dialog.
+fn wait_until_saved() {
+    let start = Instant::now();
+    while !SAVED.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(4) {
+        unsafe {
+            MsgWaitForMultipleObjectsEx(None, 20, QS_SENDMESSAGE | QS_POSTMESSAGE, MWMO_NONE);
+            let _ = PeekMessageW(&mut MSG::default(), None, 0, 0, PM_NOREMOVE);
+        }
+        run_jobs();
     }
 }
 
@@ -821,10 +835,6 @@ impl Ui {
         LEDE_OK
     }
 
-    pub fn studio_window(&self) -> Option<HWND> {
-        self.studio.get().filter(|&w| unsafe { IsWindowVisible(w) }.as_bool())
-    }
-
     /* ---- The floating display ---- */
 
     pub fn open_hud(self: &Rc<Self>, ask: (i32, i32, i32, i32)) -> i32 {
@@ -1161,12 +1171,12 @@ unsafe extern "system" fn root_proc(window: HWND, msg: u32, wparam: WPARAM, lpar
                 post(Ui::look_again);
             }
         }
+        // The main thread may wait for a file dialog. It is closed now, because in the next message this thread waits itself.
+        WM_QUERYENDSESSION => shell::cancel_dialog(),
         WM_ENDSESSION if wparam.0 != 0 => {
             // Windows ends the process when this returns. A running dictation is saved by the main thread.
-            with_ui(|ui| ui.push_command(LEDE_TRAY_CMD_QUIT));
-            if let Ok(saved) = SAVED.0.lock() {
-                let _ = SAVED.1.wait_timeout_while(saved, Duration::from_secs(4), |saved| !*saved);
-            }
+            with_ui(|ui| ui.push_command(LEDE_TRAY_CMD_END));
+            wait_until_saved();
             return LRESULT(0);
         }
         _ if msg == NEW_EXPLORER.with(|m| *m) => {
