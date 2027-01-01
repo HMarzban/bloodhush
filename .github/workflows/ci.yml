@@ -423,6 +423,15 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Keep the pictures
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: pictures-windows-x86_64
+          path: out/shots
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Build lede_core Windows cdylib escape hatch
         shell: pwsh
         run: |
