@@ -640,6 +640,7 @@ export function createInitialState() {
       micDevices: [
         { id: "default", name: "System Default Microphone", isDefault: true, isBluetooth: false },
       ],
+      noMicrophone: false,
       systemAudioSupported: true,
       systemAudioEnabled: false,
     },

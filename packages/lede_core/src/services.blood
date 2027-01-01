@@ -896,6 +896,7 @@ pub service FakeHostCtrl {
     fn push_pcm_samples(samples: [f32])
     fn set_audio_levels(move levels: AudioLevels)
     fn set_audio_start_fail(err: Option<HostError>)
+    fn set_mic_devices(devices: [core_protocol.MicDevice])
     fn set_audio_start_resolved_id(id: Option<str>)
     fn last_audio_policy() -> core_protocol.MicPolicy
     fn set_audio_capture_state(state_code: i32)
@@ -976,6 +977,10 @@ pub layer DesktopHost.Fake: DesktopHost, FakeHostCtrl {
 
     fn set_audio_levels(move levels: AudioLevels) {
         state.with_mutex { mut st => st.levels = levels.clone() }
+    }
+
+    fn set_mic_devices(devices: [core_protocol.MicDevice]) {
+        state.with_mutex { mut st => st.mic_devices = devices.to_vec() }
     }
 
     fn set_audio_start_fail(err: Option<HostError>) {

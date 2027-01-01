@@ -783,9 +783,20 @@ priv fn serve_events(
     let quit_rc = host_ffi.LiveShimCtrl.pump_events(timeout_ms)
     let quit_wanted = quit_rc != 0i32
 
-    // Commands of the tray, of the desktop's own shortcut and of a second start
+    let cmds: Vec<host_ffi.TrayCommand> = []
     while true {
         let .Some(cmd) = host_ffi.LiveShimCtrl.poll_tray_cmd() else { break }
+        cmds.push(cmd)
+    }
+    // Log-out, shutdown, or the window system is gone. Before all else, since the process is killed seconds later, and
+    // without a window: on Windows its thread waits for this
+    if quit_rc < 0i32 || cmds.any({ c => c.id == host_ffi.LEDE_TRAY_CMD_END }) {
+        ctrl.end_now(std.sys.Clock.now() / 1_000_000u64)
+        return .None
+    }
+
+    // Commands of the tray, of the desktop's own shortcut and of a second start
+    for cmd in cmds {
         let now_ms = std.sys.Clock.now() / 1_000_000u64
         match cmd.id {
             host_ffi.LEDE_TRAY_CMD_QUIT => quit_wanted = true
@@ -807,7 +818,7 @@ priv fn serve_events(
         // Refused: show why, and the text that would be lost
         let _ = host_ffi.LiveShimCtrl.show_studio(true)
     }
-    if quit_rc < 0i32 || ctrl.quit_requested { return .None }
+    if ctrl.quit_requested { return .None }
     .Some(rpc_count)
 }
 

@@ -45,6 +45,7 @@ pub const LEDE_TRAY_CMD_TOGGLE_HUD: u32 = 3;
 pub const LEDE_TRAY_CMD_QUIT: u32 = 4;
 pub const LEDE_TRAY_CMD_DICTATE_DOWN: u32 = 5;
 pub const LEDE_TRAY_CMD_DICTATE_UP: u32 = 6;
+pub const LEDE_TRAY_CMD_END: u32 = 7;
 
 /* ---- Who listens for the dictation key ---- */
 pub const LEDE_KEYS_NONE: i32 = 0;

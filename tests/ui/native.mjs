@@ -266,6 +266,28 @@ async function person() {
     await d.kill();
   }
 
+  /* The floating display is a page of its own: the app tells it of the dialog */
+  {
+    const d = await app("dialog", "windows", { platform: "windows", keyMode: "raw", hudVisible: true, hold: ["dictation.stop"] });
+    const page = await d.open("/hud.html", { width: 560, height: 180 });
+    await page.clock.install();
+    const ask = () => page.evaluate(() => {
+      window.ended = undefined;
+      window.__LEDE_IPC__.rpc("dictation.stop", { commit: true }).then(() => { window.ended = "answered"; }, (e) => { window.ended = e.message; });
+    });
+    await page.tell("app.file_dialog", { open: true });
+    await ask();
+    await page.clock.runFor(120_000);
+    check("a click in the display waits while a file dialog is open", (await page.evaluate(() => window.ended)) === undefined, await page.evaluate(() => window.ended));
+    await page.tell("app.file_dialog", { open: false });
+    await d.release();
+    check("and counts afterwards", (await page.evaluate(() => window.ended)) === "answered");
+    await ask();
+    await page.clock.runFor(16_000);
+    check("then the app must answer in time again", /did not answer in time/.test(await page.evaluate(() => window.ended)), await page.evaluate(() => window.ended));
+    await d.kill();
+  }
+
   /* The window gives its page the theme it had last. The page must not paint another one until it knows its settings */
   for (const [theme, last] of [["light", "light"], ["system", "light"], ["oled", "oled"]]) for (const path of ["/index.html", "/hud.html"]) {
     const t = await app("theme", "linux", { platform: "linux_x11", keyMode: "raw", ui: { preset: "notch-island", theme, hudShowLivePreview: true }, hold: ["state.getSnapshot"] });
@@ -356,6 +378,30 @@ async function rest() {
   await progress("en", "installed");
   check("the language is", await has(guide, "English is ready. It works without the internet."), await text(guide));
   await d.kill();
+
+  /* A recording that a log-out cut off, with and without text */
+  const u = await app("cut off", "linux", { platform: "linux_x11", keyMode: "raw", history: [
+    { ...spoken, id: "tr-9", source: "file", cleanedText: "", rawText: "", unfinishedFile: "not begun <b>.wav" }, { ...spoken, id: "tr-8", source: "file", cleanedText: "the first half", unfinishedFile: "a talk.wav" }, spoken,
+  ] });
+  const cut = await u.open();
+  await go(cut, "history");
+  const rows = await cut.locator(".history-row").allInnerTexts();
+  check("History marks a recording that was cut off", /not begun <b>.wav/.test(rows[0]) && /Not finished/.test(rows[0]) && /the first half/.test(rows[1]) && /Not finished/.test(rows[1]) && !/Not finished/.test(rows[2]), rows.join(" | "));
+  check("and says what to do", await has(cut, "Add the recording again to get all of its text."));
+  check("no error there", u.problems.length === 0, u.problems.join(" | "));
+  await u.kill();
+
+  /* No microphone, and then one */
+  const m = await app("no microphone", "windows", { platform: "windows", keyMode: "raw", onboardingCompleted: false, permissions: { ...none, microphone: "granted" }, audio: { selectedMicId: "default", effectiveMicId: "default", micDevices: [], noMicrophone: true } });
+  const silent = await m.open();
+  check("the guide says that there is no microphone", (await has(silent, "No microphone found. Connect one.")) && !/Granted/.test(await text(silent)), await text(silent));
+  await silent.locator('#onboarding-root [data-action="refresh-mics"]').click();
+  await silent.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await silent.waitForTimeout(50);
+  check("and looks again when asked, and when the person comes back", m.called("audio.refreshMics").length === 2, String(m.called("audio.refreshMics").length));
+  await silent.tell("audio.devices_changed", { micDevices: [{ id: "usb", name: "USB Microphone", isDefault: true }], noMicrophone: false });
+  check("one that is connected is enough", (await has(silent, "Granted")) && !/No microphone found/.test(await text(silent)));
+  await m.kill();
 
   /* What the host can change while the window is open, and the sounds */
   const a = await app("sounds", "linux", { platform: "linux_x11", keyMode: "raw" });

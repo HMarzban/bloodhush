@@ -464,6 +464,8 @@ pub struct TranscriptRecord {
     pub injected: bool = false
     pub segments: Vec<TranscriptSegment> = []
     pub words: Vec<WordTimestamp> = []
+    /// The name of a recording that the system cut off when it ended the app: the text is what there was until then.
+    @std.Json(omit_empty: true) pub unfinished_file: Option<str> = .None
 }
 
 @derive(std.Json, Eq, Show)
@@ -571,6 +573,8 @@ pub struct AudioSnapshot {
     pub effective_mic_id: str = "default"
     pub mic_policy: MicPolicy = MicPolicy.PreferNonBluetooth
     pub mic_devices: Vec<MicDevice> = []
+    /// The system was asked and knows no microphone. An empty list alone may only mean that nobody asked yet.
+    pub no_microphone: bool = false
     pub system_audio_supported: bool = false
     pub system_audio_enabled: bool = false
 }

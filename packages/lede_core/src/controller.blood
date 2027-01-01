@@ -57,6 +57,13 @@ pub struct DictationFinalEvent {
 @derive(std.Json, Eq, Show)
 pub struct DevicesChangedEvent {
     @std.Json(rename_all: "camelCase") pub mic_devices: Vec<core_protocol.MicDevice>
+    pub no_microphone: bool = false
+}
+
+/// A file dialog of the system opens or has closed. The app answers nobody in between, and the other page cannot know why.
+@derive(std.Json, Eq, Copy, Show)
+pub struct FileDialogEvent {
+    pub open: bool
 }
 
 @derive(std.Json, Eq, Copy, Show)
@@ -834,9 +841,11 @@ pub fn LedeController.refresh_mics(mut ctrl: LedeController) needs { DesktopHost
     // A wait on the main thread could tear a hole into the recording
     if ctrl.dictating { return }
     let found = DesktopHost.list_audio_devices()
-    if found == ctrl.audio.mic_devices { return }
+    let none = found.len() == 0u64
+    if found == ctrl.audio.mic_devices && none == ctrl.audio.no_microphone { return }
     ctrl.audio.mic_devices = found.clone()
-    emit_notif<DevicesChangedEvent>("audio.devices_changed", DevicesChangedEvent { mic_devices: found })
+    ctrl.audio.no_microphone = none
+    emit_notif<DevicesChangedEvent>("audio.devices_changed", DevicesChangedEvent { mic_devices: found, no_microphone: none })
 }
 
 /// Models load on the main thread (about 90 ms), so they wait until the window has asked for its first
@@ -932,14 +941,52 @@ pub fn LedeController.request_quit(
         ctrl.quit_refused_ms = .Some(now_ms)
         return false
     }
+    // On the Mac a refusal stops a log-out and the dictation goes on. Elsewhere nobody may ask again, so its text comes first
+    if !(ctrl.platform is core_protocol.Platform.Macos) && !save_running_dictation(mut ctrl, now_ms) {
+        return refuse_quit(mut ctrl, NOT_SAVED_QUIT, now_ms)
+    }
     let recording = for job in ctrl.file_jobs { if !job.cancelled { break true } } else { false }
     if recording && !ctrl.quit_told_files {
         ctrl.quit_told_files = true
         return refuse_quit(mut ctrl, "a recording is still being transcribed. Quit again to stop it.", now_ms)
     }
-    let unsaved = ctrl.dictating || ctrl.pending_rewrite is .Some(_)
     ctrl.quit_requested = true
-    if !unsaved { return true }
+    if save_running_dictation(mut ctrl, now_ms) { return true }
+    refuse_quit(mut ctrl, NOT_SAVED_QUIT, now_ms)
+}
+
+/// The system ends the app: log-out, shutdown, SIGTERM. That is no question, and seconds later the process is killed. So
+/// this saves what it can and never says no. A recording that is not finished goes to History with the text so far.
+pub fn LedeController.end_now(
+    mut ctrl: LedeController,
+    now_ms: u64,
+) needs { std.sys.Fs, std.sys.Clock, DesktopHost, AsrEngine } {
+    let _ = save_running_dictation(mut ctrl, now_ms)
+    ctrl.quit_requested = true
+    for job in std.mem.replace(mut ctrl.file_jobs, []) {
+        if job.handle is .Some(h) { AsrEngine.file_cancel(h) }
+        if !job.cancelled {
+            let prof = core_context.match_profile(ctrl.store.settings.profiles.view_of(), "", "", "", .Some(job.profile_id.clone()))
+            let rec = file_record(mut ctrl, job, prof, now_ms)
+            rec.unfinished_file = .Some(core_protocol.file_name_of(job.path))
+            // On a full disk there is nobody left to tell
+            let _ = try { ctrl.store.append_transcript(move rec)?; true } catch {
+                core_store.StoreError.Io { .. } | core_store.StoreError.CorruptData { .. } | core_store.StoreError.NotFound { .. } => false
+            }
+        }
+        DesktopHost.cleanup_upload(job.path)
+    }
+}
+
+/// Ends a running dictation as with Stop and puts its text into History, but into no other app. False when that failed.
+priv fn save_running_dictation(
+    mut ctrl: LedeController,
+    now_ms: u64,
+) -> bool needs { std.sys.Fs, std.sys.Clock, DesktopHost, AsrEngine } {
+    if !ctrl.dictating && ctrl.pending_rewrite is .None { return true }
+    let quitting = ctrl.quit_requested
+    ctrl.quit_requested = true
+    defer ctrl.quit_requested = quitting
     ctrl.dictation.last_error = .None
     if ctrl.dictating {
         let _ = stop_dictation_internal(mut ctrl, true, false, now_ms)
@@ -947,9 +994,10 @@ pub fn LedeController.request_quit(
     if std.mem.replace(mut ctrl.pending_rewrite, .None) is .Some(pending) {
         commit_pending_rewrite(mut ctrl, pending, move pending.cleaned_fallback.clone(), now_ms)
     }
-    if ctrl.dictation.last_error is .None { return true }
-    refuse_quit(mut ctrl, "the last dictation is not saved. Copy its text, then quit again.", now_ms)
+    ctrl.dictation.last_error is .None
 }
+
+const NOT_SAVED_QUIT: str = "the last dictation is not saved. Copy its text, then quit again."
 
 const QUIT_AGAIN_MS: u64 = 2_000u64
 
@@ -1637,6 +1685,11 @@ priv fn start_dictation_internal(
         ctrl.meeting_mode = false
         ctrl.fsm.reset_session()
         recheck_permissions_now(mut ctrl)
+        ctrl.refresh_mics()
+        if ctrl.audio.no_microphone {
+            emit_dictation_error(mut ctrl, "NO_INPUT_DEVICE", "No microphone found. Connect one.", .None)
+            return ""
+        }
         emit_dictation_error(
             mut ctrl,
             "MIC_START_FAILED",
@@ -3052,7 +3105,9 @@ priv fn dispatch_rpc(
         "file.pickAndEnqueue" => {
             let lang = j_str(params, "lang") ?? ctrl.dictation.active_lang_setting.clone()
             let prof_id = j_str(params, "profileId") ?? "raw"
+            emit_notif<FileDialogEvent>("app.file_dialog", FileDialogEvent { open: true })
             let picked = DesktopHost.open_audio_dialog(true)
+            emit_notif<FileDialogEvent>("app.file_dialog", FileDialogEvent { open: false })
             let (ids, paths, cancelled): (Vec<str>, Vec<str>, bool) = if picked.len() == 0u64 {
                 ([], [], true)
             } else {
@@ -3155,7 +3210,10 @@ priv fn dispatch_rpc(
             let ob = new_obj()
             if save_dialog {
                 let default_name = "${tid}.${export_format_ext(fmt)}"
-                match DesktopHost.save_file_dialog(default_name) {
+                emit_notif<FileDialogEvent>("app.file_dialog", FileDialogEvent { open: true })
+                let answer = DesktopHost.save_file_dialog(default_name)
+                emit_notif<FileDialogEvent>("app.file_dialog", FileDialogEvent { open: false })
+                match answer {
                     .Some(chosen) => {
                         if chosen != "" {
                             let written = ctrl.store.export_transcript_file(tid, fmt, chosen) catch {
@@ -3601,8 +3659,16 @@ pub fn LedeController.toggle_dictation(
         let _ = stop_dictation_internal(mut ctrl, true, false, now_ms)
     } else if ctrl.pending_rewrite is .None {
         ctrl.fsm.reset_session()
-        let _ = start_dictation_internal(mut ctrl, "mic", .None, now_ms)
+        start_by_key(mut ctrl, now_ms)
     }
+}
+
+/// A start without a page in front. When it fails and the floating display is not there to say so, nothing would be seen at
+/// all: then the Studio comes to the front with the reason. Not on the Mac, whose menu bar item shows the error.
+priv fn start_by_key(mut ctrl: LedeController, now_ms: u64) needs { DesktopHost, AsrEngine } {
+    let started = start_dictation_internal(mut ctrl, "mic", .None, now_ms) != ""
+    if started || ctrl.hud_visible || ctrl.platform is core_protocol.Platform.Macos { return }
+    DesktopHost.open_studio("/dictate")
 }
 
 priv fn tick_key_events(
@@ -3641,9 +3707,7 @@ priv fn run_key_action(
                 emit_notif<core_protocol.ConflictReport>("shortcut.conflict_report", report)
             }
         }
-        core_shortcuts.FsmAction.StartDictation { .. } => {
-            let _ = start_dictation_internal(mut ctrl, "mic", .None, now_ms)
-        }
+        core_shortcuts.FsmAction.StartDictation { .. } => start_by_key(mut ctrl, now_ms)
         core_shortcuts.FsmAction.CommitDictation { send_return } => {
             let _ = stop_dictation_internal(mut ctrl, true, send_return, now_ms)
         }
@@ -3679,8 +3743,9 @@ priv fn handle_hotkey_action(
             emit_notif<UiPrefsChangedEvent>("ui.preferences_changed", UiPrefsChangedEvent { ui: move next_ui })
         }
         "history.paste_last" => {
-            if ctrl.store.history.len() > 0u64 {
-                let last = ctrl.store.history[0u64].cleaned_text.clone()
+            // A recording that was cut off is not what the person said last
+            let recent = for r in ctrl.store.history { if r.unfinished_file is .None { break Option.Some(r.cleaned_text.clone()) } } else { Option.None }
+            if recent is .Some(last) {
                 if last != "" {
                     let pasted = DesktopHost.inject_text(last, core_protocol.InjectionMode.ClipboardPaste, ctrl.store.settings.ui.clipboard_restore_ms, ctrl.store.settings.ui.keep_on_clipboard)
                     if !pasted.injected && (pasted.clipboard_only || pasted.notice is .Some(_)) {
@@ -4157,12 +4222,13 @@ priv fn tick_file_jobs(
     ctrl.file_jobs = move remaining
 }
 
-priv fn finish_file_job(
+/// What History keeps of a recording, with the text there is.
+priv fn file_record(
     mut ctrl: LedeController,
     job: QueuedFileJob,
     prof: core_protocol.ContextProfile,
     now_ms: u64,
-) needs { std.sys.Fs, std.sys.Clock, DesktopHost } {
+) -> core_protocol.TranscriptRecord needs { std.sys.Clock } {
     let raw = if job.words.len() > 0u64 { join_word_timestamps(job.words.view_of()).trim() } else { job.text.trim() }
     let cleaned = core_context.post_process(
         raw,
@@ -4180,8 +4246,8 @@ priv fn finish_file_job(
     let rtl = core_models.is_rtl_language(lang)
     let tr_id = "tr-${ctrl.next_transcript_seq}"
     ctrl.next_transcript_seq += 1u64
-    let rec = core_protocol.TranscriptRecord {
-        id: tr_id.clone()
+    core_protocol.TranscriptRecord {
+        id: tr_id
         created_at_ms: wall_epoch_ms(now_ms)
         duration_ms
         source: "file"
@@ -4196,6 +4262,17 @@ priv fn finish_file_job(
         segments: segments_from_words(job.words.view_of(), cleaned, duration_ms)
         words: job.words.clone()
     }
+}
+
+priv fn finish_file_job(
+    mut ctrl: LedeController,
+    job: QueuedFileJob,
+    prof: core_protocol.ContextProfile,
+    now_ms: u64,
+) needs { std.sys.Fs, std.sys.Clock, DesktopHost } {
+    let rec = file_record(mut ctrl, job, prof, now_ms)
+    let tr_id = rec.id.clone()
+    let lang = rec.lang.clone()
     let saved = try {
         ctrl.store.append_transcript(move rec)?
         true

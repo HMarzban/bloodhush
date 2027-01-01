@@ -771,7 +771,9 @@ export function mountStudio(root) {
     }
   }
   const onWindowFocusRefresh = () => {
-    if (document.visibilityState !== "hidden") refreshPermissionsNow();
+    if (document.visibilityState === "hidden") return;
+    refreshPermissionsNow();
+    if (store.getState().audio.noMicrophone) rpc("audio.refreshMics").catch(() => {}); // one may be there by now
   };
   window.addEventListener("focus", onWindowFocusRefresh);
   document.addEventListener("visibilitychange", onWindowFocusRefresh);
@@ -914,11 +916,20 @@ function permissionKinds(state) {
   return kinds.filter((kind) => !["not_required", "not_applicable"].includes(state.permissions?.[kind]));
 }
 
+const NO_MICROPHONE = "No microphone found. Connect one.";
+const noMicrophoneButton = `<button type="button" class="btn btn-sm" data-action="refresh-mics">Check Again</button>`;
+
 function renderPermissionRows(state, localUi) {
   return permissionKinds(state).map((kind) => {
     const meta = permissionMeta(kind, state.platform);
     const status = state.permissions?.[kind] || "not_determined";
     const allowed = isAllowed(status);
+    if (kind === "microphone" && allowed && state.audio.noMicrophone) return `
+      <div class="perm-row" data-perm-row="${kind}">
+        <div class="row-between"><span class="ui-prose">${meta.title}</span>${noMicrophoneButton}</div>
+        <span class="text-xs muted ui-prose" role="status">${NO_MICROPHONE}</span>
+      </div>
+    `;
     const pending = allowed ? null : (localUi.permPending[kind] || null);
     const note = allowed || pending ? "" : status === "denied" ? meta.denied : meta.before;
     return `
@@ -1239,6 +1250,7 @@ function renderHistoryView(state, localUi) {
     if (!q) return true;
     return (
       item.cleanedText.toLowerCase().includes(q) ||
+      (item.unfinishedFile || "").toLowerCase().includes(q) ||
       item.rawText.toLowerCase().includes(q) ||
       item.lang.toLowerCase().includes(q) ||
       item.profileId.toLowerCase().includes(q)
@@ -1246,7 +1258,7 @@ function renderHistoryView(state, localUi) {
   });
   const selected = filtered.find((h) => h.id === localUi.selectedHistoryId) || filtered[0] || null;
   if (selected) localUi.selectedHistoryId = selected.id;
-  const metaLine = (item) => `${profileLabel(state, item.profileId)} · ${item.lang.toUpperCase()} · ${durSec(item).toFixed(1)}s`;
+  const metaLine = (item) => `${profileLabel(state, item.profileId)} · ${item.lang.toUpperCase()} · ${durSec(item).toFixed(1)}s${item.unfinishedFile ? " · Not finished" : ""}`;
 
   return `
     <div class="history-split">
@@ -1256,7 +1268,7 @@ function renderHistoryView(state, localUi) {
         <div class="history-list" data-keep-scroll="history-list" role="listbox" aria-label="Recordings">
           ${filtered.map((item) => `
             <button type="button" class="history-row" role="option" aria-selected="${selected?.id === item.id}" data-history-id="${escapeHtml(item.id)}">
-              <span class="bidi-text truncate" dir="${item.rtl ? "rtl" : "auto"}">${escapeHtml(item.cleanedText)}</span>
+              <span class="bidi-text truncate" dir="${item.rtl ? "rtl" : "auto"}">${escapeHtml(item.cleanedText || item.unfinishedFile || "")}</span>
               <span class="text-xs muted ltr-isolate">${escapeHtml(metaLine(item))}</span>
             </button>
           `).join("")}
@@ -1270,6 +1282,11 @@ function renderHistoryView(state, localUi) {
             <span class="text-xs muted ltr-isolate">${escapeHtml(metaLine(selected))}</span>
           </div>
 
+          ${selected.unfinishedFile ? `
+            <div class="notice-bar" role="status">
+              <span class="ui-prose">Not finished: <span class="ltr-isolate">${escapeHtml(selected.unfinishedFile)}</span>. ${escapeHtml(BRAND.name)} was ended before. Add the recording again to get all of its text.</span>
+            </div>
+          ` : ""}
           <div class="transcript-surface bidi-text" dir="${selected.rtl ? "rtl" : "auto"}" tabindex="0" data-keep-scroll="history-${escapeHtml(selected.id)}-${localUi.historyViewMode}"><span class="transcript-body">${
             localUi.historyViewMode === "raw"
               ? escapeHtml(selected.rawText)
@@ -1735,7 +1752,7 @@ function renderGeneralSettings(state, localUi) {
     : sliderHtml;
   return `
     ${group("Audio", `
-      ${settingRow("Microphone", `
+      ${audio.noMicrophone ? settingRow("Microphone", `<span class="row"><span class="text-xs muted ui-prose">${NO_MICROPHONE}</span>${noMicrophoneButton}</span>`) : settingRow("Microphone", `
         <div class="col" style="align-items:flex-end;gap:4px">
           <div class="row">
             <canvas id="settings-mic-meter" width="80" height="18" aria-hidden="true"></canvas>
@@ -2164,6 +2181,10 @@ function wirePermissionControls(container, localUi) {
         if (!err.timedOut) store.pushToast(`Request failed: ${err.message}`, "error");
       }
     });
+  });
+
+  container.querySelectorAll('[data-action="refresh-mics"]').forEach((btn) => {
+    btn.addEventListener("click", () => { rpc("audio.refreshMics").catch((err) => store.pushToast(err.message, "error")); });
   });
 
   container.querySelectorAll("[data-refresh-perm]").forEach((btn) => {

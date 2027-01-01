@@ -239,7 +239,14 @@ export function dispatchNotification(method, params) {
       break;
 
     case "audio.devices_changed":
-      if (params.micDevices?.length) store.update((s) => { s.audio.micDevices = params.micDevices; });
+      store.update((s) => {
+        if (params.micDevices?.length) s.audio.micDevices = params.micDevices;
+        s.audio.noMicrophone = Boolean(params.noMicrophone);
+      });
+      break;
+
+    case "app.file_dialog":
+      dialogOpen = Boolean(params.open);
       break;
 
     case "audio.mic_connecting":
@@ -397,12 +404,15 @@ const NO_ANSWER = `${BRAND.name} did not answer in time. Try again.`;
 /** These open a file dialog, and the answer comes when the person has chosen. */
 const asksPerson = (method, params) => method === "file.pickAndEnqueue" || (method === "history.export" && Boolean(params.saveDialog));
 
+/** Of any page: the floating display hears from the app that the Studio has a dialog open. */
+let dialogOpen = false;
+
 function awaitPending(id, method, params) {
   return new Promise((resolve, reject) => {
     const entry = { resolve, reject, timer: 0, person: asksPerson(method, params) };
     const expire = () => {
       // The app answers nothing else while its dialog is open
-      if ([...PENDING.values()].some((p) => p.person)) { entry.timer = setTimeout(expire, 15000); return; }
+      if (dialogOpen || [...PENDING.values()].some((p) => p.person)) { entry.timer = setTimeout(expire, 15000); return; }
       PENDING.delete(id);
       reject(Object.assign(new Error(NO_ANSWER), { noFallback: true, timedOut: true }));
     };

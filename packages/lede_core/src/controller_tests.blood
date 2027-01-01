@@ -2124,6 +2124,103 @@ test "Quit says once that a recording is still being transcribed, and the second
     }
 }
 
+test "Outside the Mac, Quit saves the running dictation even when it refuses because of a recording" {
+    for platform in [core_protocol.Platform.LinuxWayland, core_protocol.Platform.Windows, core_protocol.Platform.Macos] {
+        provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+            seed_starter_pack()?
+            FakeHostCtrl.set_platform(platform)
+            let ctrl = LedeController.init()?
+            let _ = enqueue_file_paths(mut ctrl, ["/a.wav"], "en", "code")
+            FakeAsrCtrl.set_next_final_text("keep this text")
+            let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+            assert ctrl.quit_from_system(1_000u64)
+            assert !ctrl.quit_requested
+            let mac = platform is core_protocol.Platform.Macos
+            assert ctrl.dictating == mac
+            assert load_history_fs_count("keep this text") == if mac { 0u64 } else { 1u64 }
+            assert FakeHostCtrl.injected_texts().len() == 0u64
+        }
+    }
+}
+
+test "When the system ends the app, the dictation and the unfinished recordings are in History, and nobody is asked" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        FakeHostCtrl.set_platform(core_protocol.Platform.LinuxWayland)
+        let ctrl = LedeController.init()?
+        let _ = enqueue_file_paths(mut ctrl, ["/rec/a talk.wav", "/rec/not begun.wav", "/rec/cancelled.wav"], "en", "code")
+        ctrl.file_jobs[0u64].text = "the first half"
+        ctrl.file_jobs[2u64].cancelled = true
+        FakeAsrCtrl.set_next_final_text("keep this text")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        // Somebody has just been told no: that must not stand in the way
+        ctrl.quit_refused_ms = .Some(900u64)
+        ctrl.end_now(1_000u64)
+        assert ctrl.quit_requested
+        ctrl.shutdown()
+
+        assert load_history_fs_count("keep this text") == 1u64
+        let next = LedeController.init()?
+        let cut: Vec<str> = []
+        for r in next.store.history {
+            if r.unfinished_file is .Some(name) { cut.push("$name: ${r.raw_text}") }
+        }
+        assert cut == ["a talk.wav: the first half", "not begun.wav: "]
+        assert quit_refusals("") == 0u64
+        // The last thing said is the dictation, not the recording
+        let _ = handle_hotkey_action(mut next, "history.paste_last", 2_000u64)
+        assert FakeHostCtrl.injected_texts().len() == 1u64
+        assert FakeHostCtrl.injected_texts()[0u64].contains("eep this text")
+    }
+}
+
+test "A start by key that fails shows its reason: in the display, or in the Studio when there is none" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        FakeHostCtrl.set_platform(core_protocol.Platform.Windows)
+        let ctrl = LedeController.init()?
+        ctrl.toggle_dictation(1_000u64)
+        assert (ctrl.dictation.last_error is .Some(e) && e.code == "NO_MODEL_INSTALLED")
+        assert FakeHostCtrl.opened_studio_routes() == ["/dictate"]
+        ctrl.hud_visible = true
+        ctrl.toggle_dictation(2_000u64)
+        assert FakeHostCtrl.opened_studio_routes().len() == 1u64
+        ctrl.hud_visible = false
+        FakeHostCtrl.set_platform(core_protocol.Platform.Macos)
+        let mac = LedeController.init()?
+        mac.toggle_dictation(1_000u64)
+        assert FakeHostCtrl.opened_studio_routes().len() == 1u64
+    }
+}
+
+test "A computer without a microphone says so, and not that a permission is missing" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        assert !ctrl.audio.no_microphone
+        FakeHostCtrl.set_mic_devices([])
+        FakeHostCtrl.set_audio_start_fail(.Some(HostError.IoError { reason: "none" }))
+        FakeHostCtrl.clear_outbound_messages()
+        ctrl.toggle_dictation(1_000u64)
+        assert (ctrl.dictation.last_error is .Some(e) && e.message == "No microphone found. Connect one.")
+        assert ctrl.snapshot().audio.no_microphone
+        let told = for m in FakeHostCtrl.outbound_messages() { if m.contains("\"noMicrophone\":true") { break true } } else { false }
+        assert told
+    }
+}
+
+test "Both pages hear that a file dialog is open, and that it has closed" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        let ctrl = LedeController.init()?
+        FakeHostCtrl.clear_outbound_messages()
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"file.pickAndEnqueue\",\"params\":{}}")
+        let told: Vec<str> = []
+        for m in FakeHostCtrl.outbound_messages() {
+            if m.contains("app.file_dialog") { told.push(if m.contains("\"open\":true") { "open" } else { "closed" }) }
+        }
+        assert told == ["open", "closed"]
+    }
+}
+
 test "A failed copy is never called copied, and the text stays in the page and in history" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
         seed_starter_pack()?

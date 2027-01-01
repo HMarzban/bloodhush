@@ -492,7 +492,7 @@ layer ScriptShim: host_ffi.LiveShimCtrl, ShimScript {
     fn ping() -> i32 { 0i32 }
     fn platform_id() -> i32 { 1i32 }
     fn monotonic_ms() -> u64 { 0u64 }
-    fn pump_events(timeout_ms: u32) -> i32 { if timeout_ms == 1u32 { 1i32 } else { 0i32 } }
+    fn pump_events(timeout_ms: u32) -> i32 { match timeout_ms { 1u32 => 1i32, 2u32 => -1i32, _ => 0i32 } }
     fn poll_ipc_json() -> Option<str> { .None }
     fn poll_tray_cmd() -> Option<host_ffi.TrayCommand> {
         state.with_mutex { mut st => (try st.queue.remove(0u64)).ok() }
@@ -533,6 +533,27 @@ test "Quit from the menu bar and Cmd+Q save the running dictation before the app
             assert serve_events(mut ctrl, if by_key { 1u32 } else { 0u32 }) is .None
             let saved = core_store.load_history_fs("/bloodhush-app-data").records
             assert saved.len() == 1u64
+        }
+    }
+}
+
+test "A log-out saves the dictation, ends at once and opens no window, also while a recording is transcribed" {
+    for failing_window in [false, true] {
+        provide { std.sys.MemFs, std.sys.Clock.Fixed, lede_core.AsrEngine.Fake, lede_core.DesktopHost.Fake, ScriptShim } {
+            std.sys.Fs.make_dir_all("/bloodhush-app-data/models")?
+            std.sys.Fs.write("/bloodhush-app-data/models/en-ru-uk.tzf", std.bytes.of_str("TZF"))?
+            std.sys.Fs.write("/bloodhush-app-data/models/silero_vad.onnx", std.bytes.of_str("VAD"))?
+            let ctrl = lede_core.LedeController.init()?
+            let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"file.enqueue\",\"params\":{\"paths\":[\"/rec/long.wav\"],\"lang\":\"en\"}}")
+            lede_core.FakeAsrCtrl.set_next_final_text("keep this text")
+            let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+            // What came before it in the same moment does not open a window any more
+            ShimScript.queue(host_ffi.LEDE_TRAY_CMD_OPEN_STUDIO, 0u64)
+            if !failing_window { ShimScript.queue(host_ffi.LEDE_TRAY_CMD_END, 0u64) }
+            assert serve_events(mut ctrl, if failing_window { 2u32 } else { 0u32 }) is .None
+            assert ShimScript.studio_shown() == 0u32
+            let saved = core_store.load_history_fs("/bloodhush-app-data").records
+            assert saved.len() == 2u64
         }
     }
 }
