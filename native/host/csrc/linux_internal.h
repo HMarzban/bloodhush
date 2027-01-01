@@ -40,6 +40,8 @@ unsigned long lede_linux_own_window(void);
 
 /* Implemented in linux_input.c. Something was copied in a window of ours: takes the clipboard over from GTK. */
 void lede_linux_clip_adopt(void);
+/* And the lock screen came or went: no key is heard while it is there. */
+void lede_linux_keys_locked(bool locked);
 
 /* Implemented in linux_wl_clip.c, all for the clip thread of linux_input.c: the clipboard of Wayland desktops with the protocol
  * "data control". Types are names like "text/plain". */

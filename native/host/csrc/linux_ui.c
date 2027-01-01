@@ -664,6 +664,7 @@ static void lede_on_locked(GDBusConnection *bus, const gchar *from, const gchar 
     (void)bus; (void)from; (void)path; (void)face; (void)signal; (void)data;
     gboolean locked = FALSE;
     if (G.g_variant_is_of_type(args, (const GVariantType *)"(b)")) G.g_variant_get(args, "(b)", &locked);
+    lede_linux_keys_locked(locked);
     if (!locked || !g_queues) return;
     lede_internal_push_tray_cmd(g_queues, LEDE_TRAY_CMD_LOCKED);
     lede_linux_wake();

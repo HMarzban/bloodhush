@@ -27,6 +27,8 @@ unsafe extern "C" {
     fn lede_linux_copy(text: *const c_char) -> i32;
     #[cfg(test)]
     fn lede_linux_clip_adopt();
+    #[cfg(test)]
+    fn lede_linux_keys_locked(locked: bool);
     fn lede_linux_front_app(app: *mut c_char, name: *mut c_char, title: *mut c_char, each: usize, pid: *mut u32) -> i32;
     fn lede_linux_input_data_dir(path: *const c_char);
     fn lede_linux_input_shutdown();
@@ -608,6 +610,15 @@ w.connect("focus-in-event", lambda *a: print("ready", flush=True))
 w.show_all(); Gtk.selection_owner_set(w, Gdk.SELECTION_CLIPBOARD, 0); Gtk.main()
 "#;
 
+    /// Takes the keyboard, as a lock screen does.
+    const LOCKER: &str = r#"
+import gi
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, GLib
+print(int(Gdk.keyboard_grab(Gdk.get_default_root_window(), True, 0)), flush=True)
+GLib.MainLoop().run()
+"#;
+
     /// Prints the text on the clipboard, and what it says about keeping it.
     const CLIPBOARD: &str = r#"
 import gi
@@ -652,6 +663,19 @@ print(clip.wait_for_text(), told.get_data().decode() if told else "no hint")
         assert_eq!(heard(), [(3, 105, 8), (3, 105, 0)]);
         press("key F9");
         assert_eq!(heard(), [(1, 75, 0), (2, 75, 0)]);
+
+        let mut locker = Command::new("python3").args(["-I", "-c", LOCKER]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let mut grabbed = String::new();
+        std::io::BufReader::new(locker.stdout.take().unwrap()).read_line(&mut grabbed).unwrap();
+        assert_eq!(grabbed.trim(), "0");
+        unsafe { lede_linux_keys_locked(true) };
+        press("key F9");
+        press("keydown 105 sleep 0.1 keyup 105");
+        assert_eq!(heard(), [], "what is pressed on the lock screen stays there");
+        locker.kill().unwrap();
+        locker.wait().unwrap();
+        press("key F9");
+        assert_eq!(heard(), [(1, 75, 0), (2, 75, 0)], "it crashed and never said that it is gone");
 
         let mut field = Command::new("python3").args(["-I", "-c", FIELD]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
         let text = Arc::new(Mutex::new(String::new()));

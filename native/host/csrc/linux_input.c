@@ -92,7 +92,8 @@ static void drain_fd(int fd) {
     F(get_atom_name_name) F(get_atom_name_name_length) F(create_window) F(change_window_attributes) F(change_property) \
     F(delete_property) F(get_property) F(get_property_reply) F(get_property_value) F(get_property_value_length) \
     F(set_selection_owner) F(get_selection_owner) F(get_selection_owner_reply) F(convert_selection) F(send_event) \
-    F(query_keymap) F(query_keymap_reply) F(setup_roots_iterator) F(get_input_focus) F(get_input_focus_reply)
+    F(query_keymap) F(query_keymap_reply) F(setup_roots_iterator) F(get_input_focus) F(get_input_focus_reply) \
+    F(grab_keyboard) F(grab_keyboard_reply) F(ungrab_keyboard)
 
 #define FIELD(name) __typeof__(&xcb_##name) name;
 static struct { XCB_FUNCTIONS(FIELD) } x;
@@ -311,6 +312,7 @@ static struct {
     _Atomic bool stop;
     void *_Atomic rust;
     _Atomic uint64_t moved_at; /* the last key or click that can write or move the cursor */
+    _Atomic bool locked;
 } g_keys = {.mu = PTHREAD_MUTEX_INITIALIZER, .fd = -1};
 
 /* When the paste pressed (1) and let go (0) each key. The X server tells us of our own Ctrl too, and with Left Ctrl as the
@@ -442,8 +444,26 @@ static void forget_released(Keys *k) {
     free(r);
 }
 
+void lede_linux_keys_locked(bool locked) { atomic_store(&g_keys.locked, locked); }
+
+/* The X server tells us the keys of the lock screen too, and a dictation must not start there. A lock screen that crashed
+ * never says that it is gone, but while it is there nobody else gets the keyboard. */
+static bool on_lock_screen(Keys *k) {
+    if (!atomic_load(&g_keys.locked)) return false;
+    xcb_grab_keyboard_reply_t *r = x.grab_keyboard_reply(k->x.c,
+        x.grab_keyboard(k->x.c, 1, k->x.root, XCB_CURRENT_TIME, XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_ASYNC), NULL);
+    bool there = !r || r->status != XCB_GRAB_STATUS_SUCCESS;
+    free(r);
+    if (there) return true;
+    x.ungrab_keyboard(k->x.c, XCB_CURRENT_TIME);
+    x.flush(k->x.c);
+    atomic_store(&g_keys.locked, false);
+    return false;
+}
+
 static void raw_key(Keys *k, unsigned source, unsigned key, bool down) {
     if (key < 8 || key > 255) return;
+    if (down && on_lock_screen(k)) return;
     uint64_t t = now(), mine = atomic_exchange(&g_mine[down][key], 0);
     if (mine && t - mine < 1000) return;
     if (down && t - k->last_event > 1000 && any_down(k)) {
