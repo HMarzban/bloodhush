@@ -557,7 +557,7 @@ impl Ui {
                 let Some(ui) = weak.upgrade() else { return Ok(()) };
                 let made = rc.and_then(|()| controller.ok_or_else(windows::core::Error::empty)).and_then(|c| unsafe {
                     ui.paint_behind(&c);
-                    web::attach(&ui, &ui.studio_page, c.clone(), &maker)?;
+                    web::attach(&ui, &ui.studio_page, c, &maker)?;
                     ui.place_studio_page();
                     Ok(())
                 });
@@ -1323,7 +1323,7 @@ mod tests {
     fn place_and_colour_survive_a_restart_and_a_damaged_file_does_no_harm() {
         let was = Remembered {
             place: Some((RECT { left: -900, top: 10, right: 220, bottom: 750 }, true)),
-            look: Look { dark: false, color: [250, 249, 245] },
+            look: Look { theme: 0, color: [250, 249, 245] },
             told_tray: true,
         };
         assert_eq!(Remembered::parse(&was.text()), was);
