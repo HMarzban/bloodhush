@@ -2699,3 +2699,17 @@ test "settings that were lost are told until the person has read it" {
         assert next.handle_rpc_json(ask).contains("\"dataNotice\":\"\"")
     }
 }
+
+test "the window and the display hear of a language that was chosen in the other" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        let ctrl = LedeController.init()?
+        for lang in ["fr", "auto"] {
+            let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictation.setLanguage\",\"params\":{\"lang\":\"$lang\"}}")
+            let told = false
+            for msg in FakeHostCtrl.outbound_messages() {
+                if msg.contains("dictation.language_chosen") && msg.contains("\"lang\":\"$lang\"") { told = true }
+            }
+            assert told
+        }
+    }
+}

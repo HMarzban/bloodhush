@@ -217,6 +217,16 @@ export function dispatchNotification(method, params) {
       }
       break;
 
+    case "dictation.language_chosen":
+      store.update((s) => {
+        s.dictation.activeLangSetting = params.lang;
+        s.dictation.lidSuggestion = null;
+        if (params.lang === "auto") return;
+        s.dictation.detectedLang = params.lang;
+        s.dictation.detectedLangRtl = params.rtl;
+      });
+      break;
+
     case "dictation.language_detected":
       store.update((s) => {
         if (params.lang) s.dictation.detectedLang = params.lang;

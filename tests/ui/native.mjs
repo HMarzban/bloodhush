@@ -621,6 +621,9 @@ async function faults() {
     const fields = await hud.locator(".hud-lang-popover input").count();
     const first = await hud.locator(".hud-lang-popover [data-lang-pick]").nth(1).getAttribute("data-lang-pick");
     check(`${os}: the language list of the display ${os === "macos" ? "has its search" : "has no search, and begins with an installed language"}`, os === "macos" ? fields === 1 : fields === 0 && ["fr", "de"].includes(first), `${fields} ${first}`);
+    await hud.locator("[data-lang-toggle]").first().click();
+    await tell(hud, "dictation.language_chosen", { lang: "fr", rtl: false });
+    check(`${os}: the display hears of a language chosen in the window`, (await hud.locator("[data-lang-toggle]").first().innerText()).trim() === "FR", await hud.locator("[data-lang-toggle]").first().innerText());
     await tell(hud, "dictation.state", failed);
     const seen = await text(hud);
     check(`${os}: an error in the display leads to Languages, a page that is there`, /Languages/.test(seen) && !/Models/.test(seen), seen);

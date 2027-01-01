@@ -62,6 +62,13 @@ pub struct DevicesChangedEvent {
     pub no_microphone: bool = false
 }
 
+/// The language that somebody chose, or "auto".
+@derive(std.Json, Eq, Show)
+pub struct LanguageChosenEvent {
+    pub lang: str
+    pub rtl: bool
+}
+
 /// A file dialog of the system opens or has closed. The app answers nobody in between, and the other page cannot know why.
 @derive(std.Json, Eq, Copy, Show)
 pub struct FileDialogEvent {
@@ -2871,6 +2878,7 @@ priv fn dispatch_rpc(
             ctrl.store.set_active_lang(lang.clone()) catch {
                 e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, store_error_text(e))
             }
+            tell_language(ctrl)
             warm_load_lang_pack(ctrl, lang)
             clear_stale_error_if_idle(mut ctrl)
             core_protocol.RpcResponse.ok(move id, j_ok_val())
@@ -3623,6 +3631,14 @@ priv fn first_alternate_installed_lang(ctrl: LedeController, exclude_lang: str) 
     ""
 }
 
+/// The window and the floating display each have a choice of language: one hears of the other.
+priv fn tell_language(ctrl: LedeController) needs { DesktopHost } {
+    emit_notif<LanguageChosenEvent>("dictation.language_chosen", LanguageChosenEvent {
+        lang: ctrl.dictation.active_lang_setting.clone()
+        rtl: ctrl.dictation.detected_lang_rtl
+    })
+}
+
 priv fn flip_language_internal(
     mut ctrl: LedeController,
     override_secondary: Option<str>,
@@ -3663,6 +3679,7 @@ priv fn flip_language_internal(
     }
 
     ctrl.store.set_active_lang(next_active)?
+    tell_language(ctrl)
     let next_ui = ctrl.store.settings.ui.clone()
     next_ui.secondary_language = next_secondary.clone()
     ctrl.store.set_ui_preferences(next_ui.clone())?

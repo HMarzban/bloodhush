@@ -201,6 +201,8 @@
     color: var(--ink-primary);
     font-size: var(--text-sm);
   }
+  .notice-long { flex-wrap: nowrap; align-items: flex-start; }
+  .notice-long > span { min-inline-size: 0; overflow-wrap: anywhere; }
   .lid-banner {
     flex-wrap: nowrap;
     gap: 10px;

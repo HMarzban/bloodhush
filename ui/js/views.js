@@ -724,7 +724,7 @@ export function mountStudio(root) {
           <div class="studio-container" id="studio-view-host">
             ${renderConnectionBanner(state)}
             ${state.dataNotice ? `
-              <div class="notice-bar" role="status">
+              <div class="notice-bar notice-long" role="status">
                 <span class="ui-prose">${escapeHtml(state.dataNotice)}</span>
                 <button type="button" class="btn btn-sm btn-ghost btn-icon" data-action="data-notice-read" aria-label="Dismiss notice" title="Dismiss">${icon("x", { size: 13 })}</button>
               </div>
