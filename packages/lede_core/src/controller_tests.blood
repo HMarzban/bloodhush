@@ -2398,6 +2398,7 @@ test "In the Menu Bar style a text that was only copied puts a sign in the menu 
         let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
         assert !FakeHostCtrl.hud_visible()
         assert FakeHostCtrl.tray_status() == TrayStatus.Error
+        assert FakeHostCtrl.tray_tooltip() == "Bloodhush — Copied, press \u{2318}V."
         let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
         assert FakeHostCtrl.tray_status() == TrayStatus.Listening
     }

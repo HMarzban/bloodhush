@@ -645,6 +645,7 @@ export function mountShortcutRecorder(container, binding, { platform, onSave, on
 
   function startTesting() {
     testing = true;
+    onBeginCapture?.(binding.actionId); // otherwise the key starts a real dictation, and that ends the test
     testDownSet.clear();
     testDownTs = 0;
     testLastTapTs = 0;
@@ -666,6 +667,7 @@ export function mountShortcutRecorder(container, binding, { platform, onSave, on
     stopTimingLoop();
     window.removeEventListener("keydown", onTestKeyDown, true);
     window.removeEventListener("keyup", onTestKeyUp, true);
+    onEndCapture?.();
     render();
   }
 

@@ -690,6 +690,27 @@ async function kept() {
   await b.kill();
 }
 
+/* Settings > Shortcuts > Test: the key must not start a dictation meanwhile */
+async function keyTest() {
+  const a = await app("key test", "windows", { platform: "windows", keyMode: "raw" });
+  const page = await a.open();
+  await go(page, "settings/shortcuts");
+  const button = page.locator('[data-role="test-toggle"]');
+  await button.click();
+  check("the app is told to leave the key alone", a.called("shortcut.beginCapture").length === 1 && a.called("shortcut.endCapture").length === 0);
+  await page.keyboard.down("ControlRight");
+  await page.waitForTimeout(60);
+  await page.keyboard.up("ControlRight");
+  check("the key gives a result", /Matched/.test(await text(page)), await text(page));
+  await button.click();
+  check("and after the test the key works again", a.called("shortcut.endCapture").length === 1);
+  await button.click();
+  await page.locator('[data-nav="history"]').click();
+  await page.waitForTimeout(60);
+  check("also when the page is left during the test", a.called("shortcut.endCapture").length === 2);
+  await a.kill();
+}
+
 // Only some of it: node tests/ui/native.mjs layout
 const wanted = (part) => !process.argv[2] || process.argv.slice(2).includes(part);
 const byName = (name) => WHO.find((w) => w[0] === name);
@@ -700,7 +721,7 @@ const parts = {
   rest: () => [rest()],
   person: () => [person()],
   faults: () => [faults()],
-  kept: () => [kept()],
+  kept: () => [kept(), keyTest()],
   layout: () => [
     layout(hold, ["light", "dark"]), layout(hold, ["oled", "blood"]), layout(hold, ["cyberpunk"]),
     layout(permission, ["light", "cyberpunk"]), layout(byName("linux setup"), ["dark"]), layout(byName("linux none"), ["blood"]),
