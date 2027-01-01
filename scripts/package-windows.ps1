@@ -49,6 +49,14 @@ try {
     if ($LASTEXITCODE -ne 0) { Stop-With "rustc could not build bloodhush.com" }
     Remove-Item -ErrorAction SilentlyContinue (Join-Path $Dir "bloodhush.pdb")
 
+    # The C runtime of Visual Studio, which a fresh Windows does not have. Microsoft allows to ship it beside the program.
+    $Vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+    foreach ($File in "vcruntime140.dll", "vcruntime140_1.dll") {
+        $Dll = Get-Item "$Vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\$File" | Sort-Object { $_.VersionInfo.FileVersionRaw } | Select-Object -Last 1
+        if (-not $Dll) { Stop-With "$File is missing in the Visual Studio under '$Vs'" }
+        Copy-Item $Dll.FullName $Dir
+    }
+
     Copy-Item -Recurse (Join-Path $RootDir "ui") $Dir
     Remove-Item -ErrorAction SilentlyContinue (Join-Path $Dir "ui\CHANGELOG.md")
     foreach ($Text in "LICENSE", "NOTICE", "packaging\THIRD-PARTY-LICENSES.txt") {

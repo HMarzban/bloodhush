@@ -3,21 +3,30 @@
 Starts the packaged app the way a person does and looks at what Windows sees: words on a terminal, one window,
 a second start, a closed window that stays in the tray, Quit, nothing left behind.
 
-  powershell -File tests\windows\smoke.ps1 [-Dir <folder with bloodhush.exe>]   (default: unpacks out\bloodhush-windows-x86_64.zip)
+  powershell -File tests\windows\smoke.ps1              unpacks out\bloodhush-windows-x86_64.zip and tries it
+  powershell -File tests\windows\smoke.ps1 -Installer   installs out\bloodhush-windows-x86_64-setup.exe, tries it, removes it
+  powershell -File tests\windows\smoke.ps1 -Dir <folder with bloodhush.exe>
 
-Needs a signed-in desktop. Uses data folders of its own. Ends with 0 when everything holds.
+Needs a signed-in desktop. Uses data folders of its own. Saves pictures in out\shots. Ends with 0 when everything holds.
 #>
-param([string]$Dir = "")
+param([string]$Dir = "", [switch]$Installer)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 $Temp = Join-Path ([IO.Path]::GetTempPath()) ("bloodhush-smoke-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force $Temp | Out-Null
-if (-not $Dir) {
+if (Get-Process bloodhush -ErrorAction SilentlyContinue) { throw "Bloodhush is running. Quit it first." }
+$Installed = Join-Path $env:LOCALAPPDATA "Programs\Bloodhush"
+$StartMenu = Join-Path ([Environment]::GetFolderPath("Programs")) "Bloodhush.lnk"
+if ($Installer) {
+    if (Test-Path $Installed) { throw "Bloodhush is already installed in $Installed. Remove it first." }
+    $Setup = Start-Process (Join-Path $PSScriptRoot "..\..\out\bloodhush-windows-x86_64-setup.exe") -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES" -PassThru -Wait
+    if ($Setup.ExitCode -ne 0) { throw "the installer ended with $($Setup.ExitCode)" }
+    $Dir = $Installed
+} elseif (-not $Dir) {
     $Zip = Join-Path $PSScriptRoot "..\..\out\bloodhush-windows-x86_64.zip"
     Expand-Archive $Zip $Temp
     $Dir = Join-Path $Temp "bloodhush-windows-x86_64"
 }
-if (Get-Process bloodhush -ErrorAction SilentlyContinue) { throw "Bloodhush is running. Quit it first." }
 
 Add-Type @'
 using System; using System.Text; using System.Runtime.InteropServices;
@@ -47,14 +56,39 @@ function Wait-For([scriptblock]$Test, [int]$Ms = 20000) {
     return $false
 }
 
+# Runs a program and gives back its words and its exit code. Windows PowerShell 5.1 takes words on stderr for an error of
+# its own, so they go through files.
+function Run([string]$Program, [string[]]$Words) {
+    $Out = Join-Path $Temp "out.txt"; $Err = Join-Path $Temp "err.txt"
+    $P = Start-Process $Program -ArgumentList $Words -PassThru -NoNewWindow -RedirectStandardOutput $Out -RedirectStandardError $Err
+    $null = $P.Handle
+    if (-not $P.WaitForExit(30000)) { $P.Kill(); return @{ Code = -1; Text = "no end after 30 s" } }
+    return @{ Code = $P.ExitCode; Text = ((@(Get-Content $Out) + @(Get-Content $Err)) -join "`n").Trim() }
+}
+$Shots = Join-Path $PSScriptRoot "..\..\out\shots"
+New-Item -ItemType Directory -Force $Shots | Out-Null
+function Save-Picture([string]$Name) {
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    $All = [Windows.Forms.SystemInformation]::VirtualScreen
+    $Picture = New-Object Drawing.Bitmap $All.Width, $All.Height
+    $Pen = [Drawing.Graphics]::FromImage($Picture)
+    try { $Pen.CopyFromScreen($All.Location, [Drawing.Point]::Empty, $All.Size); $Picture.Save((Join-Path $Shots "$Name.png")) }
+    catch { Write-Host "no picture ${Name}: $_" } finally { $Pen.Dispose(); $Picture.Dispose() }
+}
+
 # Folders of its own, so that the texts and settings of this computer are not touched
 $env:APPDATA = Join-Path $Temp "roaming"; $env:LOCALAPPDATA = Join-Path $Temp "local"
 New-Item -ItemType Directory -Force $env:APPDATA, $env:LOCALAPPDATA | Out-Null
 $Exe = Join-Path $Dir "bloodhush.exe"; $Com = Join-Path $Dir "bloodhush.com"
 try {
-    $Said = (& $Com --version | Out-String).Trim(); Check "--version prints through a pipe: $Said" ($LASTEXITCODE -eq 0 -and $Said -match '\d+\.\d+\.\d+')
-    & $Com --self-test | Out-Null; Check "--self-test ends with 0" ($LASTEXITCODE -eq 0)
-    & $Com --no-such-word 2>&1 | Out-Null; Check "an unknown word ends with an error" ($LASTEXITCODE -ne 0)
+    $Names = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($Exe))
+    $Extra = [regex]::Matches($Names, '(?i)\b(vcruntime|msvcp|concrt|vcomp|mfc|ucrtbased)[\w]*\.dll') | ForEach-Object Value | Sort-Object -Unique
+    $Lacking = @($Extra | Where-Object { -not (Test-Path (Join-Path $Dir $_)) })
+    Check "brings what a fresh Windows lacks: $Extra $(if ($Lacking) { '- missing beside the app: ' + $Lacking })" (-not $Lacking)
+
+    $R = Run $Com "--version"; Check "--version answers: $($R.Text)" ($R.Code -eq 0 -and $R.Text -match '\d+\.\d+\.\d+')
+    $R = Run $Com "--self-test"; Check "--self-test ends with 0" ($R.Code -eq 0)
+    $R = Run $Com "--no-such-word"; Check "an unknown word ends with an error and says why" ($R.Code -gt 0 -and $R.Text)
 
     $Watch = [Diagnostics.Stopwatch]::StartNew()
     $App = Start-Process $Exe -PassThru -WorkingDirectory $Temp
@@ -65,7 +99,17 @@ try {
     Check "no console window" ([Win]::Find($Id, "ConsoleWindowClass") -eq [IntPtr]::Zero)
     Check "the page runs" (Wait-For { Test-Path (Join-Path $env:APPDATA "app.bloodhush.desktop\*") })
     Check "WebView2 keeps its data in the local folder" (Wait-For { Test-Path (Join-Path $env:LOCALAPPDATA "app.bloodhush.desktop\webview") })
-    Start-Sleep -Seconds 2
+    # The page is there when the title bar has its colour: it is remembered in this file when the window closes
+    Start-Sleep -Seconds 3
+    Save-Picture "window"
+
+    # Without a language the display says what is missing; with a microphone and a language it listens
+    Run $Com "--toggle" | Out-Null
+    $Seen = Wait-For { $w = [Win]::Find($Id, "BloodhushDisplay"); $w -ne [IntPtr]::Zero -and [Win]::IsWindowVisible($w) } 5000
+    Start-Sleep -Milliseconds 700
+    Save-Picture "display"
+    Write-Host "      the display was $(if ($Seen) { 'shown' } else { 'not shown' }) after --toggle"
+    Run $Com "--toggle" | Out-Null
 
     $Hud = [Win]::Find($Id, "BloodhushDisplay")
     if ($Hud -ne [IntPtr]::Zero) {
@@ -83,9 +127,16 @@ try {
     Check "and brings the window back" (Wait-For { [Win]::IsWindowVisible($Window) })
     Check "one copy runs" (@(Get-Process bloodhush).Count -eq 1)
 
-    & $Com --quit | Out-Null
+    Run $Com "--quit" | Out-Null
     Check "--quit ends the app" ($App.WaitForExit(15000))
-    Check "nothing is left behind" (Wait-For { -not (Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -like "*$Temp*" }) })
+    Check "no process is left behind" (Wait-For { -not (Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -like "*$Temp*" }) })
+
+    if ($Installer) {
+        $Entry = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{7C1B6E0B-6B0D-4F5E-9E43-5B1F5D0A7B11}_is1"
+        Check "it is in the start menu and in the list of installed apps" ((Test-Path $StartMenu) -and (Test-Path $Entry))
+        Start-Process (Join-Path $Dir "unins000.exe") -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES" -Wait
+        Check "it removes itself" (Wait-For { -not (Test-Path $Dir) -and -not (Test-Path $StartMenu) -and -not (Test-Path $Entry) })
+    }
 } finally {
     Get-Process bloodhush -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe } | Stop-Process -Force
     Start-Sleep -Milliseconds 500
