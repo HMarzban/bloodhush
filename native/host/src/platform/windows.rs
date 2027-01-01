@@ -217,6 +217,22 @@ impl PlatformOps for WindowsPlatform {
         LEDE_ERR_UNSUPPORTED
     }
 
+    fn key_mode(_handle: &mut Self::Handle) -> i32 {
+        crate::LEDE_KEYS_NONE
+    }
+
+    fn key_setup(_handle: &mut Self::Handle) -> i32 {
+        crate::LEDE_ERR_UNSUPPORTED
+    }
+
+    fn key_label(_handle: &mut Self::Handle) -> String {
+        String::new()
+    }
+
+    fn control_send(_cmd_id: u32) -> i32 {
+        crate::LEDE_ERR_UNSUPPORTED
+    }
+
     fn inject_text(utf8_text: &str, _restore_delay_ms: u32, _flags: u32) -> i32 {
         if Self::clipboard_set(utf8_text) == LEDE_OK {
             LEDE_INJECT_CLIPBOARD_ONLY

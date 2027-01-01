@@ -158,7 +158,18 @@ enum {
     LEDE_TRAY_CMD_OPEN_STUDIO      = 1,
     LEDE_TRAY_CMD_TOGGLE_DICTATION = 2,
     LEDE_TRAY_CMD_TOGGLE_HUD       = 3,
-    LEDE_TRAY_CMD_QUIT             = 4
+    LEDE_TRAY_CMD_QUIT             = 4,
+    LEDE_TRAY_CMD_DICTATE_DOWN     = 5, /* the desktop's own shortcut went down (GlobalShortcuts portal) */
+    LEDE_TRAY_CMD_DICTATE_UP       = 6  /* and was let go */
+};
+
+/* ---- Who listens for the dictation key while another app is in front ---- */
+enum {
+    LEDE_KEYS_NONE           = 0, /* nobody: dictation starts with the button */
+    LEDE_KEYS_RAW            = 1, /* this app hears every key (macOS, X11): lede_shim_key_poll */
+    LEDE_KEYS_DESKTOP_HOLD   = 2, /* the desktop tells down and up: LEDE_TRAY_CMD_DICTATE_DOWN / _UP */
+    LEDE_KEYS_DESKTOP_TOGGLE = 3, /* the desktop runs `bloodhush --toggle` on a press, and never tells the release */
+    LEDE_KEYS_DESKTOP_SETUP  = 4  /* the desktop can do 2 or 3, after the person said yes (lede_shim_key_setup) */
 };
 
 /* ---- Raw key event kinds & modifier bits (for Blood core_shortcuts FSM) ---- */
@@ -386,6 +397,15 @@ int32_t           lede_shim_play_earcon(lede_shim_ctx *ctx, int32_t earcon_id, f
 int32_t           lede_shim_hotkey_start(lede_shim_ctx *ctx);
 int32_t           lede_shim_hotkey_stop(lede_shim_ctx *ctx);
 int32_t           lede_shim_key_poll(lede_shim_ctx *ctx, lede_key_event *out);
+int32_t           lede_shim_key_mode(lede_shim_ctx *ctx); /* LEDE_KEYS_*; quick, asked often */
+/* Asks the desktop to give the app a shortcut. May show a dialog of the desktop; does not wait for its answer. */
+int32_t           lede_shim_key_setup(lede_shim_ctx *ctx);
+/* The shortcut that the desktop holds for the app, in words for people ("Ctrl+Alt+Space"), or "". */
+int32_t           lede_shim_key_label(lede_shim_ctx *ctx, char *out, size_t out_len);
+
+/* Hands a LEDE_TRAY_CMD_* to the copy of the app that already runs for this user. Needs no ctx and no display.
+ * LEDE_OK: it took the command. LEDE_ERR_DEVICE_UNAVAIL: none is running. */
+int32_t           lede_shim_control_send(uint32_t cmd_id);
 
 /* Universal clipboard-safe paste & active-app context */
 int32_t           lede_shim_inject_text(lede_shim_ctx *ctx, const char *utf8_text,

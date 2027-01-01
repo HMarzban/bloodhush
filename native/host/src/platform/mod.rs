@@ -53,6 +53,12 @@ pub trait PlatformOps {
     fn tray_set_state(handle: &mut Self::Handle, state: i32, tooltip: &str) -> i32;
     fn hotkey_start(handle: &mut Self::Handle) -> i32;
     fn hotkey_stop(handle: &mut Self::Handle) -> i32;
+    /// `LEDE_KEYS_*`: who listens for the dictation key while another app is in front.
+    fn key_mode(handle: &mut Self::Handle) -> i32;
+    fn key_setup(handle: &mut Self::Handle) -> i32;
+    fn key_label(handle: &mut Self::Handle) -> String;
+    /// Hands a tray command to the copy of the app that already runs for this user.
+    fn control_send(cmd_id: u32) -> i32;
     fn inject_text(utf8_text: &str, restore_delay_ms: u32, flags: u32) -> i32;
     fn clipboard_set(utf8_text: &str) -> i32;
     fn active_app_json(out: *mut c_char, out_len: usize) -> i32;
@@ -185,6 +191,18 @@ pub fn hotkey_start(handle: &mut PlatformHandle) -> i32 {
 }
 pub fn hotkey_stop(handle: &mut PlatformHandle) -> i32 {
     <CurrentPlatform as PlatformOps>::hotkey_stop(handle)
+}
+pub fn key_mode(handle: &mut PlatformHandle) -> i32 {
+    <CurrentPlatform as PlatformOps>::key_mode(handle)
+}
+pub fn key_setup(handle: &mut PlatformHandle) -> i32 {
+    <CurrentPlatform as PlatformOps>::key_setup(handle)
+}
+pub fn key_label(handle: &mut PlatformHandle) -> String {
+    <CurrentPlatform as PlatformOps>::key_label(handle)
+}
+pub fn control_send(cmd_id: u32) -> i32 {
+    <CurrentPlatform as PlatformOps>::control_send(cmd_id)
 }
 pub fn inject_text(utf8_text: &str, restore_delay_ms: u32, flags: u32) -> i32 {
     <CurrentPlatform as PlatformOps>::inject_text(utf8_text, restore_delay_ms, flags)

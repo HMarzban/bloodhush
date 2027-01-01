@@ -87,6 +87,15 @@ pub const LEDE_TRAY_CMD_OPEN_STUDIO: u32 = 1u32
 pub const LEDE_TRAY_CMD_TOGGLE_DICTATION: u32 = 2u32
 pub const LEDE_TRAY_CMD_TOGGLE_HUD: u32 = 3u32
 pub const LEDE_TRAY_CMD_QUIT: u32 = 4u32
+pub const LEDE_TRAY_CMD_DICTATE_DOWN: u32 = 5u32
+pub const LEDE_TRAY_CMD_DICTATE_UP: u32 = 6u32
+
+// ---- Who listens for the dictation key while another app is in front ----
+pub const LEDE_KEYS_NONE: i32 = 0i32
+pub const LEDE_KEYS_RAW: i32 = 1i32
+pub const LEDE_KEYS_DESKTOP_HOLD: i32 = 2i32
+pub const LEDE_KEYS_DESKTOP_TOGGLE: i32 = 3i32
+pub const LEDE_KEYS_DESKTOP_SETUP: i32 = 4i32
 
 // ---- Raw key event kinds & modifier bits ----
 pub const LEDE_KEY_DOWN: u8 = 1u8
@@ -263,6 +272,10 @@ pub shareable extern service HostRaw {
     fn shim_hotkey_start(ctx: ShimCtxHandle) -> i32 = "lede_shim_hotkey_start"
     fn shim_hotkey_stop(ctx: ShimCtxHandle) -> i32 = "lede_shim_hotkey_stop"
     fn shim_key_poll(ctx: ShimCtxHandle, mut out: LedeKeyEventC) -> i32 = "lede_shim_key_poll"
+    fn shim_key_mode(ctx: ShimCtxHandle) -> i32 = "lede_shim_key_mode"
+    fn shim_key_setup(ctx: ShimCtxHandle) -> i32 = "lede_shim_key_setup"
+    fn shim_key_label(ctx: ShimCtxHandle, mut out: [u8]) -> i32 = "lede_shim_key_label"
+    fn shim_control_send(cmd_id: u32) -> i32 = "lede_shim_control_send"
 
     fn shim_inject_text(ctx: ShimCtxHandle, utf8_text: std.ffi.CStr, restore_delay_ms: u32, flags: u32) -> i32 = "lede_shim_inject_text"
     fn shim_clipboard_set(ctx: ShimCtxHandle, utf8_text: std.ffi.CStr) -> i32 = "lede_shim_clipboard_set"

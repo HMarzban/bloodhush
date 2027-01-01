@@ -759,6 +759,35 @@ pub unsafe extern "C" fn lede_shim_key_poll(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_shim_key_mode(ctx: *mut LedeShimCtx) -> i32 {
+    let Some(c) = ctx.as_mut() else {
+        return LEDE_ERR_INVALID_ARG;
+    };
+    platform::key_mode(&mut c.platform)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_shim_key_setup(ctx: *mut LedeShimCtx) -> i32 {
+    let Some(c) = ctx.as_mut() else {
+        return LEDE_ERR_INVALID_ARG;
+    };
+    platform::key_setup(&mut c.platform)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_shim_key_label(ctx: *mut LedeShimCtx, out: *mut c_char, out_len: usize) -> i32 {
+    let Some(c) = ctx.as_mut() else {
+        return LEDE_ERR_INVALID_ARG;
+    };
+    write_c_string(&platform::key_label(&mut c.platform), out, out_len)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lede_shim_control_send(cmd_id: u32) -> i32 {
+    platform::control_send(cmd_id)
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn lede_shim_inject_text(
     ctx: *mut LedeShimCtx,
     utf8_text: *const c_char,

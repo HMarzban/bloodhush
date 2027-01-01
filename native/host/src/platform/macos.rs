@@ -234,6 +234,22 @@ impl PlatformOps for MacosPlatform {
         unsafe { lede_macos_hotkey_stop(handle.ptr) }
     }
 
+    fn key_mode(_handle: &mut Self::Handle) -> i32 {
+        crate::LEDE_KEYS_RAW
+    }
+
+    fn key_setup(_handle: &mut Self::Handle) -> i32 {
+        crate::LEDE_ERR_UNSUPPORTED
+    }
+
+    fn key_label(_handle: &mut Self::Handle) -> String {
+        String::new()
+    }
+
+    fn control_send(_cmd_id: u32) -> i32 {
+        crate::LEDE_ERR_UNSUPPORTED
+    }
+
     fn inject_text(utf8_text: &str, restore_delay_ms: u32, flags: u32) -> i32 {
         let Ok(c_text) = CString::new(utf8_text) else {
             return LEDE_ERR_INVALID_ARG;

@@ -241,6 +241,22 @@ impl PlatformOps for LinuxPlatform {
         LEDE_ERR_IO
     }
 
+    fn key_mode(_handle: &mut Self::Handle) -> i32 {
+        crate::LEDE_KEYS_NONE
+    }
+
+    fn key_setup(_handle: &mut Self::Handle) -> i32 {
+        crate::LEDE_ERR_UNSUPPORTED
+    }
+
+    fn key_label(_handle: &mut Self::Handle) -> String {
+        String::new()
+    }
+
+    fn control_send(_cmd_id: u32) -> i32 {
+        crate::LEDE_ERR_UNSUPPORTED
+    }
+
     /// Copies and leaves the text on the clipboard. The app lives in a browser page and has no global key here,
     /// so the browser is in front when a dictation ends: a pressed Ctrl+V would land in it, and restoring the
     /// old clipboard afterwards would lose the text.

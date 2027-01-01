@@ -38,6 +38,21 @@ pub const LEDE_ERR_NO_SPACE: i32 = -10;
 pub const LEDE_INJECT_FLAG_TERMINAL_SHIFT: u32 = 1 << 0;
 pub const LEDE_INJECT_FLAG_KEEP_CLIPBOARD: u32 = 1 << 1;
 
+/* ---- Tray commands ---- */
+pub const LEDE_TRAY_CMD_OPEN_STUDIO: u32 = 1;
+pub const LEDE_TRAY_CMD_TOGGLE_DICTATION: u32 = 2;
+pub const LEDE_TRAY_CMD_TOGGLE_HUD: u32 = 3;
+pub const LEDE_TRAY_CMD_QUIT: u32 = 4;
+pub const LEDE_TRAY_CMD_DICTATE_DOWN: u32 = 5;
+pub const LEDE_TRAY_CMD_DICTATE_UP: u32 = 6;
+
+/* ---- Who listens for the dictation key ---- */
+pub const LEDE_KEYS_NONE: i32 = 0;
+pub const LEDE_KEYS_RAW: i32 = 1;
+pub const LEDE_KEYS_DESKTOP_HOLD: i32 = 2;
+pub const LEDE_KEYS_DESKTOP_TOGGLE: i32 = 3;
+pub const LEDE_KEYS_DESKTOP_SETUP: i32 = 4;
+
 /* ---- Platform IDs ---- */
 pub const LEDE_PLATFORM_MACOS: i32 = 1;
 pub const LEDE_PLATFORM_LINUX: i32 = 2;
