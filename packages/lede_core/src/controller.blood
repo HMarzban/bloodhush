@@ -2828,7 +2828,7 @@ priv fn dispatch_rpc(
             core_protocol.RpcResponse.ok(move id, ob.finish())
         }
 
-        "shortcut.openWaylandPortal" => {
+        "shortcut.setupKey" => {
             let ok = DesktopHost.setup_desktop_key()
             let ob = new_obj()
             ob.push("ok", std.json.Value.Bool { value: ok })

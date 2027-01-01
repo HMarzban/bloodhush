@@ -163,33 +163,6 @@
   }
   .btn .rec-dot { background: currentColor; }
 
-  .window-controls {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    margin-inline-start: 4px;
-    padding-inline-start: 8px;
-    border-inline-start: 1px solid var(--border-subtle);
-  }
-  .win-ctrl-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    inline-size: 28px;
-    block-size: 26px;
-    border-radius: var(--radius-sm);
-    color: var(--ink-secondary);
-    transition: background-color var(--dur-tactile) ease, color var(--dur-tactile) ease;
-  }
-  .win-ctrl-btn:hover {
-    background: var(--bg-hover);
-    color: var(--ink-primary);
-  }
-  .win-ctrl-btn.is-close:hover {
-    background: var(--color-danger);
-    color: var(--color-on-danger, #ffffff);
-  }
-
   /* --- Main column --- */
   .studio-main {
     padding: 24px 32px 48px;
@@ -1275,6 +1248,11 @@
   }
   @media (max-width: 680px) {
     .studio-main { padding: 16px 16px 32px; }
+    /* A label and its control do not always fit side by side */
+    .inset-group .inset-row,
+    .perm-row .row-between,
+    .modal-dialog .row-between { flex-wrap: wrap; }
+    .inset-row :is(.col, .row, .select) { min-inline-size: 0; max-inline-size: 100%; }
     .history-split,
     .asr-grid,
     .core-grid,

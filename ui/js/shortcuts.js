@@ -5,7 +5,7 @@
  */
 
 import { icon } from "./icons.js";
-import { store } from "./store.js";
+import { store, desktopHasKey, keyWorks } from "./store.js";
 import { escapeHtml } from "./asr-controls.js";
 
 const MODIFIER_CODES = new Set([
@@ -69,6 +69,24 @@ export function renderKeycaps(keys, mode = "chord", platform = "macos", { active
   }).join(`<span class="kbd-plus" aria-hidden="true">+</span>`);
   const suffix = mode === "double_tap" ? `<span class="badge badge-accent ltr-isolate">× 2</span>` : "";
   return `<span class="kbd-chord" dir="ltr">${caps}${suffix}</span>`;
+}
+
+/** The key that starts a dictation, in words, or "" when none does. */
+export function startKeyLabel(state) {
+  if (desktopHasKey(state)) return state.keyLabel;
+  const primary = state.shortcuts?.[0];
+  return keyWorks(state) && primary?.keys?.length ? formatBindingLabel(primary.keys, primary.mode, state.platform) : "";
+}
+
+/** The same as keycaps. */
+export function renderStartKey(state) {
+  if (!desktopHasKey(state)) {
+    const primary = state.shortcuts?.[0];
+    return primary ? renderKeycaps(primary.keys, primary.mode, state.platform) : "";
+  }
+  const caps = state.keyLabel.split("+").map((k) => k.trim()).filter(Boolean)
+    .map((k) => `<kbd class="kbd"><span class="kbd-legend">${escapeHtml(k)}</span></kbd>`);
+  return `<span class="kbd-chord" dir="ltr">${caps.join(`<span class="kbd-plus" aria-hidden="true">+</span>`)}</span>`;
 }
 
 function normalizeChordSignature(keys) {

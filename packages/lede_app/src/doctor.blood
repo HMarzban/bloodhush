@@ -384,7 +384,7 @@ pub fn format_doctor_plain(report: DoctorReport) -> str {
         "abi: tinyasr=${report.tinyasr_version} asr=${report.asr_version} shim_ping=${report.shim_ping} perf_cores=${report.perf_cores}",
         "codesign: ${report.codesign}",
         "login_item: ${report.login_item}",
-        "permissions: microphone=${perm_label(report.permissions.microphone)} accessibility=${perm_label(report.permissions.accessibility)} input_monitoring=${perm_label(report.permissions.input_monitoring)} system_audio=${perm_label(report.permissions.system_audio)} wayland_global_shortcuts=${perm_label(report.permissions.wayland_global_shortcuts)}${whose}",
+        "permissions: microphone=${perm_label(report.permissions.microphone)} accessibility=${perm_label(report.permissions.accessibility)} input_monitoring=${perm_label(report.permissions.input_monitoring)} system_audio=${perm_label(report.permissions.system_audio)}${whose}",
         "audio: mic_count=${report.mic_count} has_non_bt_mic=${bool_str(report.has_non_bt_mic)}",
         "data_dir: ${safe_data_dir}",
         "store: dir_exists=${bool_str(report.store.dir_exists)} settings=${settings_state} history_records=${report.store.history_count} corrupt_history_lines=${report.store.corrupt_history_lines} io_error=${bool_str(report.store.io_error)}",

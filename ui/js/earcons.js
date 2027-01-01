@@ -1,5 +1,5 @@
 /**
- * Synthesized macOS-style acoustic earcons via Web Audio API.
+ * Short synthesized sounds via Web Audio API, where the host has none of its own (only the Mac has).
  * Zero bundled audio assets; plays strictly in the Studio window so dual Studio+HUD WebViews never double-play.
  */
 
@@ -9,7 +9,11 @@ const HUD_PATH_RE = /hud(\.html)?$/;
 const MIN_GAIN = 0.0001;
 const MAX_PEAK = 0.14;
 
+/** A sound that waited longer than this for the audio device would come at the wrong moment. */
+const LATE_MS = 400;
+
 let sharedCtx = null;
+let restTimer = 0;
 
 function isHudWindow() {
   if (typeof window === "undefined") return true;
@@ -104,10 +108,14 @@ export function playEarcon(kind, { enabled = true, volume = 0.65 } = {}) {
   const peak = scaled * MAX_PEAK;
 
   try {
+    // An open audio device costs power although nothing sounds: let go of it after the last tone
+    clearTimeout(restTimer);
+    restTimer = setTimeout(() => { ctx.suspend?.().catch(() => {}); }, 1000);
     if (ctx.state === "suspended" && typeof ctx.resume === "function") {
       // Avoid queuing tones at t=0 before unlock (which would burst once resumed later).
+      const asked = performance.now();
       Promise.resolve(ctx.resume()).then(() => {
-        if (ctx.state === "running") dispatchCue(ctx, kind, peak);
+        if (ctx.state === "running" && performance.now() - asked < LATE_MS) dispatchCue(ctx, kind, peak);
       }).catch(() => {});
       return true;
     }

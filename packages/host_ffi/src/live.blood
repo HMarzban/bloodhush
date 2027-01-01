@@ -231,8 +231,6 @@ priv fn permissions_snapshot_for_ctx(ctx: Option<ShimCtxHandle>) -> core_protoco
         accessibility: map_perm_state(HostRaw.shim_perm_status(ctx, LEDE_PERM_ACCESSIBILITY))
         input_monitoring: map_perm_state(HostRaw.shim_perm_status(ctx, LEDE_PERM_INPUT_MONITOR))
         system_audio: map_perm_state(HostRaw.shim_perm_status(ctx, LEDE_PERM_SYSTEM_AUDIO))
-        // Nothing talks to the GlobalShortcuts portal yet
-        wayland_global_shortcuts: core_protocol.PermissionState.NotApplicable
     }
 }
 

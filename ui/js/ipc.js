@@ -264,6 +264,10 @@ export function dispatchNotification(method, params) {
       });
       break;
 
+    case "shortcut.key_mode_changed":
+      store.update((s) => { Object.assign(s, { keyMode: params.keyMode, keyLabel: params.keyLabel || "" }); });
+      break;
+
     case "shortcut.key_event":
       store.emitKeyEvent(params);
       break;
@@ -516,7 +520,7 @@ export async function reconnect() {
   return transportMode !== "offline" || connectHttp(takeState);
 }
 
-/** End the app itself. Only a browser page needs this: the Mac has its menu bar item. */
+/** End the app itself. Closing its window leaves it running. */
 export async function quitApp() {
   await rpc("app.quit").catch((err) => {
     // The app may be gone before its answer arrives
@@ -794,7 +798,7 @@ function stopDemoDictation(commit) {
     rtl: s.dictation.detectedLangRtl,
     wordCount: fullText.split(/\s+/).filter(Boolean).length,
     injected: !clipboardOnly,
-    notice: clipboardOnly ? "Copied, press ⌘V. To paste by itself, Bloodhush needs a permission: see Settings." : null,
+    notice: clipboardOnly ? `Copied, press ${s.platform === "macos" ? "⌘V" : "Ctrl+V"} where you want the text` : null,
   });
 
   setTimeout(() => {
@@ -922,6 +926,9 @@ function handleDemoRpc(method, params) {
         else st.profiles.push(params);
       });
       return { profile: params };
+    case "shortcut.setupKey":
+      broadcastLocal("shortcut.key_mode_changed", { keyMode: "desktop_hold", keyLabel: "Ctrl+Alt+Space" });
+      return { ok: true };
     case "shortcut.validate": return checkShortcutConflict(params.keys || [], params.mode || "chord", s.platform);
     case "shortcut.save":
       store.update((st) => {

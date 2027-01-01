@@ -504,7 +504,6 @@ pub struct PermissionsSnapshot {
     pub accessibility: PermissionState = PermissionState.NotDetermined
     pub input_monitoring: PermissionState = PermissionState.NotDetermined
     pub system_audio: PermissionState = PermissionState.Unsupported
-    pub wayland_global_shortcuts: PermissionState = PermissionState.NotApplicable
 }
 
 @derive(std.Json, Eq, Show)
@@ -606,28 +605,24 @@ pub fn AppStateSnapshot.initial(platform: Platform) -> AppStateSnapshot {
             accessibility: PermissionState.NotDetermined
             input_monitoring: PermissionState.NotDetermined
             system_audio: PermissionState.NotDetermined
-            wayland_global_shortcuts: PermissionState.NotApplicable
         }
         Platform.Windows => PermissionsSnapshot {
             microphone: PermissionState.NotDetermined
             accessibility: PermissionState.NotRequired
             input_monitoring: PermissionState.NotRequired
             system_audio: PermissionState.Available
-            wayland_global_shortcuts: PermissionState.NotApplicable
         }
         Platform.LinuxX11 => PermissionsSnapshot {
             microphone: PermissionState.NotDetermined
             accessibility: PermissionState.NotRequired
             input_monitoring: PermissionState.NotRequired
             system_audio: PermissionState.Available
-            wayland_global_shortcuts: PermissionState.NotApplicable
         }
         Platform.LinuxWayland => PermissionsSnapshot {
             microphone: PermissionState.NotDetermined
             accessibility: PermissionState.NotRequired
             input_monitoring: PermissionState.NotRequired
             system_audio: PermissionState.Available
-            wayland_global_shortcuts: PermissionState.NotApplicable
         }
     }
     let key_mode = if platform is Platform.Macos { KeyMode.Raw } else { KeyMode.None }

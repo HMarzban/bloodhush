@@ -1,0 +1,312 @@
+/* The window of the app on Linux and Windows: its words, its keys, its layout, and a click on every control, tried in a real
+   browser against a stand-in for the app.  PLAYWRIGHT=<path to playwright-core> node tests/ui/native.mjs
+   SHOTS=<folder> keeps a picture of every page. */
+import { browser, check, finish, has, serve, snapshot, text } from "./app.mjs";
+
+const NOT_HERE = /⌘|⌥|⌃|⇧|macOS|\bMac\b|Menu Bar|Right Alt|System Settings|Input Monitoring|another tab|browser|portal|undefined|\[object/i;
+const THEMES = ["light", "dark", "oled", "blood", "cyberpunk"];
+const WIDTHS = [390, 700, 860, 1100, 1440];
+const SECTIONS = ["dictate", "files", "history", "languages", "style", "settings", "settings/shortcuts", "settings/profiles", "settings/vocabulary", "guide"];
+const none = { microphone: "not_required", accessibility: "not_required", inputMonitoring: "not_required", systemAudio: "unsupported" };
+
+const keys = (win) => {
+  const [mod, name] = win ? ["AltLeft", "Alt"] : ["MetaLeft", "Super"];
+  const key = (actionId, mode, codes, displayLabel) => ({ actionId, mode, keys: codes, displayLabel, holdThresholdMs: 220, doubleTapWindowMs: 320, enabled: true });
+  return [
+    key("dictate.primary", "hybrid", ["ControlRight"], "Right Ctrl"),
+    key("dictate.toggle", "toggle", [mod, "ShiftLeft", "KeyD"], `${name} + Shift + D`),
+    key("dictate.send", "chord", ["Enter"], "Enter"),
+    key("dictate.cancel", "chord", ["Escape"], "Esc"),
+    key("ui.cycle_preset", "chord", [mod, "ShiftLeft", "KeyU"], `${name} + Shift + U`),
+  ];
+};
+const spoken = { id: "tr-1", createdAtMs: 1767200000000, durationMs: 3400, source: "mic", profileId: "code", lang: "en", rtl: false, wordCount: 12, starred: false, rawText: "the harbor was quiet in the morning and nobody was in a hurry", cleanedText: "The harbor was quiet in the morning, and nobody was in a hurry.", segments: [], words: [] };
+
+/** The app as the window sees it: a bridge of the web view instead of HTTP. */
+async function app(name, os, more) {
+  const files = await serve(null);
+  const calls = [];
+  const problems = [];
+  const state = snapshot({
+    nativeEarcons: false, permissions: none, shortcuts: keys(os === "windows"), keyLabel: "", history: [spoken], supportedMediaExtensions: ["wav"],
+    ui: { preset: "glass-pill", theme: "dark", uiDirection: "ltr", earconsEnabled: true, hudShowLivePreview: true }, ...more,
+  });
+  const answer = (method, params) => {
+    calls.push({ method, params });
+    if (method === "state.getSnapshot") return state;
+    if (method === "ui.setPreferences") Object.assign(state.ui, params);
+    if (method === "onboarding.complete") state.onboardingCompleted = true;
+    if (method === "permissions.refresh") return state.permissions;
+    if (method === "permissions.request") return { status: state.permissions[params.kind] };
+    if (method === "file.pickAndEnqueue" || method === "history.export") return { cancelled: true };
+    if (method === "dictation.start") return { sessionId: "s1" };
+    return { ok: true };
+  };
+  const open = async (path = "/index.html", size = { width: 1100, height: 760 }) => {
+    const page = await (await browser.newContext({ viewport: size })).newPage();
+    page.setDefaultTimeout(8000);
+    page.on("pageerror", (e) => problems.push(e.message));
+    page.on("console", (m) => { if (m.type() === "error" || m.type() === "warning") problems.push(m.text()); });
+    page.on("filechooser", () => problems.push("the page opened a file dialog of its own"));
+    await page.exposeBinding("toApp", (_, json) => {
+      const { id, method, params } = JSON.parse(json);
+      const result = answer(method, params || {});
+      page.evaluate((msg) => window.__LEDE_ON_MESSAGE__(msg), { jsonrpc: "2.0", id, result }).catch(() => {});
+    });
+    await page.addInitScript((platform) => {
+      const mark = () => { document.documentElement.dataset.nativePlatform = platform; };
+      if (document.documentElement) mark(); else document.addEventListener("DOMContentLoaded", mark, { once: true });
+      window.webkit = { messageHandlers: { bloodhush: { postMessage: (json) => window.toApp(json) } } };
+      window.sounds = [];
+      const Real = window.AudioContext;
+      window.AudioContext = class extends Real { constructor(...a) { super(...a); window.sounds.push(this); } };
+    }, os);
+    await page.goto(`${files.url}${path}`);
+    await page.waitForFunction(() => document.querySelector(".studio-shell, .hud-root"));
+    page.tell = (method, params) => page.evaluate((msg) => window.__LEDE_ON_MESSAGE__(msg), { jsonrpc: "2.0", method, params });
+    return page;
+  };
+  return { name, os, state, calls, problems, open, kill: files.kill, called: (m) => calls.filter((c) => c.method === m) };
+}
+
+async function go(page, section) {
+  await page.evaluate(async (where) => {
+    const { store } = await import("./js/store.js");
+    store.update((s) => { s.showOnboarding = false; s.toasts = []; s.activeRoute = where === "guide" || where === "files" ? "dictate" : where.split("/")[0]; s.captureTab = where === "files" ? "files" : "scratchpad"; });
+  }, section);
+  const [, tab] = section.split("/");
+  if (section.startsWith("settings") || section === "guide") {
+    if (section === "guide") await page.locator('[data-nav="settings"]').click();
+    await page.locator(`[data-settings-tab="${tab || "general"}"]`).click();
+  }
+  if (section === "guide") {
+    await page.locator('[data-action="open-onboarding"]').click();
+    while (await page.locator("[data-onboard-next]").count()) await page.locator("[data-onboard-next]").click();
+  }
+}
+
+const WHO = [
+  ["windows", "windows", { platform: "windows", keyMode: "raw" }, { start: "Right Ctrl" }],
+  ["linux x11", "linux", { platform: "linux_x11", keyMode: "raw" }, { start: "Right Ctrl" }],
+  ["linux hold", "linux", { platform: "linux_wayland", keyMode: "desktop_hold", keyLabel: "Ctrl+Alt+Space" }, { start: "Hold and speak", desktop: "Hold it while you speak" }],
+  ["linux toggle", "linux", { platform: "linux_wayland", keyMode: "desktop_toggle", keyLabel: "Super+Alt+D" }, { start: "Press, speak, press again", desktop: "Holding does not work here" }],
+  ["linux setup", "linux", { platform: "linux_wayland", keyMode: "desktop_setup" }, { start: "Press Dictate and speak", button: true }],
+  ["linux none", "linux", { platform: "linux_wayland", keyMode: "none" }, { start: "Press Dictate and speak", desktop: "bloodhush --toggle" }],
+  ["windows none", "windows", { platform: "windows", keyMode: "none" }, { start: "Press Dictate and speak", desktop: "The key does not work here" }],
+];
+
+/** First start, and what each place says about the key. */
+async function words([name, os, more, expected]) {
+  const a = await app(name, os, { ...more, onboardingCompleted: false, history: [] });
+  const page = await a.open();
+  check(`${name}: the guide starts with the language, step 1 of 2`, (await has(page, "Step 1 of 2")) && !NOT_HERE.test(await text(page)), await text(page));
+  await page.locator("[data-onboard-next]").click();
+  check(`${name}: then says how to start, and offers the displays`, (await has(page, expected.start)) && (await page.locator(".onboard-presets button").count()) === 6 && !NOT_HERE.test(await text(page)), await text(page));
+  const guideButton = page.locator('#onboarding-root [data-action="setup-key"]');
+  check(`${name}: the guide ${expected.button ? "has" : "needs no"} button for the key`, (await guideButton.count()) === (expected.button ? 1 : 0));
+  check(`${name}: "Ready" is only said when it is true`, (await page.locator("#onboarding-root .view-title").innerText()) === (expected.button ? "Almost Ready" : "Ready"));
+  if (expected.button) {
+    await guideButton.click();
+    await page.waitForTimeout(50);
+    check(`${name}: the button asks the desktop`, a.called("shortcut.setupKey").length === 1);
+    await page.tell("shortcut.key_mode_changed", { keyMode: "desktop_hold", keyLabel: "Ctrl+Alt+Space", globalShortcuts: true });
+    check(`${name}: when the person agreed, the guide shows the key at once`, (await has(page, "Hold and speak")) && (await guideButton.count()) === 0);
+    await page.tell("shortcut.key_mode_changed", { keyMode: "desktop_setup", keyLabel: "", globalShortcuts: false });
+  }
+  await page.locator("[data-onboard-finish]").click();
+  await page.locator("#onboarding-root").waitFor({ state: "detached" });
+  check(`${name}: Dictate says the same`, (await has(page, expected.start)) && !NOT_HERE.test(await text(page)), await text(page));
+  const caps = (await page.locator(".transcript-surface .kbd").allInnerTexts()).join("+");
+  check(`${name}: the key caps are those of the key`, caps === (more.keyMode === "raw" ? "Right Ctrl" : more.keyLabel || ""), caps);
+
+  const chrome = await page.evaluate(() => ({ bay: document.querySelector(".sidebar-traffic-bay").offsetHeight, controls: document.querySelectorAll(".window-controls, [data-window-action]").length }));
+  check(`${name}: no window buttons and no room for them`, chrome.bay === 0 && chrome.controls === 0, JSON.stringify(chrome));
+  await page.locator(".studio-topbar").dblclick({ position: { x: 300, y: 5 } });
+  check(`${name}: the title bar of the system moves the window, not the page`, a.called("window.action").length === 0);
+
+  await go(page, "settings/shortcuts");
+  const seen = await text(page);
+  if (more.keyMode === "raw") {
+    check(`${name}: every shortcut is listed, and can be changed`, (await page.locator(".shortcut-row").count()) === a.state.shortcuts.length && (await page.locator('[data-role="capture-btn"]').isVisible()) && !NOT_HERE.test(seen), seen);
+  } else {
+    check(`${name}: Settings says what works`, (!expected.desktop || seen.includes(expected.desktop)) && (await page.locator(".shortcut-row, [data-role]").count()) === 0 && !NOT_HERE.test(seen), seen);
+    const buttons = await page.locator('#studio-view-host [data-action="setup-key"]').count();
+    check(`${name}: and ${more.keyMode === "none" ? "offers nothing that cannot work" : "has one button"}`, buttons === (more.keyMode === "none" ? 0 : 1));
+  }
+  await go(page, "settings");
+  check(`${name}: no permission that this system does not have`, (await page.locator("[data-perm-row]").count()) === 0);
+  check(`${name}: the settings of an app of its own`, (await has(page, "Launch at Login")) && (await has(page, "Keep on clipboard")) && !NOT_HERE.test(await text(page)), await text(page));
+  await go(page, "files");
+  await page.locator('[data-action="browse-audio-files"]').click();
+  await page.waitForTimeout(50);
+  check(`${name}: Choose Files opens the dialog of the system`, a.called("file.pickAndEnqueue").length === 1 && (await page.locator('input[type="file"]').count()) === 0);
+  check(`${name}: no error in the page`, a.problems.length === 0, a.problems.join(" | "));
+  await a.kill();
+}
+
+/** Every page, theme, direction and width: nothing wider than the window, nothing cut off or on top of something else. */
+async function layout([name, os, more], themes) {
+  const a = await app(name, os, more);
+  const page = await a.open();
+  const bad = [];
+  for (const theme of themes) {
+    for (const dir of ["ltr", "rtl"]) {
+      await page.evaluate(async (ui) => { const { store } = await import("./js/store.js"); store.mergeUiPrefsFromServer(ui); }, { theme, uiDirection: dir });
+      for (const section of SECTIONS) {
+        await page.setViewportSize({ width: 1100, height: 760 });
+        await go(page, section);
+        for (const width of WIDTHS) {
+          await page.setViewportSize({ width, height: 760 });
+          const found = await page.evaluate(() => {
+            const out = [];
+            const W = document.documentElement.clientWidth;
+            if (document.documentElement.scrollWidth > W) out.push(`page ${document.documentElement.scrollWidth} > ${W}`);
+            const main = document.querySelector(".modal-dialog") || document.querySelector(".studio-main");
+            if (main.scrollWidth > main.clientWidth + 1) out.push(`${main.className} scrolls sideways by ${main.scrollWidth - main.clientWidth}`);
+            const scope = document.querySelector("#onboarding-root") || document;
+            for (const el of scope.querySelectorAll("button, select, input, .kbd, .badge, .notice-bar, .ui-prose, h1, h2, h3")) {
+              const r = el.getBoundingClientRect();
+              if (!r.width || el.closest(".sr-only, .hud-stage, .region-pills, [hidden]") || getComputedStyle(el).position === "absolute") continue;
+              if (r.left < -1 || r.right > W + 1) out.push(`${el.tagName}.${el.className} "${el.innerText?.slice(0, 20)}" outside: ${Math.round(r.left)}..${Math.round(r.right)} of ${W}`);
+            }
+            for (const row of scope.querySelectorAll(".inset-row, .notice-bar, .topbar-actions, .perm-row .row-between")) {
+              const kids = [...row.children].map((c) => c.getBoundingClientRect()).filter((r) => r.width);
+              kids.forEach((r, i) => kids.slice(i + 1).forEach((q) => { if (r.left < q.right - 1 && q.left < r.right - 1 && r.top < q.bottom - 1 && q.top < r.bottom - 1) out.push(`overlap in ${row.className}: ${row.innerText.slice(0, 40)}`); }));
+            }
+            return out;
+          });
+          found.forEach((f) => bad.push(`${theme} ${dir} ${width} ${section}: ${f}`));
+          if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/${name}-${theme}-${dir}-${width}-${section}.png`.replace(/ |\/(?=shortcuts|profiles|vocabulary)/g, "_") });
+        }
+      }
+    }
+  }
+  check(`${name}: ${themes.join(", ")}: every page fits from ${WIDTHS[0]} to ${WIDTHS.at(-1)} px, both directions`, bad.length === 0, `${bad.length}: ${bad.slice(0, 6).join("\n       ")}`);
+  check(`${name}: ${themes.join(", ")}: no error in the page`, a.problems.length === 0, a.problems.slice(0, 3).join(" | "));
+  await a.kill();
+}
+
+/** A real click on every control of a page. The page is put back before each one. */
+async function clicks([name, os, more], sections) {
+  const a = await app(name, os, more);
+  const page = await a.open();
+  const missed = [];
+  let count = 0;
+  for (const section of sections) {
+    const scope = section === "guide" ? "#onboarding-root " : "";
+    const controls = `:is(${scope}button, ${scope}select, ${scope}summary, ${scope}input:not([type=range]), ${scope}textarea):visible:enabled`;
+    for (let i = 0; ; i += 1) {
+      await go(page, section);
+      const all = page.locator(controls);
+      if (i >= (await all.count())) break;
+      const el = all.nth(i);
+      const label = await el.evaluate((e) => `${e.tagName} ${Object.entries(e.dataset).join(" ")} ${e.innerText?.slice(0, 20) || ""}`);
+      if (/quit-app/.test(label)) continue;
+      count += 1;
+      await el.click({ timeout: 1500 }).catch((e) => missed.push(`${section}: ${label}: ${e.message.split("\n")[0]}`));
+      await page.keyboard.press("Escape");
+    }
+  }
+  const failures = (await text(page)).match(/.*failed.*/gi) || [];
+  check(`${name}: ${sections.join(", ")}: a click on each of the ${count} controls`, count > 5 && !missed.length && !failures.length, missed.concat(failures).slice(0, 5).join("\n       "));
+  check(`${name}: ${sections.join(", ")}: no error after all clicks`, a.problems.length === 0, a.problems.slice(0, 3).join(" | "));
+  await a.kill();
+}
+
+async function rest() {
+  /* What the host can change while the window is open, and the sounds */
+  const a = await app("sounds", "linux", { platform: "linux_x11", keyMode: "raw" });
+  const page = await a.open();
+  await page.locator('.dictate-toolbar [data-action="quick-dictate"]').click();
+  await page.tell("dictation.state", { phase: "listening_speech", sessionId: "s1", elapsedMs: 0 });
+  await page.waitForTimeout(200);
+  const states = () => page.evaluate(() => window.sounds.map((c) => c.state).join());
+  check("a sound plays at the start of a dictation", (await states()) === "running", await states());
+  await page.waitForTimeout(1300);
+  check("afterwards the audio device is let go", (await states()) === "suspended", await states());
+  await page.tell("dictation.final", { transcriptId: "tr-2", cleanedText: "one two", lang: "en", injected: false, notice: "Copied, press Ctrl+V where you want the text" });
+  await page.waitForTimeout(200);
+  check("and it sounds again at the end", (await states()) === "running", await states());
+  await go(page, "settings");
+  await page.locator('[data-action="quit-app"]').click();
+  await page.waitForTimeout(50);
+  check("Quit in Settings reaches the app", a.called("app.quit").length === 1);
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent("bloodhush-native-file-drop", { detail: { paths: ["/home/me/a talk.wav"] } })));
+  await page.waitForTimeout(50);
+  check("dropped files reach the app with their path", a.called("file.enqueue")[0]?.params.paths[0] === "/home/me/a talk.wav");
+  for (const [uri, path] of [["file:///home/me/a%20talk.wav", "/home/me/a talk.wav"], ["file:///C:/Users/me/talk.wav", "C:/Users/me/talk.wav"]]) {
+    await page.evaluate((list) => {
+      const data = new DataTransfer();
+      data.setData("text/uri-list", list);
+      document.querySelector("#file-dropzone").dispatchEvent(new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true }));
+    }, uri);
+    await page.waitForTimeout(50);
+    check(`and ${uri} is ${path}`, a.called("file.enqueue").at(-1)?.params.paths[0] === path, JSON.stringify(a.called("file.enqueue").at(-1)));
+  }
+  await a.kill();
+
+  /* A question that the desktop or Windows really has */
+  const p = await app("permission", "linux", { platform: "linux_wayland", keyMode: "desktop_hold", keyLabel: "Ctrl+Alt+Space", permissions: { ...none, accessibility: "not_determined" } });
+  const asks = await p.open();
+  await go(asks, "settings");
+  check("Linux: pasting has its row, without a settings page that does not exist", (await asks.locator("[data-perm-row]").count()) === 1 && (await has(asks, "Auto-Paste")) && (await asks.locator("[data-open-perm-settings]").count()) === 0);
+  await asks.locator("[data-req-perm]").click();
+  check("Linux: says what to do when the desktop asks", (await has(asks, "When your desktop asks")) && !NOT_HERE.test(await text(asks)), await text(asks));
+  await p.kill();
+  const w = await app("permission", "windows", { platform: "windows", keyMode: "raw", permissions: { ...none, microphone: "denied" } });
+  const mic = await w.open();
+  await go(mic, "settings");
+  await mic.locator("[data-open-perm-settings]").click();
+  check("Windows: the microphone has its row, and says where its switch is", (await has(mic, "Let desktop apps access your microphone")) && w.called("permissions.openSettings").length === 1 && !NOT_HERE.test(await text(mic)), await text(mic));
+  await w.kill();
+
+  /* The floating display */
+  for (const [os, more, label] of [["windows", { platform: "windows", keyMode: "raw" }, "Right Ctrl"], ["linux", { platform: "linux_wayland", keyMode: "desktop_hold", keyLabel: "Ctrl+Alt+Space" }, "Ctrl+Alt+Space"]]) {
+    const h = await app("hud", os, { ...more, hudVisible: true, ui: { preset: "notch-island", theme: "dark", hudShowLivePreview: true } });
+    const hud = await h.open("/hud.html", { width: 560, height: 180 });
+    await hud.locator('[data-hud-action="commit"]').first().waitFor({ state: "attached" });
+    const html = await hud.content();
+    check(`${os}: the notch names the key`, html.includes(`Dictate · ${label}`) && !/Right ⌥/.test(html));
+    check(`${os}: the notch hangs at the top centre`, await hud.evaluate(() => { const r = document.querySelector(".hud-notch-assembly").getBoundingClientRect(); return r.top <= 1 && Math.abs(r.left + r.right - innerWidth) < 3; }));
+    check(`${os}: no error in the display`, h.problems.length === 0, h.problems.join(" | "));
+    await h.kill();
+  }
+
+  /* The page and the core warn about the same keys: the lists of packages/core_shortcuts */
+  const c = await app("conflicts", "linux", { platform: "linux_x11", keyMode: "raw" });
+  const conflicts = await c.open();
+  const verdicts = await conflicts.evaluate(async () => {
+    const { checkShortcutConflict } = await import("./js/shortcuts.js");
+    const say = (platform, list) => list.split(" ").map((k) => checkShortcutConflict(k.split("+"), "chord", platform).severity);
+    const taken = "MetaLeft+KeyL AltLeft+F4 AltLeft+Tab ControlLeft+AltLeft+Delete";
+    const shared = "MetaLeft MetaLeft+Space ControlLeft+Space AltLeft+Space ControlLeft+KeyC AltRight MetaLeft+ShiftLeft+KeyS";
+    return {
+      blocked: [...say("windows", `${taken} ControlLeft+ShiftLeft+Escape`), ...say("linux_x11", taken)],
+      warning: [...say("windows", `${shared} MetaLeft+KeyH`), ...say("linux_wayland", `${shared} AltLeft+F2 ControlLeft+AltLeft+KeyT MetaLeft+ShiftLeft+Space`)],
+      clean: [...say("windows", "ControlRight AltLeft+ShiftLeft+KeyE"), ...say("linux_x11", "ControlRight MetaLeft+AltLeft+Space MetaLeft+ShiftLeft+KeyM")],
+    };
+  });
+  for (const [severity, got] of Object.entries(verdicts)) check(`${got.length} key combinations are ${severity}`, got.every((g) => g === severity), got.join());
+  await c.kill();
+}
+
+// Only some of it: node tests/ui/native.mjs layout
+const wanted = (part) => !process.argv[2] || process.argv.slice(2).includes(part);
+const byName = (name) => WHO.find((w) => w[0] === name);
+const permission = ["windows with a question", "windows", { platform: "windows", keyMode: "raw", permissions: { ...none, microphone: "denied" } }];
+const hold = byName("linux hold");
+const parts = {
+  words: () => WHO.map(words),
+  rest: () => [rest()],
+  layout: () => [
+    layout(hold, ["light", "dark"]), layout(hold, ["oled", "blood"]), layout(hold, ["cyberpunk"]),
+    layout(permission, ["light", "cyberpunk"]), layout(byName("linux setup"), ["dark"]), layout(byName("linux none"), ["blood"]),
+  ],
+  clicks: () => [
+    clicks(byName("windows"), ["dictate", "files", "history", "style", "guide"]), clicks(byName("windows"), ["languages"]),
+    clicks(byName("windows"), ["settings", "settings/shortcuts", "settings/profiles", "settings/vocabulary"]),
+    clicks(hold, ["dictate", "settings", "settings/shortcuts", "guide"]), clicks(byName("linux setup"), ["settings/shortcuts", "guide"]),
+  ],
+};
+await Promise.all(Object.entries(parts).flatMap(([part, run]) => (wanted(part) ? run() : [])));
+await finish();

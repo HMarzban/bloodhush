@@ -820,7 +820,6 @@ priv fn default_fake_host_state() -> FakeHostState {
             accessibility: core_protocol.PermissionState.Granted
             input_monitoring: core_protocol.PermissionState.Granted
             system_audio: core_protocol.PermissionState.NotDetermined
-            wayland_global_shortcuts: core_protocol.PermissionState.NotApplicable
         }
         mic_devices: [
             core_protocol.MicDevice { id: "default", name: "Built-in Microphone", is_default: true },

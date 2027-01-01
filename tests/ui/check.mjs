@@ -1,83 +1,8 @@
-/* What the page says when the app is gone, on Linux, or out of disk space, tried in a real browser against a stand-in for the app.
+/* What the page says when the app is gone or out of disk space, and how it behaves on the Mac. The windows of Linux and Windows: native.mjs.
    PLAYWRIGHT=<path to playwright-core> node tests/ui/check.mjs */
-import { createServer } from "node:http";
-import { readFile } from "node:fs/promises";
-import { createRequire } from "node:module";
-import { extname, join, normalize } from "node:path";
-import { fileURLToPath } from "node:url";
-
-const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT || "playwright-core");
-const UI = fileURLToPath(new URL("../../ui/", import.meta.url));
-const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
-
-let failed = 0;
-function check(what, ok, seen = "") {
-  if (!ok) failed += 1;
-  console.log(`${ok ? "ok  " : "FAIL"} ${what}${ok ? "" : `  ${seen}`}`);
-}
-
-/** Serves ui/ like the app. `rpc(method, params)` answers; without it this is a plain file server. */
-async function serve(rpc, port = 0) {
-  const events = new Set();
-  const calls = [];
-  const refuse = { events: 0 };
-  const server = createServer(async (req, res) => {
-    const path = new URL(req.url, "http://x").pathname;
-    if (rpc && path === "/events") {
-      if (refuse.events) { res.writeHead(refuse.events).end("{}"); return; }
-      res.writeHead(200, { "Content-Type": "text/event-stream" }).write(": connected\n\n");
-      events.add(res);
-      req.on("close", () => events.delete(res));
-      return;
-    }
-    if (rpc && path === "/rpc") {
-      let body = "";
-      for await (const part of req) body += part;
-      const { id, method, params } = JSON.parse(body);
-      calls.push(method);
-      let answer;
-      try { answer = { result: rpc(method, params) ?? { ok: true } }; } catch (e) { answer = { error: { code: -32603, message: e.message } }; }
-      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id, ...answer }));
-      return;
-    }
-    try {
-      if (req.method !== "GET") throw new Error("no such thing");
-      const file = join(UI, normalize(path === "/" ? "/index.html" : path));
-      const body = await readFile(file);
-      res.writeHead(200, { "Content-Type": TYPES[extname(file)] || "application/octet-stream" }).end(body);
-    } catch {
-      res.writeHead(404).end();
-    }
-  });
-  await new Promise((done) => server.listen(port, "127.0.0.1", done));
-  return {
-    calls,
-    refuse,
-    listeners: () => events.size,
-    port: server.address().port,
-    url: `http://127.0.0.1:${server.address().port}`,
-    push: (method, params) => events.forEach((r) => r.write(`data: ${JSON.stringify({ jsonrpc: "2.0", method, params })}\n\n`)),
-    kill: () => new Promise((done) => { server.close(done); server.closeAllConnections(); }),
-  };
-}
+import { browser, check, finish, has, open, serve, snapshot, text } from "./app.mjs";
 
 const MADE_UP = /Two-pass beam|35 megabytes|lock-free SPSC|ready locally on this Mac/;
-const browser = await chromium.launch({ channel: process.env.CHANNEL || "chrome", headless: true });
-async function open(url) {
-  const page = await (await browser.newContext({ viewport: { width: 1200, height: 800 } })).newPage();
-  page.setDefaultTimeout(8000);
-  page.on("pageerror", (e) => check("no error in the page", false, e.message));
-  await page.goto(url);
-  return page;
-}
-const text = (page) => page.locator("body").innerText();
-const has = (page, words) => page.getByText(words).first().waitFor({ timeout: 6000 }).then(() => true, () => false);
-
-const snapshot = (more = {}) => ({
-  schemaVersion: "1.0.0", onboardingCompleted: true, history: [], dictionary: [], snippets: [],
-  models: { core: { sileroVad: "installed", tinyLid: "installed", tinyPar: "installed" } }, ...more,
-});
-
 /* The app dies under an open page */
 async function appGone(page, kill, restart) {
   await page.locator('.dictate-toolbar [data-action="quick-dictate"]').waitFor();
@@ -272,27 +197,9 @@ await Promise.all([503, 403].map(async (code) => {
   check("Quit shows the whole text of the dictation it ended", (await has(page, "Bloodhush does not answer")) && (await has(page, "my last words")) && (await has(page, "Saved to History")), await text(page));
   await app.kill();
 }
-/* First start on Linux: nothing about the Mac, no key, no floating displays */
-for (const platform of ["linux_x11", "linux_wayland"]) {
-  const none = { microphone: "not_required", accessibility: "not_required", inputMonitoring: "not_required" };
-  const linux = snapshot({ platform, globalShortcuts: false, onboardingCompleted: false, permissions: none });
-  const app = await serve((method) => (method === "state.getSnapshot" ? linux : undefined));
-  const page = await open(`${app.url}/index.html`);
-  const wrong = /Privacy & Security|Grant|Right Alt|Input Monitoring|System Settings|portal/i;
-  check(`${platform}: the guide starts with the language, step 1 of 2`, (await has(page, "Step 1 of 2")) && !wrong.test(await text(page)), await text(page));
-  await page.locator("[data-onboard-next]").click();
-  check(`${platform}: then says how to start`, (await has(page, "Press Dictate and speak")) && (await page.locator(".onboard-presets").count()) === 0 && !wrong.test(await text(page)));
-  await page.locator("[data-onboard-finish]").click();
-  await page.locator("#onboarding-root").waitFor({ state: "detached" });
-  check(`${platform}: Dictate shows no key`, (await page.locator(".kbd").count()) === 0 && (await page.locator('[data-action="topbar-toggle-hud"]').count()) === 0);
-  await page.locator('[data-nav="settings"]').click();
-  check(`${platform}: Settings asks for no permission`, !wrong.test(await text(page)), await text(page));
-  await page.locator('[data-settings-tab="shortcuts"]').click();
-  check(`${platform}: Settings says that keys do not work`, (await has(page, "has no keyboard shortcuts on Linux")) && (await page.locator(".kbd").count()) === 0);
-  await app.kill();
-}
+/* First start on the Mac */
 {
-  const mac = snapshot({ platform: "macos", globalShortcuts: true, onboardingCompleted: false, permissions: { microphone: "denied" } });
+  const mac = snapshot({ platform: "macos", onboardingCompleted: false, permissions: { microphone: "denied" } });
   const app = await serve((method) => (method === "state.getSnapshot" ? mac : undefined));
   const page = await open(`${app.url}/index.html`);
   check("the Mac keeps its three steps and its permissions", (await has(page, "Step 1 of 3")) && (await has(page, "Global Hotkeys")));
@@ -453,7 +360,7 @@ await Promise.all([["Dynamic Notch", "notch-island"], ["Floating Pill", "glass-p
 {
   let permissions = { microphone: "granted", accessibility: "denied", inputMonitoring: "denied" };
   let more = { hasPasted: true };
-  const app = await serve((method) => (method === "state.getSnapshot" ? snapshot({ platform: "macos", globalShortcuts: true, permissions, ...more })
+  const app = await serve((method) => (method === "state.getSnapshot" ? snapshot({ platform: "macos", permissions, ...more })
     : method === "permissions.refresh" ? permissions : undefined));
   const page = await open(`${app.url}/index.html`);
   const notice = page.locator("[data-permission-notice]");
@@ -549,6 +456,4 @@ await Promise.all([["Dynamic Notch", "notch-island"], ["Floating Pill", "glass-p
   await files.kill();
 }
 
-await browser.close();
-console.log(failed ? `${failed} failed` : "all passed");
-process.exit(failed ? 1 : 0);
+await finish();

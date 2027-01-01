@@ -506,6 +506,8 @@ export const DEFAULT_SHORTCUTS = [
 ];
 
 export function detectBrowserPlatform() {
+  const native = document.documentElement.dataset.nativePlatform;
+  if (native) return native === "linux" ? "linux_x11" : native;
   const ua = (navigator.userAgent || "").toLowerCase();
   if (ua.includes("win")) return "windows";
   if (ua.includes("linux")) return "linux_x11";
@@ -538,7 +540,10 @@ export function createInitialState() {
       ? ["wav", "mp3", "m4a", "aac", "flac", "alac", "aiff", "caf", "mp4", "mov"]
       : ["wav"],
     nativeEarcons: false,
-    globalShortcuts: platform === "macos",
+    // Who hears the key: "raw" this app, "desktop_hold" and "desktop_toggle" the desktop, "desktop_setup" nobody until the
+    // person agrees, "none" nobody, "" not known yet
+    keyMode: platform === "macos" ? "raw" : "",
+    keyLabel: "", // what the desktop calls its key
     hasPasted: false,
     onboardingCompleted: true,
     showOnboarding: false,
@@ -550,7 +555,6 @@ export function createInitialState() {
       accessibility: "granted",
       inputMonitoring: "granted",
       systemAudio: "not_determined",
-      waylandGlobalShortcuts: "not_applicable",
     },
     ui: {
       preset: "glass-pill",
@@ -914,8 +918,9 @@ class LedeStore {
       if (typeof snapshot.nativeEarcons === "boolean") {
         s.nativeEarcons = snapshot.nativeEarcons;
       }
-      if (typeof snapshot.globalShortcuts === "boolean") {
-        s.globalShortcuts = snapshot.globalShortcuts;
+      if (typeof snapshot.keyMode === "string") {
+        s.keyMode = snapshot.keyMode;
+        s.keyLabel = snapshot.keyLabel || "";
       }
       if (typeof snapshot.hasPasted === "boolean") s.hasPasted = snapshot.hasPasted;
       if (typeof snapshot.onboardingCompleted === "boolean") {
@@ -1107,7 +1112,13 @@ export function formatTimer(ms) {
 export const isAllowed = (status) => ["granted", "chosen_apps", "not_required", "not_applicable"].includes(status);
 
 /** Whether a key starts a dictation while another app is in front. */
-export const keyWorks = (state) => state.globalShortcuts && isAllowed(state.permissions?.inputMonitoring);
+export const keyWorks = (state) => desktopHasKey(state) || (state.keyMode === "raw" && isAllowed(state.permissions?.inputMonitoring));
+
+/** The desktop hears the key and tells the app, as on Wayland. */
+export const desktopHasKey = (state) => state.keyMode === "desktop_hold" || state.keyMode === "desktop_toggle";
+
+/** Where the mark of the app is while no window is open. */
+export const trayName = (state) => (state.platform === "macos" ? "Menu Bar" : "Tray");
 
 export function getActiveProfile(state) {
   const id = state.dictation.pinnedProfileId || state.dictation.activeProfileId || "code";

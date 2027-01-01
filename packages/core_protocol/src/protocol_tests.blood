@@ -37,11 +37,9 @@ test "UiPreferences round-trips all 6 live presets and wire names" {
 test "AppStateSnapshot initial platform permissions and JSON round-trip" {
     let snap = AppStateSnapshot.initial(Platform.LinuxWayland)
     assert snap.schema_version == "1.0.0"
-    assert snap.permissions.wayland_global_shortcuts == PermissionState.NotApplicable
     let wire = std.json.encode<AppStateSnapshot>(snap)
     assert wire.contains("\"schemaVersion\":\"1.0.0\"")
     assert wire.contains("\"platform\":\"linux_wayland\"")
-    assert wire.contains("\"waylandGlobalShortcuts\":\"not_applicable\"")
     let decoded = std.json.decode<AppStateSnapshot>(wire)?
     assert decoded == snap
 }

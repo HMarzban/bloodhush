@@ -55,8 +55,6 @@ const PATHS = {
   diff: `<path d="M12 3v14"/><path d="M5 10h14"/><path d="M5 21h14"/>`,
   sun: `<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>`,
   moon: `<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>`,
-  minus: `<line x1="5" y1="12" x2="19" y2="12"/>`,
-  square: `<rect x="5" y="5" width="14" height="14" rx="1"/>`,
   notch: `<path d="M3 5h18"/><path d="M7 5v3a3 3 0 0 0 3 3h4a3 3 0 0 0 3-3V5"/><circle cx="12" cy="8" r="1" fill="currentColor" stroke="none"/>`,
 };
 

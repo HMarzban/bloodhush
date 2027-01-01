@@ -13,12 +13,12 @@ import {
 } from "./asr-controls.js";
 import {
   store, HUD_PRESETS, ACCENT_PRESETS, CORE_MODELS, PACK_REGIONS, CUSTOM_BASE_TO_PRESET,
-  getPackRegion, exportCustomHudJson, formatBytes, formatSpeed, formatTimer, getActiveProfile, isAllowed, keyWorks, STUDIO_HUE_SL,
+  getPackRegion, exportCustomHudJson, formatBytes, formatSpeed, formatTimer, getActiveProfile, isAllowed, keyWorks, desktopHasKey, trayName, STUDIO_HUE_SL,
 } from "./store.js";
 import { rpc, mutate, reconnect, quitApp, hasNativeBridge, getTransportMode, dismissClipboardNotice, isNotSaved, OFFLINE_MESSAGE, DOWNLOAD_FAILED } from "./ipc.js";
 import { playEarcon } from "./earcons.js";
 import { mountHud } from "./presets.js";
-import { mountShortcutRecorder, renderKeycaps, platformLabel } from "./shortcuts.js";
+import { mountShortcutRecorder, renderKeycaps, renderStartKey } from "./shortcuts.js";
 import { SpectrumRenderer } from "./spectrum.js";
 
 /* ==========================================================================
@@ -64,7 +64,6 @@ const PRESET_LABELS = {
   "kinetic-orb": "Orb",
   "caption-bar": "Captions",
   "studio-dock": "Dock",
-  stealth: "Menu Bar",
 };
 
 const REGION_LABELS = {
@@ -102,7 +101,7 @@ const SHORTCUT_MODES = { hybrid: "Hybrid", hold: "Hold", toggle: "Toggle", doubl
 /** Catalog names carry technical notes in parentheses; tooltips and search keep the full detail. */
 const plainName = (name) => String(name || "").replace(/\s*\([^)]*\)/g, "").trim();
 
-const presetLabel = (id) => PRESET_LABELS[id] || id;
+const presetLabel = (id) => (id === "stealth" ? trayName(store.getState()) : PRESET_LABELS[id] || id);
 const profileLabel = (state, id) => PROFILE_LABELS[id] || plainName(state.profiles.find((p) => p.id === id)?.name) || id;
 
 const FRIENDLY_APP_NAMES = {
@@ -203,7 +202,7 @@ function setHudVisible(visible) {
     }
     if (res?.switchedFromStealth) {
       const nextName = presetLabel(store.getState().ui.preset);
-      store.pushToast(`Switched from Menu Bar to ${nextName}`, "info");
+      store.pushToast(`Switched from ${presetLabel("stealth")} to ${nextName}`, "info");
     }
   }).catch((err) => {
     store.update((s) => { s.hudVisible = !visible; });
@@ -425,7 +424,7 @@ const TIMESTAMPS_ID = "dictate-timestamps";
 function computeStructuralKey(state, localUi, section) {
   const { dictation: d, models } = state;
   return JSON.stringify([
-    section, state.captureTab, state.connectionMode, state.openElsewhere, state.platform, state.globalShortcuts, state.hasPasted,
+    section, state.captureTab, state.connectionMode, state.openElsewhere, state.platform, state.keyMode, state.keyLabel, state.hasPasted,
     // Resolved values: an OS theme or motion change notifies without touching state.ui
     store.resolveEffectiveTheme(), store.isReducedMotion(),
     state.showOnboarding, localUi.onboardingStep,
@@ -744,7 +743,7 @@ export function mountStudio(root) {
   async function refreshPermissionsNow() {
     if (permRefreshInFlight) return;
     const st = store.getState();
-    if (st.platform !== "macos" && Object.keys(localUi.permPending).length === 0) return;
+    if (!permissionKinds(st).length) return;
     permRefreshInFlight = true;
     try {
       const next = await rpc("permissions.refresh", {});
@@ -786,8 +785,6 @@ export function mountStudio(root) {
 function renderTopbar(state, localUi, section) {
   const isListening = isListeningPhase(state.dictation.phase);
   const downloads = getActiveDownloads(state);
-  const { windowChrome, nativePlatform } = document.documentElement.dataset;
-  const showWinControls = windowChrome === "custom" && (nativePlatform || state.platform) !== "macos";
   const nextTheme = store.resolveEffectiveTheme() === "light" ? "dark" : "light";
 
   return `
@@ -815,13 +812,6 @@ function renderTopbar(state, localUi, section) {
             : `${icon("mic", { size: 13 })} Dictate`}
         </button>
         ${state.connectionMode === "http" ? `<button type="button" class="btn btn-sm btn-ghost" data-action="quit-app" title="Quit ${escapeHtml(BRAND.name)}. Closing this page leaves it running.">Quit</button>` : ""}
-        ${showWinControls ? `
-          <div class="window-controls" role="group" aria-label="Window">
-            <button type="button" class="win-ctrl-btn" data-window-action="minimize" aria-label="Minimize" title="Minimize">${icon("minus", { size: 13 })}</button>
-            <button type="button" class="win-ctrl-btn" data-window-action="zoom" aria-label="Maximize" title="Maximize">${icon("square", { size: 12 })}</button>
-            <button type="button" class="win-ctrl-btn is-close" data-window-action="close" aria-label="Close" title="Close">${icon("x", { size: 13 })}</button>
-          </div>
-        ` : ""}
       </div>
     </header>
   `;
@@ -863,6 +853,21 @@ const PERMISSIONS = {
   },
 };
 
+/** What the permission is called, what it is for, and where to give it, in the words of this system. */
+function permissionMeta(kind, platform) {
+  const mac = PERMISSIONS[kind];
+  if (platform === "macos") return { ...mac, how: `Enable ${BRAND.name} in ${mac.pane}`, settings: true };
+  const { title, hint } = mac;
+  if (kind === "accessibility") {
+    return { title, hint, how: `When your desktop asks, allow ${BRAND.name} to use the keyboard. It asks once.`, settings: false };
+  }
+  return platform === "windows"
+    ? { title, hint, how: "In Windows Settings › Privacy & security › Microphone, switch on “Let desktop apps access your microphone”", settings: true }
+    : { title, hint, how: `Allow the microphone for ${BRAND.name} in the privacy settings of your desktop`, settings: false };
+}
+
+const systemName = (platform) => ({ macos: "macOS", windows: "Windows" }[platform] || "Your desktop");
+
 function renderPermissionBadge(kind, status) {
   if (status === "granted") {
     return `<span class="badge badge-success">${icon("check", { size: 12 })} Granted</span>`;
@@ -884,15 +889,15 @@ function renderPermissionBadge(kind, status) {
   return "";
 }
 
-/** The permissions this system knows. On Linux there are none to give. */
+/** The permissions this system knows. Outside macOS the key has its own place: Settings, Shortcuts. */
 function permissionKinds(state) {
-  const kinds = state.platform === "macos" ? ["microphone", "accessibility", "inputMonitoring"] : ["microphone"];
+  const kinds = ["microphone", "accessibility", ...(state.platform === "macos" ? ["inputMonitoring"] : [])];
   return kinds.filter((kind) => !["not_required", "not_applicable"].includes(state.permissions?.[kind]));
 }
 
 function renderPermissionRows(state, localUi) {
   return permissionKinds(state).map((kind) => {
-    const meta = PERMISSIONS[kind];
+    const meta = permissionMeta(kind, state.platform);
     const status = state.permissions?.[kind] || "not_determined";
     const allowed = isAllowed(status);
     const pending = allowed ? null : (localUi.permPending[kind] || null);
@@ -907,7 +912,7 @@ function renderPermissionRows(state, localUi) {
             ` : `
               <button type="button" class="btn btn-sm" data-req-perm="${kind}" ${pending === "opening" ? `aria-busy="true"` : ""}>${pending === "opening" ? "Opening…" : "Grant"}</button>
             `)}
-            <button type="button" class="btn btn-sm btn-ghost" data-open-perm-settings="${kind}">Open Settings</button>
+            ${meta.settings ? `<button type="button" class="btn btn-sm btn-ghost" data-open-perm-settings="${kind}">Open Settings</button>` : ""}
           </div>
         </div>
         ${status === "chosen_apps" ? `
@@ -916,7 +921,7 @@ function renderPermissionRows(state, localUi) {
         ${pending ? `
           <div class="perm-helper" role="status" aria-live="polite">
             <div class="perm-helper-copy">
-              <span class="ui-prose">Enable ${escapeHtml(BRAND.name)} in ${escapeHtml(meta.pane)}</span>
+              <span class="ui-prose">${escapeHtml(meta.how)}</span>
               ${[meta.subHint, meta.again].filter(Boolean).map((t) => `<span class="perm-helper-sub ui-prose">${escapeHtml(t)}</span>`).join("")}
             </div>
             <div class="row" style="gap:6px;flex-shrink:0">
@@ -973,7 +978,7 @@ function renderErrorBanner(err, state) {
           <button type="button" class="btn btn-sm btn-ghost" data-error-action="open-models">Languages</button>
         ` : action === "open_settings" ? `
           <button type="button" class="btn btn-sm" data-error-action="open-settings">${permissionKinds(state).length ? "Permissions" : "Settings"}</button>
-          ${state.platform === "macos" || state.connectionMode === "native" ? `
+          ${["macos", "windows"].includes(state.platform) ? `
             <button type="button" class="btn btn-sm btn-ghost" data-error-action="open-os-settings">System Settings</button>
           ` : ""}
         ` : ""}
@@ -1090,9 +1095,10 @@ function renderInstallNotice(state) {
 
 /** The key where one works; elsewhere the button. */
 function renderHowToStart(state) {
+  if (!state.keyMode) return ""; // not known yet: say nothing that changes a moment later
   if (!keyWorks(state)) return `<span class="ui-prose">Press Dictate and speak</span>`;
-  const shortcut = state.shortcuts[0] || { keys: ["AltRight"], mode: "hybrid" };
-  return renderKeycaps(shortcut.keys, shortcut.mode, state.platform);
+  if (!desktopHasKey(state)) return renderStartKey(state);
+  return `<span class="row">${renderStartKey(state)}<span class="ui-prose">${state.keyMode === "desktop_hold" ? "Hold and speak" : "Press, speak, press again"}</span></span>`;
 }
 
 /* Live-region markup, shared by the full render below and patchDictateLive so the two cannot drift. */
@@ -1726,13 +1732,16 @@ function renderGeneralSettings(state, localUi) {
     ${permissionKinds(state).length ? group("Permissions", renderPermissionRows(state, localUi)) : ""}
 
     ${group("Paste & Layout", `
-      ${state.platform === "macos" ? `${switchRow("Keep on clipboard", Boolean(ui.keepOnClipboard), `data-toggle-pref="keepOnClipboard"`, "Leave dictated text on the clipboard instead of restoring it")}
+      ${state.platform === "macos" || state.connectionMode === "native" ? `${switchRow("Keep on clipboard", Boolean(ui.keepOnClipboard), `data-toggle-pref="keepOnClipboard"`, "Leave dictated text on the clipboard instead of restoring it")}
       <div class="inset-row-col${ui.keepOnClipboard ? " is-disabled" : ""}">
         ${finalSliderHtml}
       </div>
       ${switchRow("Launch at Login", Boolean(ui.launchAtLogin), `data-action="toggle-launch-at-login"`, "Start automatically when you sign in")}` : ""}
       ${settingRow("Layout", segmented("Layout", "set-dir", [["ltr", "LTR"], ["rtl", "RTL"]], ui.uiDirection))}
       ${settingRow("Setup", `<button type="button" class="btn btn-sm" data-action="open-onboarding">Run Again</button>`)}
+      ${state.connectionMode === "native" && state.platform !== "macos"
+        ? settingRow(BRAND.name, `<button type="button" class="btn btn-sm" data-action="quit-app">Quit</button>`, "Closing the window leaves it running, ready for the key")
+        : ""}
     `)}
   `;
 }
@@ -1751,10 +1760,40 @@ function renderShortcutSettings(state, localUi) {
         ${settingRow("OS", `<select class="select" id="platform-preview-select" aria-label="OS">${selectOptions(PLATFORM_OPTIONS, state.platform)}</select>`)}
       </div>
     ` : ""}
-    ${state.globalShortcuts ? "" : `
-      <div class="notice-bar" role="status"><span class="ui-prose">${escapeHtml(BRAND.name)} has no keyboard shortcuts on ${platformLabel(state.platform)} yet. Start and stop with the Dictate button.</span></div>
-    `}
-    ${state.globalShortcuts ? renderShortcutList(state, selected) : ""}
+    ${state.keyMode === "raw" ? renderShortcutList(state, selected) : renderDesktopKey(state)}
+  `;
+}
+
+/** The one button that asks the desktop for a key: in the guide and in Settings. */
+const setupKeyButton = `<button type="button" class="btn btn-sm btn-primary" data-action="setup-key">Set Up the Key</button>`;
+
+/** Where the desktop hears the keys, or nobody does: what works, what does not, and how to change it. */
+function renderDesktopKey(state) {
+  if (!state.keyMode) return "";
+  if (desktopHasKey(state)) {
+    const holds = state.keyMode === "desktop_hold";
+    return `
+      <div class="inset-group">
+        ${settingRow("Dictate", `<span class="row">${renderStartKey(state)}<button type="button" class="btn btn-sm" data-action="setup-key">Change</button></span>`)}
+        <div class="inset-row-col ui-prose">${holds
+          ? "Hold it while you speak. Or tap it to start, and tap again to stop."
+          : "Press it to start, and press again to stop. Holding does not work here: this desktop does not say when a key is let go."}</div>
+      </div>
+      <p class="text-xs muted ui-prose">Your desktop listens for this key, so it is also in the keyboard settings of your desktop. ${escapeHtml(BRAND.name)} hears no other keys here: cancel and stop with the buttons.</p>
+    `;
+  }
+  if (state.keyMode === "desktop_setup") {
+    return `
+      <div class="notice-bar" role="status">
+        <span class="ui-prose">No key yet. Your desktop gives ${escapeHtml(BRAND.name)} one when you agree.</span>
+        ${setupKeyButton}
+      </div>
+    `;
+  }
+  return `
+    <div class="notice-bar" role="status"><span class="ui-prose">${state.platform.startsWith("linux")
+      ? `This desktop gives apps no key. Start and stop with the Dictate button. Or open the keyboard settings of your desktop and give a key to the command <code class="ltr-isolate">bloodhush --toggle</code>.`
+      : "The key does not work here. Start and stop with the Dictate button."}</span></div>
   `;
 }
 
@@ -1993,9 +2032,16 @@ function renderOnboardReady(state, localUi) {
   const installedPacks = countInstalledPacks(state);
   const isTesting = isListeningPhase(state.dictation.phase);
   const floating = hasFloatingHud(state);
-  const noKey = state.globalShortcuts && !keyWorks(state);
+  const noKey = state.keyMode === "raw" && !keyWorks(state);
+  const canSetUp = state.keyMode === "desktop_setup";
   return `
-    <h3 class="view-title ui-prose">${noKey ? "Almost Ready" : "Ready"}</h3>
+    <h3 class="view-title ui-prose">${noKey || canSetUp ? "Almost Ready" : "Ready"}</h3>
+    ${canSetUp ? `
+      <div class="notice-bar" role="status">
+        <span class="ui-prose">One thing is left: a key to start with. Your desktop asks you once.</span>
+        ${setupKeyButton}
+      </div>
+    ` : ""}
     ${noKey ? `
       <div class="notice-bar" role="status">
         <span class="ui-prose">The key does not work yet: macOS has not allowed Input Monitoring.</span>
@@ -2048,9 +2094,10 @@ function wireShellEvents(root, state, localUi) {
     quitApp().catch((err) => store.pushToast(`Quit failed: ${err.message}`, "error"));
   });
 
-  // Custom frameless native window dragging & zoom/minimize/close actions
-  const interactiveSelector = "button, a, input, select, textarea, [role='button'], [data-window-action]";
-  root.querySelectorAll("[data-window-drag]").forEach((el) => {
+  // The Mac window has no title bar of its own: the top of the page moves it. Linux and Windows draw theirs.
+  const interactiveSelector = "button, a, input, select, textarea, [role='button']";
+  const drags = document.documentElement.dataset.windowChrome === "custom" ? root.querySelectorAll("[data-window-drag]") : [];
+  drags.forEach((el) => {
     el.addEventListener("mousedown", (ev) => {
       if (ev.button !== 0 || ev.detail !== 1) return;
       if (ev.target instanceof Element && ev.target.closest(interactiveSelector)) return;
@@ -2062,19 +2109,21 @@ function wireShellEvents(root, state, localUi) {
     });
   });
 
-  root.querySelectorAll("[data-window-action]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const action = btn.dataset.windowAction;
-      if (action) rpc("window.action", { action }).catch(() => {});
-    });
-  });
-
   root.querySelectorAll('[data-action="quick-dictate"]').forEach((btn) => {
     btn.addEventListener("click", () => toggleDictation(state.captureTab === "meeting" ? "meeting" : "mic"));
   });
 }
 
 function wirePermissionControls(container, localUi) {
+  container.querySelector('[data-action="setup-key"]')?.addEventListener("click", async () => {
+    try {
+      const res = await rpc("shortcut.setupKey");
+      if (!res?.ok) store.pushToast("Open the keyboard settings of your desktop to set the key.", "info");
+    } catch (err) {
+      store.pushToast(`The key could not be set up: ${err.message}`, "error");
+    }
+  });
+
   container.querySelectorAll("[data-req-perm]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const kind = btn.dataset.reqPerm;
@@ -2111,7 +2160,7 @@ function wirePermissionControls(container, localUi) {
             delete localUi.permPending[kind];
             store.pushToast(`${PERMISSIONS[kind]?.title || "Permission"} enabled.`, "success");
           } else {
-            store.pushToast("macOS still says no.", "info");
+            store.pushToast(`${systemName(store.getState().platform)} still says no.`, "info");
           }
           store.update((s) => Object.assign(s.permissions, next));
         }
@@ -2259,8 +2308,12 @@ function wireViewEvents(root, state, localUi, cleanups) {
     dz.addEventListener("drop", (ev) => {
       ev.preventDefault();
       dz.classList.remove("is-dragover");
-      // Native macOS WKWebView intercepts dropped audio files with real disk paths via bloodhush-native-file-drop.
-      if (store.getState().connectionMode === "native") return;
+      // In the app the host takes the files and sends their paths (bloodhush-native-file-drop). Where it did not, a web view may tell them
+      if (store.getState().connectionMode === "native") {
+        const paths = droppedPaths(ev.dataTransfer?.getData("text/uri-list"));
+        if (paths.length) enqueueFiles(paths, state.dictation.activeLangSetting);
+        return;
+      }
       handleBrowserFiles(ev.dataTransfer?.files, state.dictation.activeLangSetting);
     });
   }
@@ -2375,7 +2428,11 @@ function wireViewEvents(root, state, localUi, cleanups) {
 
   // Settings > Shortcuts
   root.querySelector("#platform-preview-select")?.addEventListener("change", (ev) => {
-    store.update((s) => { s.platform = ev.target.value; s.globalShortcuts = s.platform === "macos"; });
+    store.update((s) => {
+      s.platform = ev.target.value;
+      Object.assign(s, s.platform === "linux_wayland" ? { keyMode: "desktop_setup" } : { keyMode: "raw" });
+      s.shortcuts[0].keys = [s.platform === "macos" ? "AltRight" : "ControlRight"];
+    });
   });
   const recorderHost = root.querySelector("#active-shortcut-recorder");
   if (recorderHost) {
@@ -2662,7 +2719,7 @@ function wireOnboardingEvents(onboardRoot, state, localUi, cleanups) {
   onboardRoot.querySelector("[data-onboard-finish]")?.addEventListener("click", () => {
     complete().then((r) => {
       const s = store.getState();
-      if (r !== undefined && (keyWorks(s) || !s.globalShortcuts)) store.pushToast(`${BRAND.name} is ready`, "success");
+      if (r !== undefined && (keyWorks(s) || s.keyMode === "none")) store.pushToast(`${BRAND.name} is ready`, "success");
     });
   });
 }
@@ -2719,6 +2776,13 @@ async function handleBrowserFiles(fileList, lang) {
     return;
   }
   await enqueueFiles(files.map((f) => f.name), lang);
+}
+
+/** file:///home/me/a%20talk.wav -> /home/me/a talk.wav, file:///C:/talk.wav -> C:/talk.wav */
+function droppedPaths(uriList) {
+  return (uriList || "").split(/\r?\n/).filter((line) => line.startsWith("file:///")).flatMap((line) => {
+    try { return [decodeURIComponent(line.slice(7)).replace(/^\/(?=[A-Za-z]:)/, "")]; } catch { return []; }
+  });
 }
 
 async function enqueueFiles(paths, lang) {

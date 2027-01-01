@@ -604,7 +604,6 @@ test "Live permission auto-detection emits permissions.changed and re-registers 
             accessibility: core_protocol.PermissionState.Denied
             input_monitoring: core_protocol.PermissionState.NotDetermined
             system_audio: core_protocol.PermissionState.NotDetermined
-            wayland_global_shortcuts: core_protocol.PermissionState.NotApplicable
         })
         let ctrl = LedeController.init()?
         assert FakeHostCtrl.hotkey_register_calls() == 1u64
@@ -621,7 +620,6 @@ test "Live permission auto-detection emits permissions.changed and re-registers 
             accessibility: core_protocol.PermissionState.Granted
             input_monitoring: core_protocol.PermissionState.NotDetermined
             system_audio: core_protocol.PermissionState.NotDetermined
-            wayland_global_shortcuts: core_protocol.PermissionState.NotApplicable
         })
         ctrl.tick(1500u64)
         assert ctrl.permissions.accessibility == core_protocol.PermissionState.Denied
@@ -647,7 +645,6 @@ test "Live permission auto-detection emits permissions.changed and re-registers 
             accessibility: core_protocol.PermissionState.Granted
             input_monitoring: core_protocol.PermissionState.Granted
             system_audio: core_protocol.PermissionState.NotDetermined
-            wayland_global_shortcuts: core_protocol.PermissionState.NotApplicable
         })
         ctrl.tick(3000u64)
         assert ctrl.permissions.microphone == core_protocol.PermissionState.Granted
@@ -1498,7 +1495,6 @@ test "W2-B1.4: next_poll_timeout_ms adaptive tiers, tick_permissions backoff & T
             accessibility: core_protocol.PermissionState.Granted
             input_monitoring: core_protocol.PermissionState.Granted
             system_audio: core_protocol.PermissionState.NotDetermined
-            wayland_global_shortcuts: core_protocol.PermissionState.NotApplicable
         })
         let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
         assert ctrl.permissions.microphone == core_protocol.PermissionState.Denied
@@ -1517,7 +1513,6 @@ test "W2-B1.4: next_poll_timeout_ms adaptive tiers, tick_permissions backoff & T
             accessibility: core_protocol.PermissionState.Granted
             input_monitoring: core_protocol.PermissionState.Granted
             system_audio: core_protocol.PermissionState.NotDetermined
-            wayland_global_shortcuts: core_protocol.PermissionState.NotApplicable
         })
         ctrl.tick(12_000u64) // throttled (< 11000 + 2000)
         assert ctrl.permissions.microphone == core_protocol.PermissionState.Denied
@@ -1851,7 +1846,6 @@ test "permissions.openSettings/request reset backoff and permissions.refresh upd
             accessibility: core_protocol.PermissionState.Denied
             input_monitoring: core_protocol.PermissionState.Granted
             system_audio: core_protocol.PermissionState.NotDetermined
-            wayland_global_shortcuts: core_protocol.PermissionState.NotApplicable
         }
         FakeHostCtrl.set_permissions(denied)
         let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"permissions.refresh\",\"params\":{}}")
@@ -1890,7 +1884,6 @@ test "permissions.openSettings/request reset backoff and permissions.refresh upd
             accessibility: core_protocol.PermissionState.Granted
             input_monitoring: core_protocol.PermissionState.Granted
             system_audio: core_protocol.PermissionState.NotDetermined
-            wayland_global_shortcuts: core_protocol.PermissionState.NotApplicable
         })
         let resp = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"permissions.refresh\",\"params\":{}}")
         assert resp.contains("\"accessibility\":\"granted\"")
@@ -2273,7 +2266,7 @@ test "The host says who hears the key, and the page is told when that changes" {
         assert snap.contains("\"keyMode\":\"desktop_setup\"")
         assert snap.contains("\"globalShortcuts\":false")
 
-        let asked = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shortcut.openWaylandPortal\",\"params\":{}}")
+        let asked = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shortcut.setupKey\",\"params\":{}}")
         assert asked.contains("\"ok\":true")
         assert FakeHostCtrl.key_setup_calls() == 1u64
 

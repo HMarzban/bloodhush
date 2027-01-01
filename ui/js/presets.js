@@ -7,10 +7,10 @@
 import { BRAND } from "./brand.js";
 import { icon } from "./icons.js";
 import { SpectrumRenderer } from "./spectrum.js";
-import { store, formatTimer, getActiveProfile, resolveCustomHudAccent, CUSTOM_BASE_TO_PRESET, keyWorks } from "./store.js";
+import { store, formatTimer, getActiveProfile, resolveCustomHudAccent, CUSTOM_BASE_TO_PRESET, trayName } from "./store.js";
 import { rpc, mutate, dismissClipboardNotice, isNotSaved, OFFLINE_MESSAGE } from "./ipc.js";
 import { renderLanguagePanel, wireLanguagePickers, escapeHtml, liveText, setDictationLanguage } from "./asr-controls.js";
-import { formatBindingLabel } from "./shortcuts.js";
+import { startKeyLabel } from "./shortcuts.js";
 
 /** Phases with no live audio: the Style preview shows a sample "listening" HUD for all of them. */
 const PREVIEW_SAMPLE_PHASES = new Set(["idle", "committed", "cancelled", "error"]);
@@ -240,10 +240,7 @@ export function mountHud(container, { isPreview = false } = {}) {
     const textDir = dictation.detectedLangRtl ? "rtl" : "auto";
     const timerStr = formatTimer(isPreview && dictation.elapsedMs === 0 ? 4000 : dictation.elapsedMs);
     const wordCount = [openText, tailText].filter(Boolean).join(" ").trim().split(/\s+/).filter(Boolean).length;
-    const primaryShortcut = state.shortcuts?.[0];
-    const shortcutLabel = !keyWorks(state) ? "" : primaryShortcut?.keys?.length
-      ? formatBindingLabel(primaryShortcut.keys, primaryShortcut.mode || "hybrid", state.platform)
-      : "Right ⌥";
+    const shortcutLabel = startKeyLabel(state);
 
     if (!isPreview && document.body?.classList.contains("hud-window")) {
       document.body.setAttribute("data-hud-preset", preset);
@@ -881,7 +878,7 @@ function renderPresetMarkup({
       if (isPreview) {
         return `
           <div class="hud-tray-menubar">
-            <span class="ltr-isolate">Menu Bar</span>
+            <span class="ltr-isolate">${trayName(store.getState())}</span>
             <div class="row" style="gap:8px">
               <span class="hud-tray-icon-badge">
                 <span class="hud-dot"></span>
@@ -899,7 +896,7 @@ function renderPresetMarkup({
       return `
         <div class="hud-preset-stealth stealth-hidden">
           ${icon("eye-off", { size: 14 })}
-          <span>Menu Bar</span>
+          <span>${trayName(store.getState())}</span>
           <span class="hud-dot"></span>
         </div>
       `;

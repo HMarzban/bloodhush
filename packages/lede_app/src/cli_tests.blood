@@ -130,7 +130,6 @@ test "CLI --doctor parser handles plain/json/invalid flags and exit codes 0/1/2"
             accessibility: core_protocol.PermissionState.Granted
             input_monitoring: core_protocol.PermissionState.Granted
             system_audio: core_protocol.PermissionState.NotDetermined
-            wayland_global_shortcuts: core_protocol.PermissionState.NotApplicable
         }
         codesign_status: host_ffi.LEDE_CODESIGN_ADHOC
         login_item_status: host_ffi.LEDE_LOGIN_NOT_REGISTERED
