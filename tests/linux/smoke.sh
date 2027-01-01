@@ -61,7 +61,9 @@ else servers=("pulseaudio -n --daemonize=no --exit-idle-time=-1 -L module-native
 for s in "${servers[@]}"; do $s > "$dir/${s%% *}.log" 2>&1 & helpers+=($!); done
 within 10 pactl info > /dev/null 2>&1 || { echo "no sound system"; cat "$dir"/{pipewire,pulseaudio}*.log; exit 1; }
 pactl load-module module-null-sink sink_name=voice > /dev/null
-within 5 pactl set-default-source voice.monitor 2>/dev/null
+# What a speaker plays is not a microphone, and the app knows the difference: this one is a microphone that hears it
+within 5 pactl load-module module-remap-source master=voice.monitor source_name=mic > /dev/null 2>&1
+within 5 pactl set-default-source mic 2>/dev/null
 python3 "$here/watcher.py" > "$dir/items" 2>"$dir/watcher.log" & helpers+=($!)
 if [ -n "$models" ]; then mkdir -p "$data/models"; cp "$models"/* "$data/models/"; fi
 
