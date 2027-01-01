@@ -519,6 +519,8 @@ pub struct DictationError {
     @std.Json(rename_all: "camelCase") pub code: str
     pub message: str
     @std.Json(omit_empty: true) pub action: Option<str> = .None
+    /// The language that is missing: the page offers to download exactly this one
+    @std.Json(omit_empty: true) pub lang: Option<str> = .None
 }
 
 @derive(std.Json, Eq, Show)

@@ -182,6 +182,7 @@ test "Corrupt model download fails closed with MODEL_CORRUPT; valid local import
 
 test "Full RPC command coverage: snapshot, capture/validate/save shortcut, file queue, permissions, mic, onboarding, errors" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
         let ctrl = LedeController.init()?
 
         let snap = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"state.getSnapshot\",\"params\":{}}")
@@ -385,6 +386,7 @@ test "Streaming file job: real file_progress/position, word timestamps, host-sid
         std.sys.Fs.make_dir_all("/bloodhush-app-data/models")?
         std.sys.Fs.write("/bloodhush-app-data/models/tinylid.bin", std.bytes.of_str("LID"))?
         std.sys.Fs.write("/bloodhush-app-data/models/silero_vad.onnx", std.bytes.of_str("VAD"))?
+        seed_starter_pack()?
         let ctrl = LedeController.init()?
         FakeAsrCtrl.set_next_detected_lang(.Some(("uk", 0.88f32)))
         FakeAsrCtrl.set_file_steps([
@@ -777,6 +779,7 @@ test "ui.showHud toggles native HUD and dictation auto-shows/hides (respecting s
 
 test "file.pickAndEnqueue handles cancelled dialog and enqueues picked audio file into transcript pipeline" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
         let ctrl = LedeController.init()?
 
         // 1. User cancels native file dialog
@@ -2574,5 +2577,107 @@ test "A new recording while the text before is still rewritten loses neither" {
         ctrl.tick(3_400u64) // no key is held: the first text need not wait for the end of the second
         assert FakeHostCtrl.injected_texts() == ["First text"]
         assert FakeHostCtrl.audio_running()
+    }
+}
+
+test "A recording of pure silence says that no sound came, while the person still speaks" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        FakeAsrCtrl.set_next_final_text("")
+        ctrl.toggle_dictation(1_000u64)
+        FakeHostCtrl.push_pcm_samples([0.0f32, 0.0f32])
+        ctrl.tick(2_000u64)
+        assert ctrl.clipboard_only_notice is .None
+        FakeHostCtrl.push_pcm_samples([0.0f32, 0.0f32])
+        ctrl.tick(3_100u64)
+        assert ctrl.clipboard_only_notice is .Some(n) && n.contains("No sound comes from the microphone")
+        ctrl.toggle_dictation(4_000u64)
+        assert ctrl.clipboard_only_notice is .Some(n) && n.contains("No sound comes from the microphone")
+
+        // The smallest sound takes it back
+        ctrl.toggle_dictation(10_000u64)
+        ctrl.tick(12_500u64)
+        assert ctrl.clipboard_only_notice is .Some(_)
+        FakeHostCtrl.push_pcm_samples([0.0f32, 0.0001f32])
+        FakeHostCtrl.clear_outbound_messages()
+        ctrl.tick(12_600u64)
+        assert ctrl.clipboard_only_notice is .None
+        let taken_back = for m in FakeHostCtrl.outbound_messages() { if m.contains("\"clipboardOnlyNotice\":\"\"") { break true } } else { false }
+        assert taken_back
+        ctrl.toggle_dictation(14_000u64)
+        assert ctrl.clipboard_only_notice == .Some("No words were heard")
+    }
+}
+
+test "Linux without a microphone does not record: the list holds only the system's default" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        FakeHostCtrl.set_platform(core_protocol.Platform.LinuxWayland)
+        let ctrl = LedeController.init()?
+        FakeHostCtrl.set_mic_devices([core_protocol.MicDevice { id: "default", name: "System default" }])
+        ctrl.refresh_mics()
+        ctrl.toggle_dictation(1_000u64)
+        assert !FakeHostCtrl.audio_running()
+        assert ctrl.dictation.last_error is .Some(e) && e.message == "No microphone found. Connect one."
+        // One is connected, and nobody has read the list since
+        FakeHostCtrl.set_mic_devices([
+            core_protocol.MicDevice { id: "default", name: "System default" },
+            core_protocol.MicDevice { id: "usb", name: "USB" },
+        ])
+        ctrl.toggle_dictation(2_000u64)
+        assert FakeHostCtrl.audio_running()
+    }
+}
+
+test "What goes wrong is said in plain words, never with the program's own names" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        let linux = core_protocol.Platform.LinuxX11
+        let said = [
+            asr_error_text(AsrHostError.AudioError { reason: "media file is empty (0 bytes)" }, linux),
+            asr_error_text(AsrHostError.AudioError { reason: "non-WAV audio formats require macOS AudioToolbox; provide a RIFF WAVE (.wav) file" }, linux),
+            asr_error_text(AsrHostError.AudioError { reason: "cannot read media file: os error 13" }, linux),
+            asr_error_text(AsrHostError.AudioError { reason: "ExtAudioFileRead failed (-50)" }, core_protocol.Platform.Macos),
+            asr_error_text(AsrHostError.ModelLoadFailed { reason: "tinyasr_load_file returned NULL" }, linux),
+            asr_error_text(AsrHostError.SessionFailed { reason: "tinyasr_session_push rc=-3" }, linux),
+            host_error_text(HostError.DownloadFailed { reason: "shim_download_start rc=-6" }),
+            store_error_text(core_store.StoreError.NotFound { id: "tr-9" }),
+            io_error_text(std.sys.IoError { kind: std.sys.IoKind.Denied, path: "/etc/exp.txt.tmp" }),
+            io_error_text(std.sys.IoError { kind: std.sys.IoKind.Other { code: 28i32 }, path: "/home/x" }),
+        ]
+        for text in said {
+            assert text.ends_with(".") && !text.contains("{") && !text.contains("Error") && !text.contains("rc=") && !text.contains("AudioToolbox") && !text.contains(".tmp")
+        }
+        assert said[1u64] == "This file is not a WAV recording. On Linux, Bloodhush reads WAV only."
+        assert said[8u64].contains("“/etc/exp.txt”")
+    }
+}
+
+test "A language that is not installed is named, and its code goes to the page; a recording says it too" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictation.setLanguage\",\"params\":{\"lang\":\"fr\"}}")
+        ctrl.toggle_dictation(1_000u64)
+        assert ctrl.dictation.last_error is .Some(e) && e.message == "French is not installed." && e.lang == .Some("fr")
+        FakeHostCtrl.clear_outbound_messages()
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"file.enqueue\",\"params\":{\"paths\":[\"/tmp/a.wav\"],\"lang\":\"fr\"}}")
+        ctrl.tick(2_000u64)
+        let told = for m in FakeHostCtrl.outbound_messages() { if m.contains("\"status\":\"error\"") && m.contains("French is not installed. Download it in Languages") { break true } } else { false }
+        assert told
+    }
+}
+
+test "A recording without a word is done, but no entry of History" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        FakeAsrCtrl.set_next_file_text("")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"file.enqueue\",\"params\":{\"paths\":[\"/tmp/a.wav\"],\"lang\":\"en\"}}")
+        FakeHostCtrl.clear_outbound_messages()
+        ctrl.tick(1_000u64)
+        assert ctrl.store.history.len() == 0u64
+        let told = for m in FakeHostCtrl.outbound_messages() { if m.contains("\"status\":\"done\"") { break !m.contains("transcriptId") } } else { false }
+        assert told
     }
 }

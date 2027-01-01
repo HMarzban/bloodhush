@@ -101,7 +101,21 @@ pub service StoreService {
 }
 
 priv fn map_io_err(path: str, e: std.sys.IoError) -> StoreError {
-    StoreError.Io { path: path.clone(), message: "$e" }
+    StoreError.Io { path: path.clone(), message: io_error_text(std.sys.IoError { kind: e.kind, path: path.clone() }) }
+}
+
+/// What a person can do when a file could not be read or written. A full disk is `ENOSPC` (28) or, on Windows,
+/// `ERROR_DISK_FULL` (112); a disk that can only be read is 30 (`EROFS`) or 19.
+pub fn io_error_text(e: std.sys.IoError) -> str {
+    let name = if e.path.ends_with(".tmp") { e.path[0u64..e.path.len() - 4u64] } else { e.path }
+    let place = if name == "" { "the file" } else { "“$name”" }
+    match e.kind {
+        std.sys.IoKind.Denied | std.sys.IoKind.NotPermitted => "Bloodhush may not use $place. Choose another folder, or change the rights of this one."
+        std.sys.IoKind.Other { code: 28i32 } | std.sys.IoKind.Other { code: 112i32 } => "The disk is full. Free some space and try again."
+        std.sys.IoKind.Other { code: 30i32 } | std.sys.IoKind.Other { code: 19i32 } => "This disk can only be read. Choose another place."
+        std.sys.IoKind.NotFound => "The folder or file is not there any more: $place."
+        _ => "The disk did not take $place. Check it, then try again."
+    }
 }
 
 /// Atomically write UTF-8 text via `<dest>.tmp` followed by `std.sys.Fs.rename`.
@@ -138,7 +152,7 @@ priv fn read_text_if_exists(path: str) -> Option<str> needs { std.sys.Fs } fails
     }
     if !present { return .None }
     let text = std.sys.Fs.read_text(path) catch {
-        std.sys.IoError { kind, .. } => fail StoreError.Io { path: path.clone(), message: "$kind" }
+        std.sys.IoError { kind, .. } => fail map_io_err(path, std.sys.IoError { kind, path: path.clone() })
         std.Malformed { at } => fail StoreError.CorruptData { path: path.clone(), detail: "invalid utf-8 at byte $at" }
     }
     .Some(text)
@@ -467,7 +481,7 @@ priv fn remove_copies(data_dir: str, filename: str) needs { std.sys.Fs } fails {
 /// left alone until the next start: new texts are still added behind it, but nothing is taken out.
 pub fn LocalStore.save_history(mut store: LocalStore) needs { std.sys.Fs } fails { StoreError } {
     if store.history_unreadable {
-        fail StoreError.Io { path: core_protocol.join_path(store.data_dir, HISTORY_FILENAME), message: "the history could not be read when Bloodhush started. Quit it, open it again and try once more" }
+        fail StoreError.Io { path: core_protocol.join_path(store.data_dir, HISTORY_FILENAME), message: "The history could not be read when Bloodhush started. Quit it, open it again and try once more." }
     }
     if store.corrupt_history_lines == 0u64 {
         save_history_fs(store.data_dir, store.history.view_of())?

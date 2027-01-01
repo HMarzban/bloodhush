@@ -530,6 +530,8 @@ pub struct LedeController {
     priv dictation_start_app_id: str = ""
     priv pending_rewrite: Option<PendingRewrite> = .None
     priv waiting_pastes: Vec<WaitingPaste> = []
+    /// Anything but exact zeros came from the microphone in this recording. A real one is never that quiet
+    priv heard_sound: bool = false
     /// Another press came together with this event, and is not handled yet
     priv press_follows: bool = false
     priv perm_unchanged_polls: u32 = 0u32
@@ -666,7 +668,7 @@ priv fn ensure_pack_loaded(ctrl: LedeController, pack_id: str) -> Option<str> ne
         para,
         cfg.threads,
     ) catch {
-        e => return .Some("$e")
+        e => return .Some(asr_error_text(e, ctrl.platform))
     }
     .None
 }
@@ -856,7 +858,8 @@ pub fn LedeController.refresh_mics(mut ctrl: LedeController) needs { DesktopHost
     // A wait on the main thread could tear a hole into the recording
     if ctrl.dictating { return }
     let found = DesktopHost.list_audio_devices()
-    let none = found.len() == 0u64
+    // The list of Linux always begins with the system's default, also when there is nothing behind it
+    let none = for mic in found { if !is_linux(ctrl.platform) || mic.id != "default" { break false } } else { true }
     if found == ctrl.audio.mic_devices && none == ctrl.audio.no_microphone { return }
     ctrl.audio.mic_devices = found.clone()
     ctrl.audio.no_microphone = none
@@ -1208,12 +1211,14 @@ priv fn emit_dictation_error(
     code: str,
     message: str,
     action: Option<str>,
+    lang: Option<str> = .None,
 ) needs { DesktopHost } {
     ctrl.dictation.phase = core_protocol.DictationPhase.Error
     ctrl.dictation.last_error = .Some(core_protocol.DictationError {
         code: code.clone()
         message: message.clone()
         action: action.clone()
+        lang: lang.clone()
     })
     DesktopHost.set_tray_status(TrayStatus.Error)
     maybe_play_earcon(ctrl, EARCON_ERROR)
@@ -1249,7 +1254,7 @@ priv fn begin_asr_session(mut ctrl: LedeController, lang: str) -> bool needs { D
         emit_dictation_error(
             mut ctrl,
             "ASR_MODEL_LOAD_FAILED",
-            "Could not load '${cfg.pack_id}' model: ${load_err}",
+            load_err,
             .Some("open_models"),
         )
         return false
@@ -1259,7 +1264,7 @@ priv fn begin_asr_session(mut ctrl: LedeController, lang: str) -> bool needs { D
             emit_dictation_error(
                 mut ctrl,
                 "ASR_SESSION_FAILED",
-                "Could not start recognition for '${cfg.lang}': $e",
+                asr_error_text(e, ctrl.platform),
                 .Some("open_models"),
             )
             return false
@@ -1267,6 +1272,13 @@ priv fn begin_asr_session(mut ctrl: LedeController, lang: str) -> bool needs { D
     }
     ctrl.active_asr_handle = .Some(handle)
     true
+}
+
+priv fn name_for_lang(ctrl: LedeController, lang: str) -> str {
+    for opt in ctrl.language_options {
+        if opt.code == lang { return opt.label_en.clone() }
+    }
+    lang.clone()
 }
 
 priv fn native_name_for_lang(ctrl: LedeController, lang: str) -> str {
@@ -1389,7 +1401,7 @@ priv fn push_pcm_to_session(mut ctrl: LedeController, handle: u64, pcm: [f32], s
         e => {
             ctrl.dictation.last_error = .Some(core_protocol.DictationError {
                 code: "ASR_PUSH_FAILED"
-                message: "$e"
+                message: asr_error_text(e, ctrl.platform)
             })
             return
         }
@@ -1649,15 +1661,16 @@ priv fn start_dictation_internal(
                 emit_dictation_error(
                     mut ctrl,
                     "LANG_PACK_DOWNLOADING",
-                    "Still downloading '${want_pack}' — ready in a moment.",
+                    "${name_for_lang(ctrl, canon)} is still being downloaded. Try again in a moment.",
                     .Some("open_models"),
                 )
             } else {
                 emit_dictation_error(
                     mut ctrl,
                     "LANG_PACK_NOT_INSTALLED",
-                    "Language pack '${want_pack}' is not installed. Download it in Models or switch language.",
+                    "${name_for_lang(ctrl, canon)} is not installed.",
                     .Some("open_models"),
+                    .Some(canon),
                 )
             }
             return ""
@@ -1688,8 +1701,21 @@ priv fn start_dictation_internal(
     ctrl.last_asr_vad_prob = 0.0f32
     ctrl.eou_commit_pending = false
     ctrl.stall_recovery_attempted = false
+    ctrl.heard_sound = false
     ctrl.dictation.lid_suggestion = .None
     ctrl.dictation.detected_lang = if lang_setting == "auto" { .None } else { .Some(lang_setting.clone()) }
+
+    // Linux records from a sound system without any microphone too, and hears nothing
+    if is_linux(ctrl.platform) && ctrl.audio.no_microphone {
+        ctrl.refresh_mics()
+        if ctrl.audio.no_microphone {
+            clear_utterance_pin(mut ctrl)
+            ctrl.meeting_mode = false
+            ctrl.fsm.reset_session()
+            emit_dictation_error(mut ctrl, "NO_INPUT_DEVICE", NO_MICROPHONE, .None)
+            return ""
+        }
+    }
 
     let started_audio = try {
         let eff_mic = DesktopHost.audio_start(ctrl.audio.selected_mic_id, ctrl.store.settings.ui.mic_policy, is_meeting)?
@@ -1709,13 +1735,13 @@ priv fn start_dictation_internal(
         recheck_permissions_now(mut ctrl)
         ctrl.refresh_mics()
         if ctrl.audio.no_microphone {
-            emit_dictation_error(mut ctrl, "NO_INPUT_DEVICE", "No microphone found. Connect one.", .None)
+            emit_dictation_error(mut ctrl, "NO_INPUT_DEVICE", NO_MICROPHONE, .None)
             return ""
         }
         emit_dictation_error(
             mut ctrl,
             "MIC_START_FAILED",
-            "Could not open microphone — check Microphone permission and input device in Settings.",
+            "The microphone could not be opened. Check its permission and which one is chosen in Settings.",
             .Some("open_settings"),
         )
         return ""
@@ -1825,6 +1851,32 @@ priv struct CommitPayload {
     commit_started_ns: u64
     send_return: bool
     focus_drifted: bool
+}
+
+const NO_MICROPHONE: str = "No microphone found. Connect one."
+const NO_SOUND: str = "No sound comes from the microphone. Connect it, turn it on, or choose another one in Settings."
+/// Until then the silence may only be a microphone that wakes up
+const NO_SOUND_AFTER_MS: u64 = 2_000u64
+
+/// Nothing but exact zeros: there is no microphone behind this recording, or it is muted. Said while the person speaks, not
+/// after ten minutes, and taken back when sound comes.
+priv fn tick_no_sound(mut ctrl: LedeController, pcm: [f32], elapsed: u64) needs { DesktopHost } {
+    if !ctrl.heard_sound {
+        ctrl.heard_sound = for s in pcm { if s != 0.0f32 { break true } } else { false }
+    }
+    let told = ctrl.clipboard_only_notice == .Some(NO_SOUND)
+    let tell = !ctrl.heard_sound && elapsed >= NO_SOUND_AFTER_MS
+    if tell == told { return }
+    if tell && ctrl.clipboard_only_notice is .Some(_) { return }
+    ctrl.clipboard_only_notice = if tell { .Some(NO_SOUND) } else { .None }
+    emit_notif<DictationStateEvent>("dictation.state", DictationStateEvent {
+        phase: ctrl.dictation.phase
+        session_id: ctrl.dictation.session_id.clone()
+        elapsed_ms: elapsed
+        error: .None
+        // Without the field the page would keep the sentence
+        clipboard_only_notice: .Some(if tell { NO_SOUND } else { "" })
+    })
 }
 
 const NOT_SAVED: str = "Not saved to History: the disk may be full."
@@ -1951,7 +2003,7 @@ priv fn finalize_dictation_commit(
             injected: false
             clipboard_only: false
             kind: core_protocol.InjectionOutcomeKind.Skipped
-            notice: .Some("No words were heard")
+            notice: .Some(if ctrl.heard_sound || payload.elapsed < NO_SOUND_AFTER_MS { "No words were heard" } else { NO_SOUND })
         }
     } else if to_inject == "" {
         InjectOutcome { injected: false, clipboard_only: false, kind: core_protocol.InjectionOutcomeKind.Skipped, notice: .None }
@@ -2136,6 +2188,7 @@ priv fn stop_dictation_internal(
         for _ in 0u64..16u64 {
             let tail = DesktopHost.audio_read_pcm(1600u64)
             if tail.len() == 0u64 { break }
+            if !ctrl.heard_sound { ctrl.heard_sound = for s in tail { if s != 0.0f32 { break true } } else { false } }
             if ctrl.lid_pending {
                 let room = LID_MAX_BUFFER_SAMPLES - std.num.min(ctrl.lid_buffer.len(), LID_MAX_BUFFER_SAMPLES)
                 let take = std.num.min(room, tail.len())
@@ -2202,7 +2255,7 @@ priv fn stop_dictation_internal(
             ctrl.dictation.phase = core_protocol.DictationPhase.Error
             ctrl.dictation.last_error = .Some(core_protocol.DictationError {
                 code: "ASR_FINISH_FAILED"
-                message: "$e"
+                message: asr_error_text(e, ctrl.platform)
             })
             clear_utterance_pin(mut ctrl)
             DesktopHost.set_tray_status(TrayStatus.Error)
@@ -2453,7 +2506,7 @@ priv fn apply_asr_config(
         }
         for m in loaded {
             AsrEngine.set_para(m.pack_id, para) catch {
-                e => ctrl.dictation.last_error = .Some(core_protocol.DictationError { code: "TINYPAR_FAILED", message: "$e" })
+                e => ctrl.dictation.last_error = .Some(core_protocol.DictationError { code: "TINYPAR_FAILED", message: asr_error_text(e, ctrl.platform) })
             }
         }
     }
@@ -2514,7 +2567,7 @@ priv fn dispatch_rpc(
             apply_partial_ui_prefs(mut next_ui, params)
             ctrl.audio.mic_policy = next_ui.mic_policy
             ctrl.store.set_ui_preferences(next_ui.clone()) catch {
-                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, store_error_text(e))
             }
             if next_ui.preset != prev_preset {
                 apply_hud_preset_transition(mut ctrl, next_ui.preset)
@@ -2561,7 +2614,7 @@ priv fn dispatch_rpc(
                             ctrl.last_visual_preset = p
                         }
                         ctrl.store.set_ui_preferences(next_ui.clone()) catch {
-                            e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+                            e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, store_error_text(e))
                         }
                         emit_notif<UiPrefsChangedEvent>("ui.preferences_changed", UiPrefsChangedEvent { ui: move next_ui })
                     }
@@ -2573,7 +2626,7 @@ priv fn dispatch_rpc(
                 let next_ui = ctrl.store.settings.ui.clone()
                 next_ui.preset = ctrl.last_visual_preset
                 ctrl.store.set_ui_preferences(next_ui.clone()) catch {
-                    e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+                    e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, store_error_text(e))
                 }
                 switched_from_stealth = true
                 emit_notif<UiPrefsChangedEvent>("ui.preferences_changed", UiPrefsChangedEvent { ui: move next_ui })
@@ -2640,7 +2693,7 @@ priv fn dispatch_rpc(
                 }
             }
             ctrl.store.set_custom_hud(next.clone()) catch {
-                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, store_error_text(e))
             }
             emit_notif<core_protocol.CustomHudState>("ui.custom_hud_changed", next.clone())
             let val = core_protocol.to_json_value<core_protocol.CustomHudState>(next) catch {
@@ -2673,7 +2726,7 @@ priv fn dispatch_rpc(
             if j_str(params, "model") is .Some(m) { next.model = m.trim() }
             if j_str(params, "systemPrompt") is .Some(sp) { next.system_prompt = sp }
             ctrl.store.set_rewrite_config(next.clone()) catch {
-                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, store_error_text(e))
             }
             emit_notif<RewriteConfigChangedEvent>("rewrite.config_changed", RewriteConfigChangedEvent {
                 rewrite_config: next.clone()
@@ -2797,7 +2850,7 @@ priv fn dispatch_rpc(
                 ctrl.dictation.detected_lang_rtl = core_models.is_rtl_language(lang)
             }
             ctrl.store.set_active_lang(lang.clone()) catch {
-                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, store_error_text(e))
             }
             warm_load_lang_pack(ctrl, lang)
             clear_stale_error_if_idle(mut ctrl)
@@ -2807,7 +2860,7 @@ priv fn dispatch_rpc(
         "dictation.flipLanguage" => {
             let override_sec = j_str(params, "secondaryLanguage")
             let (active_lang, secondary_lang, rtl) = flip_language_internal(mut ctrl, override_sec) catch {
-                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, store_error_text(e))
             }
             let ob = new_obj()
             ob.push("activeLang", std.json.Value.Str { value: active_lang })
@@ -2841,7 +2894,7 @@ priv fn dispatch_rpc(
             if j_bool(params, "eouAutoCommit") is .Some(v) { next.eou_auto_commit = v }
             if j_f64(params, "eouThreshold") is .Some(t) { next.eou_threshold = std.num.clamp(t, 0.5, 0.99).to_f32() }
             ctrl.store.set_asr_config(next.clone()) catch {
-                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, store_error_text(e))
             }
             apply_asr_config(mut ctrl, prev, next)
             let val = asr_config_value(ctrl) catch {
@@ -2942,7 +2995,7 @@ priv fn dispatch_rpc(
                 rewrite_mode_id: opt_str_param(params, "rewriteModeId", base.rewrite_mode_id)
             }
             ctrl.store.upsert_profile(updated.clone()) catch {
-                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, store_error_text(e))
             }
             let ob = new_obj()
             let pv = core_protocol.to_json_value<core_protocol.ContextProfile>(updated) catch {
@@ -3011,7 +3064,7 @@ priv fn dispatch_rpc(
                 next_list.push(kb.clone())
             }
             ctrl.store.set_shortcuts(next_list.clone()) catch {
-                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, store_error_text(e))
             }
             ctrl.fsm.bindings = next_list.clone()
             let _ = DesktopHost.register_hotkeys(next_list.view_of())
@@ -3034,7 +3087,10 @@ priv fn dispatch_rpc(
         "model.download" => {
             let pack_id = j_str(params, "packId") ?? ""
             let pack = core_models.find_by_id(pack_id) catch {
-                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INVALID_PARAMS, "unknown model pack: $e")
+                core_models.ModelError.UnknownModel { .. }
+                | core_models.ModelError.ModelCorrupt { .. }
+                | core_models.ModelError.GzipFailed { .. }
+                | core_models.ModelError.EmptyPayload => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INVALID_PARAMS, "This language is not in the list of Bloodhush.")
             }
             // One in-flight download per pack: a repeated request returns the existing job.
             for dl in ctrl.active_downloads {
@@ -3046,7 +3102,7 @@ priv fn dispatch_rpc(
                 }
             }
             let job_id = DesktopHost.https_download_start(pack.url, pack.id) catch {
-                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, host_error_text(e))
             }
             update_pack_status(mut ctrl, pack.id, core_protocol.ModelStatus.Downloading, 0.0f32, 0u64, false)
             ctrl.active_downloads.push(ActiveDownload {
@@ -3131,17 +3187,20 @@ priv fn dispatch_rpc(
         "model.delete" => {
             let pack_id = j_str(params, "packId") ?? ""
             let pack = core_models.find_by_id(pack_id) catch {
-                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INVALID_PARAMS, "unknown model pack: $e")
+                core_models.ModelError.UnknownModel { .. }
+                | core_models.ModelError.ModelCorrupt { .. }
+                | core_models.ModelError.GzipFailed { .. }
+                | core_models.ModelError.EmptyPayload => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INVALID_PARAMS, "This language is not in the list of Bloodhush.")
             }
             AsrEngine.unload_model(pack.id)
             let dest = core_protocol.join_path(models_dir_of(ctrl.store.data_dir), strip_gz_suffix(pack.filename))
             if std.sys.Fs.exists(dest) ?? false {
                 std.sys.Fs.remove(dest) catch {
-                    e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "delete failed: $e")
+                    e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, io_error_text(e))
                 }
             }
             ctrl.store.set_model_pinned(pack.id, false) catch {
-                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "unpin failed: $e")
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, store_error_text(e))
             }
             update_pack_status(mut ctrl, pack.id, core_protocol.ModelStatus.Available, 0.0f32, 0u64, false)
             for i in 0..ctrl.models.packs.len() {
@@ -3162,7 +3221,7 @@ priv fn dispatch_rpc(
             let pack_id = j_str(params, "packId") ?? ""
             let pinned = j_bool(params, "pinned") ?? false
             ctrl.store.set_model_pinned(pack_id, pinned) catch {
-                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, store_error_text(e))
             }
             for i in 0..ctrl.models.packs.len() {
                 if ctrl.models.packs[i].id == pack_id {
@@ -3183,10 +3242,13 @@ priv fn dispatch_rpc(
             let file_path = j_str(params, "filePath") ?? ""
             let pack_id = j_str(params, "packId") ?? ""
             let pack = core_models.find_by_id(pack_id) catch {
-                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INVALID_PARAMS, "unknown packId: $e")
+                core_models.ModelError.UnknownModel { .. }
+                | core_models.ModelError.ModelCorrupt { .. }
+                | core_models.ModelError.GzipFailed { .. }
+                | core_models.ModelError.EmptyPayload => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INVALID_PARAMS, "This language is not in the list of Bloodhush.")
             }
             let raw_bytes = std.sys.Fs.read(file_path) catch {
-                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "read failed: $e")
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, io_error_text(e))
             }
             let unpacked = if file_path.ends_with(".gz") {
                 core_models.verify_and_unpack(raw_bytes, pack.sha256, core_models.DEFAULT_MAX_MODEL_UNPACK_BYTES) catch {
@@ -3197,11 +3259,11 @@ priv fn dispatch_rpc(
             }
             let mdir = models_dir_of(ctrl.store.data_dir)
             std.sys.Fs.make_dir_all(mdir) catch {
-                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, io_error_text(e))
             }
             let dest = core_protocol.join_path(mdir, strip_gz_suffix(pack.filename))
             std.sys.Fs.write(dest, unpacked) catch {
-                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, io_error_text(e))
             }
             update_pack_status(mut ctrl, pack.id, core_protocol.ModelStatus.Installed, 1.0f32, 0u64, true)
             if pack.id == "tinylid" || pack.id == "silero_vad" { try_load_lid(mut ctrl) }
@@ -3281,7 +3343,7 @@ priv fn dispatch_rpc(
         "history.get" => {
             let tid = j_str(params, "id") ?? ""
             let rec = ctrl.store.get_transcript(tid) catch {
-                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INVALID_PARAMS, "$e")
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INVALID_PARAMS, store_error_text(e))
             }
             let rv = core_protocol.to_json_value<core_protocol.TranscriptRecord>(rec) catch {
                 std.json.Bad { .. } => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "encode failed")
@@ -3292,7 +3354,7 @@ priv fn dispatch_rpc(
         "history.toggleStar" => {
             let tid = j_str(params, "id") ?? ""
             let starred = ctrl.store.toggle_star(tid) catch {
-                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INVALID_PARAMS, "$e")
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INVALID_PARAMS, store_error_text(e))
             }
             let ob = new_obj()
             ob.push("starred", std.json.Value.Bool { value: starred })
@@ -3328,7 +3390,7 @@ priv fn dispatch_rpc(
             let tid = j_str(params, "id") ?? ""
             let fmt = parse_export_format(j_str(params, "format") ?? "txt")
             let text = ctrl.store.export_transcript_text(tid, fmt) catch {
-                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INVALID_PARAMS, "$e")
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INVALID_PARAMS, store_error_text(e))
             }
             let save_dialog = j_bool(params, "saveDialog") ?? false
             let ob = new_obj()
@@ -3341,7 +3403,7 @@ priv fn dispatch_rpc(
                     .Some(chosen) => {
                         if chosen != "" {
                             let written = ctrl.store.export_transcript_file(tid, fmt, chosen) catch {
-                                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+                                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, store_error_text(e))
                             }
                             ob.push("path", std.json.Value.Str { value: written })
                             ob.push("cancelled", std.json.Value.Bool { value: false })
@@ -3389,7 +3451,7 @@ priv fn dispatch_rpc(
                 whole_word: j_bool(params, "wholeWord") ?? true
             }
             ctrl.store.upsert_term(move term) catch {
-                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, store_error_text(e))
             }
             let ob = new_obj()
             ob.push("id", std.json.Value.Str { value: tid })
@@ -3399,7 +3461,7 @@ priv fn dispatch_rpc(
         "dictionary.deleteTerm" => {
             let tid = j_str(params, "id") ?? ""
             let _ = ctrl.store.delete_term(tid) catch {
-                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, store_error_text(e))
             }
             core_protocol.RpcResponse.ok(move id, j_ok_val())
         }
@@ -3429,7 +3491,7 @@ priv fn dispatch_rpc(
                 enabled: j_bool(params, "enabled") ?? true
             }
             ctrl.store.upsert_snippet(move snip) catch {
-                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, store_error_text(e))
             }
             let ob = new_obj()
             ob.push("id", std.json.Value.Str { value: sid })
@@ -3439,7 +3501,7 @@ priv fn dispatch_rpc(
         "dictionary.deleteSnippet" => {
             let sid = j_str(params, "id") ?? ""
             let _ = ctrl.store.delete_snippet(sid) catch {
-                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, store_error_text(e))
             }
             core_protocol.RpcResponse.ok(move id, j_ok_val())
         }
@@ -3488,7 +3550,7 @@ priv fn dispatch_rpc(
             // A dictation goes on with its microphone. Otherwise the one in use is the chosen one, until a start says more
             if ctrl.fsm.session is core_shortcuts.ActiveSessionState.Idle { ctrl.audio.effective_mic_id = mic_id.clone() }
             ctrl.store.set_selected_mic(mic_id) catch {
-                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, store_error_text(e))
             }
             core_protocol.RpcResponse.ok(move id, j_ok_val())
         }
@@ -3496,7 +3558,7 @@ priv fn dispatch_rpc(
         "onboarding.complete" => {
             let done = j_bool(params, "completed") ?? true
             ctrl.store.set_onboarding_completed(done) catch {
-                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, store_error_text(e))
             }
             core_protocol.RpcResponse.ok(move id, j_ok_val())
         }
@@ -3510,7 +3572,7 @@ priv fn dispatch_rpc(
             let next_ui = ctrl.store.settings.ui.clone()
             next_ui.launch_at_login = effective
             ctrl.store.set_ui_preferences(next_ui.clone()) catch {
-                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
+                e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, store_error_text(e))
             }
             emit_notif<UiPrefsChangedEvent>("ui.preferences_changed", UiPrefsChangedEvent { ui: move next_ui })
             let status_val = core_protocol.to_json_value<i32>(status) catch {
@@ -3863,7 +3925,7 @@ priv fn handle_hotkey_action(
                 e => {
                     ctrl.dictation.last_error = .Some(core_protocol.DictationError {
                         code: "STORE_WRITE_FAILED"
-                        message: "$e"
+                        message: store_error_text(e)
                     })
                 }
             }
@@ -3922,7 +3984,7 @@ priv fn handle_hotkey_action(
                 e => {
                     ctrl.dictation.last_error = .Some(core_protocol.DictationError {
                         code: "STORE_WRITE_FAILED"
-                        message: "$e"
+                        message: store_error_text(e)
                     })
                 }
             }
@@ -3980,7 +4042,7 @@ priv fn tick_audio_and_asr(
                 emit_dictation_error(
                     mut ctrl,
                     "MIC_STALLED",
-                    "Microphone stream stalled — check your audio input device in Settings.",
+                    "The microphone stopped. Connect it again, or choose another one in Settings.",
                     .Some("open_settings"),
                 )
                 return
@@ -3991,7 +4053,7 @@ priv fn tick_audio_and_asr(
             emit_dictation_error(
                 mut ctrl,
                 "MIC_STALLED",
-                "Microphone stream stalled — check your audio input device in Settings.",
+                "The microphone stopped. Connect it again, or choose another one in Settings.",
                 .Some("open_settings"),
             )
             return
@@ -4004,6 +4066,7 @@ priv fn tick_audio_and_asr(
     }
 
     let pcm = DesktopHost.audio_read_pcm(1600u64)
+    tick_no_sound(mut ctrl, pcm.view_of(), elapsed)
     if pcm.len() > 0u64 {
         let rest: Vec<f32> = if ctrl.lid_pending {
             // Live Auto-LID: buffer <= 3 s, gate on Silero speech, decide on p >= 0.70.
@@ -4130,7 +4193,7 @@ priv fn tick_downloads(mut ctrl: LedeController, now_ms: u64) needs { std.sys.Fs
         let item = dl.clone()
         let poll = DesktopHost.https_download_poll(item.job_id) catch {
             e => {
-                fail_download(mut ctrl, item, "DOWNLOAD_FAILED", "$e", 0u64)
+                fail_download(mut ctrl, item, "DOWNLOAD_FAILED", host_error_text(e), 0u64)
                 continue
             }
         }
@@ -4292,6 +4355,12 @@ priv fn tick_file_jobs(
                 core_models.canonical_tinyasr_lang(j.lang)
             }
             let pack_id = pack_id_for_lang(lang)
+            if !(pack_status_of(ctrl, pack_id) is core_protocol.ModelStatus.Installed) {
+                let missing = "${name_for_lang(ctrl, lang)} is not installed. Download it in Languages, then choose the file again."
+                emit_file_progress(j, "error", 0.0f32, now_ms, .Some(missing), .None)
+                DesktopHost.cleanup_upload(j.path)
+                continue
+            }
             let _ = ensure_pack_loaded(ctrl, pack_id)
             let phrases = core_context.build_tinyasr_context_phrases(
                 ctrl.store.settings.dictionary.view_of(),
@@ -4311,7 +4380,7 @@ priv fn tick_file_jobs(
             }
             let h = AsrEngine.file_start(cfg) catch {
                 e => {
-                    emit_file_progress(j, "error", 0.0f32, now_ms, .Some("$e"), .None)
+                    emit_file_progress(j, "error", 0.0f32, now_ms, .Some(asr_error_text(e, ctrl.platform)), .None)
                     DesktopHost.cleanup_upload(j.path)
                     continue
                 }
@@ -4324,7 +4393,7 @@ priv fn tick_file_jobs(
         let st = AsrEngine.file_step(handle) catch {
             e => {
                 AsrEngine.file_cancel(handle)
-                emit_file_progress(j, "error", 0.0f32, now_ms, .Some("$e"), .None)
+                emit_file_progress(j, "error", 0.0f32, now_ms, .Some(asr_error_text(e, ctrl.platform)), .None)
                 DesktopHost.cleanup_upload(j.path)
                 continue
             }
@@ -4405,7 +4474,9 @@ priv fn finish_file_job(
     let rec = file_record(mut ctrl, job, prof, now_ms)
     let tr_id = rec.id.clone()
     let lang = rec.lang.clone()
-    let saved = try {
+    // As with a dictation: without a word it is no entry of History, and the page says why
+    let silent = rec.raw_text == ""
+    let saved = silent || try {
         ctrl.store.append_transcript(move rec)?
         true
     } catch {
@@ -4417,7 +4488,7 @@ priv fn finish_file_job(
     let done_job = job.clone()
     done_job.detected_lang = .Some(lang)
     if saved {
-        emit_file_progress(done_job, "done", 1.0f32, now_ms, .None, .Some(tr_id))
+        emit_file_progress(done_job, "done", 1.0f32, now_ms, .None, if silent { .None } else { .Some(tr_id) })
     } else {
         emit_file_progress(done_job, "error", 1.0f32, now_ms, .Some(NOT_SAVED), .None)
     }

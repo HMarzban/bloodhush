@@ -1,0 +1,59 @@
+/// What went wrong, in words for a person: what happened, and what to do. The program's own names for errors never reach
+/// the screen; whoever shows an error takes it from here.
+namespace lede_core
+
+pub fn store_error_text(e: core_store.StoreError) -> str {
+    match e {
+        core_store.StoreError.Io { message, .. } => message.clone()
+        core_store.StoreError.CorruptData { path, .. } => "The file “${core_protocol.file_name_of(path)}” is damaged."
+        core_store.StoreError.NotFound { .. } => "This entry is no longer there."
+    }
+}
+
+pub fn host_error_text(e: HostError) -> str {
+    match e {
+        HostError.PermissionDenied => "Bloodhush is not allowed to do this. See Settings."
+        HostError.DownloadFailed { .. } => "The download could not be started. Check your internet connection and try again."
+        HostError.IoError { .. } => "The disk could not be used. Check the free space and the rights of the data folder, then try again."
+        HostError.Unsupported => "This does not work on this system."
+    }
+}
+
+const NO_RECORDING: str = "This file could not be read as a recording. It may be damaged."
+
+/// Why speech could not be recognized, in a recording or while speaking.
+pub fn asr_error_text(e: AsrHostError, platform: core_protocol.Platform) -> str {
+    match e {
+        AsrHostError.ModelNotLoaded | AsrHostError.ModelLoadFailed { .. } => "The language could not be loaded. Delete it in Languages and download it again."
+        AsrHostError.SessionFailed { reason } => if reason.contains("busy") {
+            "Stop the dictation or the recording first, then try again."
+        } else {
+            "Speech recognition stopped. Try again. If that does not help, quit Bloodhush and open it again."
+        }
+        AsrHostError.Unsupported => "This does not work on this system."
+        AsrHostError.AudioError { reason } => audio_error_text(reason, platform)
+    }
+}
+
+/// The reasons are those of `native/host/src/media.rs`.
+priv fn audio_error_text(reason: str, platform: core_protocol.Platform) -> str {
+    if reason.contains("is empty") { return "This file is empty." }
+    if reason.contains("non-WAV") {
+        return match platform {
+            core_protocol.Platform.Macos => NO_RECORDING
+            core_protocol.Platform.Windows => "This file is not a WAV recording. On Windows, Bloodhush reads WAV only."
+            core_protocol.Platform.LinuxX11 | core_protocol.Platform.LinuxWayland => "This file is not a WAV recording. On Linux, Bloodhush reads WAV only."
+        }
+    }
+    if reason.contains("512 MiB") { return "This recording is too large. Split it into parts of less than 500 MB." }
+    if reason.contains("not a regular file") { return "This is a folder or a device, not a recording." }
+    if reason.contains("cannot stat") || reason.contains("cannot read") {
+        return "This file cannot be opened. Check that it is still there and that you may read it."
+    }
+    NO_RECORDING
+}
+
+/// A file or folder that the page asked for by name.
+pub fn io_error_text(e: std.sys.IoError) -> str {
+    core_store.io_error_text(e)
+}
