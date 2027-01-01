@@ -374,6 +374,8 @@ async function rest() {
   check("Settings asks for the microphones of now", a.called("audio.refreshMics").length === 1);
   await page.tell("audio.devices_changed", { micDevices: [{ id: "default", name: "Built-in", isDefault: true }, { id: "usb", name: "New USB Microphone" }] });
   check("and lists one that was plugged in", /New USB Microphone/.test(await page.locator("#mic-device-select").innerText()));
+  await page.locator("#mic-device-select").selectOption("usb");
+  check("choosing one is no reason to say that another is used", !/instead of/.test(await text(page)), await text(page));
   await page.locator('[data-action="quit-app"]').click();
   await page.waitForTimeout(50);
   check("Quit in Settings reaches the app", a.called("app.quit").length === 1);

@@ -224,6 +224,7 @@ test "Full RPC command coverage: snapshot, capture/validate/save shortcut, file 
         let mic_r = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"audio.selectMic\",\"params\":{\"micId\":\"usb-mic\"}}")
         assert mic_r.contains("\"ok\":true")
         assert ctrl.audio.selected_mic_id == "usb-mic"
+        assert ctrl.audio.effective_mic_id == "usb-mic"
         let ob_r = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"onboarding.complete\",\"params\":{\"completed\":true}}")
         assert ob_r.contains("\"ok\":true")
         assert ctrl.store.settings.onboarding_completed
@@ -1341,6 +1342,8 @@ test "W2-B1.2: tail PCM drain, 64 ctx_phrases, vad_prob, LID suggestion, EOU aut
         FakeHostCtrl.set_audio_start_resolved_id(.Some("usb-mic"))
         let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"dictation.start\",\"params\":{\"source\":\"meeting\"}}")
         assert ctrl.audio.effective_mic_id == "usb-mic"
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":31,\"method\":\"audio.selectMic\",\"params\":{\"micId\":\"other-mic\"}}")
+        assert ctrl.audio.effective_mic_id == "usb-mic" // this dictation goes on with its microphone
         assert FakeHostCtrl.tray_status() == TrayStatus.Meeting
         assert FakeAsrCtrl.last_ctx_phrases().len() == 64u64
 

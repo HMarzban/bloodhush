@@ -3303,6 +3303,8 @@ priv fn dispatch_rpc(
         "audio.selectMic" => {
             let mic_id = j_str(params, "micId") ?? "default"
             ctrl.audio.selected_mic_id = mic_id.clone()
+            // A dictation goes on with its microphone. Otherwise the one in use is the chosen one, until a start says more
+            if ctrl.fsm.session is core_shortcuts.ActiveSessionState.Idle { ctrl.audio.effective_mic_id = mic_id.clone() }
             ctrl.store.set_selected_mic(mic_id) catch {
                 e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
             }

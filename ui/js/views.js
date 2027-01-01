@@ -2434,7 +2434,10 @@ function wireViewEvents(root, state, localUi, cleanups) {
   });
   root.querySelector("#mic-device-select")?.addEventListener("change", (ev) => {
     const micId = ev.target.value;
-    mutate("audio.selectMic", { micId }, { optimistic: (s) => { s.audio.selectedMicId = micId; } });
+    mutate("audio.selectMic", { micId }, { optimistic: (s) => {
+      s.audio.selectedMicId = micId;
+      if (!s.dictation.phase.startsWith("listening")) s.audio.effectiveMicId = micId; // a dictation goes on with its own
+    } });
   });
   const micMeter = root.querySelector("#settings-mic-meter");
   if (micMeter) mountMeter(micMeter, 12, state.dictation.phase, localUi, cleanups);
