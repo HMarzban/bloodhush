@@ -1,6 +1,6 @@
 # Bloodhush on Linux
 
-Bloodhush for Linux is an app with its own window, an icon in the top bar and a key that works in every app. It was tested on the GNOME desktop of Ubuntu 24.04, with Wayland and with X11, in a virtual machine and not on a physical computer. KDE Plasma and other desktops were not tested. Reports are welcome in the [issues](https://github.com/HMarzban/bloodhush/issues).
+Bloodhush for Linux is an app with its own window, an icon in the panel and a key that works in every app. It was tested on Ubuntu 24.04 with three desktops: GNOME 46 and KDE Plasma 5.27, each with Wayland and with X11, and Xfce 4.18 with X11. That was in a virtual machine and not on a physical computer. Plasma 6, Cinnamon, MATE, Sway and Hyprland were not tested. Reports are welcome in the [issues](https://github.com/HMarzban/bloodhush/issues).
 
 ## Requirements
 
@@ -43,24 +43,31 @@ Which key it is depends on the desktop:
 | Desktop | Key | Typing into other apps |
 | --- | --- | --- |
 | GNOME with Wayland, the default on Ubuntu | **Ctrl+Alt+Space**. The guide sets it up, and you can change it in the keyboard settings of GNOME. | GNOME asks once. Turn on **Allow Remote Interaction** and press **Share**. |
-| X11 | The right **Ctrl** key. Change it in **Settings**, **Shortcuts**. | Works without a question. |
+| KDE Plasma 5.27 with Wayland | **Ctrl+Alt+Space**. The guide sets it up, and you can change it in **System Settings**, **Shortcuts**, **Bloodhush**. | Plasma asks **Remote control requested** each time Bloodhush starts. Press **Share**. |
+| X11: Xfce, and GNOME or Plasma with X11 | The right **Ctrl** key. Change it in **Settings**, **Shortcuts**. | Works without a question. |
 
 On Wayland, GNOME shows an orange sign in the top bar for a few seconds after each text. It is GNOME's sign for an app that may type. Bloodhush does not look at your screen.
 
 Without the permission the text goes to the clipboard, and you press Ctrl+V.
 
-For a key of your own on any desktop, let the keyboard settings run `bloodhush --toggle`. It starts and stops the dictation.
+Two things Wayland does not let Bloodhush know:
+
+- **Which terminal is in front, on GNOME.** In foot, kitty and Alacritty the text stays on the clipboard, and you press Ctrl+Shift+V. GNOME Terminal works, and on Plasma and with X11 all of them do.
+- **What stands before the cursor, in some apps.** Then no space is put between two dictations. That is so in Firefox, and in all apps on Plasma.
+
+For a key of your own on any desktop, let the keyboard settings run `bloodhush --toggle`. Tap the key to start and tap it again to stop. On GNOME and Xfce you can also hold it.
 
 ## The window and the icon
 
-The **Close** button of the window only hides it. The icon in the top bar opens it again and has **Quit**.
+The **Close** button of the window only hides it. The icon in the panel opens it again and has **Quit**.
 
 GNOME on Debian and Fedora shows no such icons unless you add the extension [AppIndicator](https://extensions.gnome.org/extension/615/appindicator-support/). Without it, open Bloodhush again from the app menu to see its window. **Quit** is in **Settings**, **General**.
 
 ## When something does not work
 
 - **No sound arrives.** Open the sound settings of your system, choose the microphone under **Input** and speak: the bar there must move. Bloodhush uses that microphone.
-- **The key does nothing.** In GNOME, open **Settings**, **Keyboard**, **View and Customize Shortcuts**, **Custom Shortcuts**. The entry for Bloodhush must be there, and no other may use the same keys.
+- **The key does nothing.** In GNOME, open **Settings**, **Keyboard**, **View and Customize Shortcuts**, **Custom Shortcuts**. The entry for Bloodhush must be there, and no other may use the same keys. In Plasma, look in **System Settings**, **Shortcuts**, **Bloodhush**.
+- **On Wayland the text only reaches the clipboard.** The question of the desktop was answered with no. Press **Grant** in **Settings**, **General**, **Auto-Paste**, and say yes this time.
 - **The app says `GLIBC_2.35 not found`.** The system is too old for Bloodhush.
 
 ## In a terminal
@@ -83,5 +90,5 @@ With `--ui-server`, the app works on a copy of each recording you choose and del
 
 1. Press **Quit** in the menu of the icon.
 2. With the `.deb`: `sudo apt remove bloodhush`. With the archive: `~/.local/share/bloodhush/install.sh --uninstall`.
-3. After the `.deb`, GNOME keeps the key. Delete it in **Settings**, **Keyboard**, **View and Customize Shortcuts**, **Custom Shortcuts**.
+3. After the `.deb`, GNOME keeps the key. Delete it in **Settings**, **Keyboard**, **View and Customize Shortcuts**, **Custom Shortcuts**. Plasma keeps an entry too, in **System Settings**, **Shortcuts**.
 4. Delete the two folders named under [Data](#data) if you do not want your texts, settings and languages any more.
