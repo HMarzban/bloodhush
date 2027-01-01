@@ -20,6 +20,7 @@
 - Windows: the app's own shortcuts with Ctrl, Alt or Win do not reach the app in front. "System default" is in the list of microphones. A window remembered from a larger screen opens inside the one that is there.
 - Windows: the keys do nothing on the lock screen. Linux on X11: the same.
 - Linux: a log-out saves the running dictation also when the display server goes away first.
+- Linux: the window gives its memory back after many dictations. WebKit cleaned up only near 1 GB; the limit is lower now.
 
 ## [1.0.1] - 2027-01-01
 

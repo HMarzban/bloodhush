@@ -57,6 +57,8 @@ Two things Wayland does not let Bloodhush know:
 
 For a key of your own on any desktop, let the keyboard settings run `bloodhush --toggle`. Tap the key to start and tap it again to stop. On GNOME and Xfce you can also hold it.
 
+When you lock the screen on GNOME, a running dictation ends and its text is in History. A meeting goes on. Plasma and Xfce report a lock in the same way, but nobody has tried it there. i3lock and swaylock do not report it, so end a dictation before you lock.
+
 ## The window and the icon
 
 The **Close** button of the window only hides it. The icon in the panel opens it again and has **Quit**.
