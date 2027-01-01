@@ -688,6 +688,8 @@ works inside it: https://github.com/rust-lang/rust/blob/master/COPYRIGHT
 Crates that ship no licence file, with the licence they name:
 
 dasp_sample 0.11.0 (MIT OR Apache-2.0) https://github.com/rustaudio/sample.git, mitchmindtree <mitchell.nordine@gmail.com>
+webview2-com 0.39.1 (MIT) https://github.com/wravery/webview2-rs, see the repository for authors
+webview2-com-sys 0.39.1 (MIT) https://github.com/wravery/webview2-rs, see the repository for authors
 
 ==============================================================================
 alsa 0.9.1 (Apache-2.0/MIT)
@@ -3584,9 +3586,18 @@ insights.
 
 ==============================================================================
 windows 0.54.0 (MIT OR Apache-2.0)
+windows 0.62.2 (MIT OR Apache-2.0)
+windows-collections 0.3.2 (MIT OR Apache-2.0)
 windows-core 0.54.0 (MIT OR Apache-2.0)
+windows-core 0.62.2 (MIT OR Apache-2.0)
+windows-future 0.3.2 (MIT OR Apache-2.0)
+windows-link 0.2.1 (MIT OR Apache-2.0)
+windows-numerics 0.3.1 (MIT OR Apache-2.0)
 windows-result 0.1.2 (MIT OR Apache-2.0)
+windows-result 0.4.1 (MIT OR Apache-2.0)
+windows-strings 0.5.1 (MIT OR Apache-2.0)
 windows-targets 0.52.6 (MIT OR Apache-2.0)
+windows-threading 0.2.1 (MIT OR Apache-2.0)
 windows_x86_64_msvc 0.52.6 (MIT OR Apache-2.0)
 
 Apache License
@@ -3793,9 +3804,18 @@ Apache License
 
 ==============================================================================
 windows 0.54.0 (MIT OR Apache-2.0)
+windows 0.62.2 (MIT OR Apache-2.0)
+windows-collections 0.3.2 (MIT OR Apache-2.0)
 windows-core 0.54.0 (MIT OR Apache-2.0)
+windows-core 0.62.2 (MIT OR Apache-2.0)
+windows-future 0.3.2 (MIT OR Apache-2.0)
+windows-link 0.2.1 (MIT OR Apache-2.0)
+windows-numerics 0.3.1 (MIT OR Apache-2.0)
 windows-result 0.1.2 (MIT OR Apache-2.0)
+windows-result 0.4.1 (MIT OR Apache-2.0)
+windows-strings 0.5.1 (MIT OR Apache-2.0)
 windows-targets 0.52.6 (MIT OR Apache-2.0)
+windows-threading 0.2.1 (MIT OR Apache-2.0)
 windows_x86_64_msvc 0.52.6 (MIT OR Apache-2.0)
 
 MIT License
