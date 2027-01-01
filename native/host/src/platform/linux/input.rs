@@ -117,14 +117,18 @@ struct HeldKey {
     down_at: Option<u64>,
     last: u64,
     repeats: u32,
+    /// The last repeat came late: perhaps it was a new press, right after the key was let go.
+    late: bool,
 }
 
 /// A computer that is busy with speech starts a program late now and then. Shorter than this is no release.
 const SILENCE_MS: u64 = 250;
 /// A tap is told as one this long, whenever it turns out to have been one.
 const TAP_MS: u64 = 80;
-/// No finger taps twice this fast. A key that was let go and pressed again within `SILENCE_MS` looks held for a moment, and
-/// its new press is only seen in its first repeats.
+/// Longer than this between two repeats is late. Then the silence after it may be that of a new press before its first
+/// repeat, and the release is told only when that time is over. So two texts with so short a pause are one dictation.
+const LATE_MS: u64 = 60;
+/// No finger taps twice this fast: these are repeats, and the press itself was missed.
 const TWO_TAPS_MS: u64 = 120;
 /// When the first repeat of a held key comes, in milliseconds after the press: at the earliest, and at the latest.
 type Delay = (u64, u64);
@@ -134,7 +138,7 @@ const ANY_DELAY: Delay = (250, 660);
 impl HeldKey {
     /// When the silence says that the key is up.
     fn deadline(&self, delay: Delay) -> u64 {
-        if self.repeats == 0 { self.last + delay.1 + SILENCE_MS } else { self.last + SILENCE_MS }
+        if self.repeats == 0 || self.late { self.last + delay.1 + SILENCE_MS } else { self.last + SILENCE_MS }
     }
 
     fn up_at(&self) -> u64 {
@@ -148,13 +152,14 @@ impl HeldKey {
             // The first repeat cannot come before the delay is over: until then it is a second tap
             let repeat = self.repeats > 0 || now < self.last + TWO_TAPS_MS || now + 100 >= self.last + delay.0;
             if now < self.deadline(delay) && repeat {
+                self.late = self.repeats > 0 && now > self.last + LATE_MS;
                 self.repeats += 1;
                 self.last = now;
                 return out;
             }
             out.extend(self.released());
         }
-        *self = Self { down_at: Some(now), last: now, repeats: 0 };
+        *self = Self { down_at: Some(now), last: now, ..Self::default() };
         out.push((crate::LEDE_TRAY_CMD_DICTATE_DOWN, now));
         out
     }
@@ -165,7 +170,7 @@ impl HeldKey {
     }
 }
 
-static HELD: Mutex<HeldKey> = Mutex::new(HeldKey { down_at: None, last: 0, repeats: 0 });
+static HELD: Mutex<HeldKey> = Mutex::new(HeldKey { down_at: None, last: 0, repeats: 0, late: false });
 
 /// `bloodhush --toggle` was run. Call it from any thread; it pushes what the key did and wakes the main loop.
 pub fn desktop_key_pressed(queues: &Arc<ShimQueues>) {
@@ -351,12 +356,21 @@ mod tests {
     }
 
     #[test]
-    fn a_key_pressed_again_at_once_is_one_more_press() {
-        // Let go after 1480 and pressed again at 1630: that one looks like a late repeat, the next comes 500 ms later
-        let held: Vec<u64> = std::iter::once(100).chain((600..1500).step_by(30)).chain([1630]).chain((2130..3000).step_by(30)).collect();
-        for delay in [(500, 500), ANY_DELAY] {
-            assert_eq!(play_with(&held, delay), [(DOWN, 100), (UP, 1630), (DOWN, 2130), (UP, 2970)], "{delay:?}");
+    fn a_key_pressed_again_at_once_goes_on_with_the_dictation() {
+        // Let go after 1480 and pressed again: that looks like a late repeat, and the next comes 500 ms later
+        for again in [1560, 1630, 1700] {
+            let first = std::iter::once(100).chain((600..1500).step_by(30));
+            let held: Vec<u64> = first.chain([again]).chain((again + 500..3000).step_by(30)).collect();
+            for delay in [(500, 500), ANY_DELAY] {
+                assert_eq!(play_with(&held, delay), [(DOWN, 100), (UP, *held.last().unwrap())], "{again} {delay:?}");
+            }
         }
+    }
+
+    #[test]
+    fn repeats_without_their_press_are_one_press() {
+        let held: Vec<u64> = (100..1500).step_by(30).collect();
+        assert_eq!(play(&held), [(DOWN, 100), (UP, *held.last().unwrap())]);
     }
 
     #[test]
