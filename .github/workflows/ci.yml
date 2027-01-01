@@ -391,9 +391,7 @@ jobs:
         if: ${{ !cancelled() && steps.stage.outcome == 'success' }}
         shell: pwsh
         run: |
-          blood check
-          blood lint
-          blood test
+          foreach ($step in "check", "lint", "test") { blood $step; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
 
       - name: Build and package the Windows app
         id: package

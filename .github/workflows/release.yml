@@ -235,6 +235,10 @@ jobs:
             echo "Invalid release tag: $TAG" >&2
             exit 1
           fi
+          grep -qx "pub const LEDE_VERSION: str = \"${TAG#v}\"" packages/lede_app/src/main.blood || {
+            echo "The tag $TAG is not the version of the app" >&2
+            exit 1
+          }
           FLAGS=(--repo "$GITHUB_REPOSITORY" --title "Bloodhush ${TAG#v}" --generate-notes)
           if [ "$INPUT_PRERELEASE" = "true" ] || [[ "$TAG" == *-* ]]; then
             FLAGS+=(--prerelease)
@@ -249,18 +253,25 @@ jobs:
 
           ### Download
           - **Mac with Apple silicon, macOS 15 or later:** `Bloodhush-macos-arm64.dmg`
-          - **Linux, x86_64:** `bloodhush-linux-x86_64.tar.gz`. It was built and tested by GitHub Actions, but never tried on a real desktop.
+          - **Ubuntu 22.04, Debian 12 or newer, x86_64:** `bloodhush-linux-x86_64.deb`. For other Linux systems: `bloodhush-linux-x86_64.tar.gz`
+          - **Windows 11, x86_64:** `bloodhush-windows-x86_64-setup.exe`, or `bloodhush-windows-x86_64.zip` without an installer
 
-          Windows is not ready yet.
+          The Linux and Windows apps are tested in virtual machines only. Please [tell us](https://github.com/HMarzban/bloodhush/issues) how they do on your computer. The guides for [Linux](https://github.com/HMarzban/bloodhush/blob/main/docs/linux.md) and [Windows](https://github.com/HMarzban/bloodhush/blob/main/docs/windows.md) have the details.
 
           ### Opening it the first time
-          This build is not notarized by Apple, so macOS stops it once.
+          **Windows** shows "Windows protected your PC", because the file is not signed. Choose **More info**, then **Run anyway**.
+
+          **macOS** stops the app once, because Apple has not notarized it.
           1. Drag Bloodhush to Applications and open it. Press **Done** on the warning.
           2. Open System Settings, Privacy & Security, scroll down and press **Open Anyway**.
           3. Allow the microphone, Input Monitoring (for the key) and Accessibility (to paste at your cursor).
 
           ### Updating
-          Quit Bloodhush and replace it in Applications. macOS treats it as a new app: if the key or pasting stops working, remove Bloodhush from Accessibility and Input Monitoring in Privacy & Security and allow it again. Your texts, settings and languages stay.
+          Quit Bloodhush first. Your texts, settings and languages stay.
+
+          **Linux and Windows:** install the new file in the same way. If you used the archive of 1.0.1 on Linux and now take the `.deb`, run `./install.sh --uninstall` in the old folder first.
+
+          **macOS:** replace the app in Applications. macOS treats it as a new app: if the key or pasting stops working, remove Bloodhush from Accessibility and Input Monitoring in Privacy & Security and allow it again.
 
           ### Checksums
           `shasum -a 256 -c SHA256SUMS.txt --ignore-missing`
