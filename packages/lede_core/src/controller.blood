@@ -967,7 +967,9 @@ pub fn LedeController.end_now(
         if job.handle is .Some(h) { AsrEngine.file_cancel(h) }
         if !job.cancelled {
             let prof = core_context.match_profile(ctrl.store.settings.profiles.view_of(), "", "", "", .Some(job.profile_id.clone()))
-            let rec = file_record(mut ctrl, job, prof, now_ms)
+            let part = job.clone()
+            part.duration_sec = 0.0f32 // the length of the text there is, not of the whole recording
+            let rec = file_record(mut ctrl, part, prof, now_ms)
             rec.unfinished_file = .Some(core_protocol.file_name_of(job.path))
             // On a full disk there is nobody left to tell
             let _ = try { ctrl.store.append_transcript(move rec)?; true } catch {

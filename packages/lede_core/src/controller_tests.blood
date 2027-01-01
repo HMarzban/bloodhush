@@ -2150,6 +2150,8 @@ test "When the system ends the app, the dictation and the unfinished recordings 
         let ctrl = LedeController.init()?
         let _ = enqueue_file_paths(mut ctrl, ["/rec/a talk.wav", "/rec/not begun.wav", "/rec/cancelled.wav"], "en", "code")
         ctrl.file_jobs[0u64].text = "the first half"
+        ctrl.file_jobs[0u64].position_sec = 30.0f32
+        ctrl.file_jobs[0u64].duration_sec = 60.0f32
         ctrl.file_jobs[2u64].cancelled = true
         FakeAsrCtrl.set_next_final_text("keep this text")
         let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
@@ -2163,9 +2165,9 @@ test "When the system ends the app, the dictation and the unfinished recordings 
         let next = LedeController.init()?
         let cut: Vec<str> = []
         for r in next.store.history {
-            if r.unfinished_file is .Some(name) { cut.push("$name: ${r.raw_text}") }
+            if r.unfinished_file is .Some(name) { cut.push("$name: ${r.raw_text} ${r.duration_ms}") }
         }
-        assert cut == ["a talk.wav: the first half", "not begun.wav: "]
+        assert cut == ["a talk.wav: the first half 30000", "not begun.wav:  0"]
         assert quit_refusals("") == 0u64
         // The last thing said is the dictation, not the recording
         let _ = handle_hotkey_action(mut next, "history.paste_last", 2_000u64)

@@ -1284,7 +1284,7 @@ function renderHistoryView(state, localUi) {
 
           ${selected.unfinishedFile ? `
             <div class="notice-bar" role="status">
-              <span class="ui-prose">Not finished: <span class="ltr-isolate">${escapeHtml(selected.unfinishedFile)}</span>. ${escapeHtml(BRAND.name)} was ended before. Add the recording again to get all of its text.</span>
+              <span class="ui-prose">Not finished: <span class="ltr-isolate">${escapeHtml(selected.unfinishedFile)}</span>. ${escapeHtml(BRAND.name)} ended before it was done. Add the recording again to get all of its text.</span>
             </div>
           ` : ""}
           <div class="transcript-surface bidi-text" dir="${selected.rtl ? "rtl" : "auto"}" tabindex="0" data-keep-scroll="history-${escapeHtml(selected.id)}-${localUi.historyViewMode}"><span class="transcript-body">${
