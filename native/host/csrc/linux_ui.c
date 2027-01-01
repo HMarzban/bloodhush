@@ -46,7 +46,7 @@ const uint8_t *lede_internal_icon(int32_t index, size_t *len_out);
     X(cairo_region_create_rectangle) X(cairo_region_destroy) \
     /* GDK */ \
     X(gdk_set_allowed_backends) X(gdk_set_program_class) X(gdk_rgba_parse) X(gdk_display_get_default) \
-    X(gdk_display_get_default_seat) X(gdk_seat_get_pointer) X(gdk_device_get_position) X(gdk_display_get_monitor_at_point) \
+    X(gdk_display_get_default_seat) X(gdk_seat_get_pointer) X(gdk_device_get_position) X(gdk_display_get_monitor_at_point) X(gdk_display_get_monitor_at_window) \
     X(gdk_monitor_get_geometry) X(gdk_monitor_get_workarea) X(gdk_screen_get_default) X(gdk_screen_get_rgba_visual) \
     X(gdk_window_get_state) X(gdk_property_change) X(gdk_window_raise) X(gdk_window_move_resize) X(gdk_atom_intern_static_string) \
     X(gdk_drag_context_list_targets) X(gdk_drag_status) X(gdk_pixbuf_new_from_stream) \
@@ -54,7 +54,7 @@ const uint8_t *lede_internal_icon(int32_t index, size_t *len_out);
     X(gtk_disable_setlocale) X(gtk_init_check) X(gtk_window_new) X(gtk_window_set_title) X(gtk_window_set_default_size) \
     X(gtk_window_set_geometry_hints) X(gtk_window_set_position) X(gtk_window_set_icon_list) X(gtk_window_set_startup_id) \
     X(gtk_window_present_with_time) X(gtk_window_deiconify) X(gtk_window_iconify) X(gtk_window_maximize) \
-    X(gtk_window_unmaximize) X(gtk_window_begin_move_drag) X(gtk_window_move) X(gtk_window_resize) \
+    X(gtk_window_unmaximize) X(gtk_window_begin_move_drag) X(gtk_window_move) X(gtk_window_resize) X(gtk_widget_get_allocated_width) X(gtk_widget_get_allocated_height) X(gtk_window_get_position) \
     X(gtk_window_set_type_hint) X(gtk_window_set_accept_focus) X(gtk_window_set_focus_on_map) X(gtk_window_set_decorated) \
     X(gtk_window_set_keep_above) X(gtk_window_set_skip_taskbar_hint) X(gtk_container_add) X(gtk_widget_show) \
     X(gtk_widget_hide) X(gtk_widget_realize) X(gtk_widget_get_window) X(gtk_widget_get_visible) X(gtk_widget_destroy) \
@@ -612,6 +612,96 @@ static gboolean lede_on_terminate(gpointer data) {
     return G_SOURCE_CONTINUE;
 }
 
+/* The room for the Studio on a monitor, and no larger least size than that. After a change the monitor is right before the
+   work area is, so both are asked */
+static GdkRectangle lede_studio_room(GdkMonitor *monitor) {
+    GdkRectangle room = { 0, 0, 1024, 768 }, all = room;
+    if (monitor) {
+        G.gdk_monitor_get_workarea(monitor, &room);
+        G.gdk_monitor_get_geometry(monitor, &all);
+    }
+    room.width = MIN(room.width, all.width);
+    room.height = MIN(room.height, all.height - 32) - 40; /* for the title bar */
+    GdkGeometry least = { .min_width = MIN(860, MIN(room.width, all.width - 100)), .min_height = MIN(560, room.height) };
+    G.gtk_window_set_geometry_hints((GtkWindow *)g_studio.window, NULL, &least, GDK_HINT_MIN_SIZE);
+    return room;
+}
+
+/* Another scale or another screen. GDK keeps the size in its own units, so with twice the scale a maximised window is twice as
+   large as the screen; and GNOME maximises no window whose least size is larger than the screen. So first the least size is
+   told, and a moment later the window is made to fit */
+static struct {
+    guint timer;
+    int step;
+    bool later;        /* it is minimised: when it is opened */
+    gint w, h, given;  /* the size the person chose, and the width it was given where that had no room */
+} g_fit;
+
+/* Of the window when it is not maximised. The page knows its size; gtk_window_get_size miscounts the shadow after a change of
+   the scale, and GTK itself may drop the width of the shadow then */
+static void lede_note_size(void) {
+    gint w = G.gtk_widget_get_allocated_width(g_studio.page);
+    if (w < 300 || (g_fit.given && ABS(w - g_fit.given) < 64)) return; /* not shown yet, or not changed by the person */
+    g_fit.w = w;
+    g_fit.h = G.gtk_widget_get_allocated_height(g_studio.page);
+}
+
+static void lede_shrink_studio(GtkWindow *window, GdkRectangle room) {
+    gint h = MIN(g_fit.h, room.height), x = 0, y = 0;
+    g_fit.given = MIN(g_fit.w, room.width);
+    if (!g_fit.given) return;
+    G.gtk_window_resize(window, g_fit.given, h);
+    if (!lede_xid(&g_studio)) return;
+    G.gtk_window_get_position(window, &x, &y);
+    gint left = MAX(room.x, MIN(x, room.x + room.width - g_fit.given)), top = MAX(room.y, MIN(y, room.y + room.height - h));
+    if (left != x || top != y) G.gtk_window_move(window, left, top);
+}
+
+static gboolean lede_fit_studio(gpointer data) {
+    (void)data;
+    GtkWindow *window = (GtkWindow *)g_studio.window;
+    GdkWindow *win = G.gtk_widget_get_window(g_studio.window);
+    GdkRectangle room = lede_studio_room(G.gdk_display_get_monitor_at_window(G.gdk_display_get_default(), win));
+    GdkWindowState state = lede_state(&g_studio);
+    /* One request a step: the window manager has answered the last one by then */
+    switch (g_fit.step++) {
+        case 0: return G_SOURCE_CONTINUE;
+        case 1:
+            if (state & GDK_WINDOW_STATE_ICONIFIED) {
+                g_fit.later = true;
+                break;
+            }
+            if (state & GDK_WINDOW_STATE_MAXIMIZED) {
+                G.gtk_window_unmaximize(window);
+                return G_SOURCE_CONTINUE;
+            }
+            lede_note_size();
+            lede_shrink_studio(window, room);
+            break;
+        case 2: lede_shrink_studio(window, room); return G_SOURCE_CONTINUE;
+        default: G.gtk_window_maximize(window);
+    }
+    g_fit.timer = 0;
+    return G_SOURCE_REMOVE;
+}
+
+static void lede_on_screen(void) {
+    if (g_fit.timer && g_fit.step > 1) return; /* it is being made to fit */
+    if (g_fit.timer) G.g_source_remove(g_fit.timer);
+    g_fit.step = 0;
+    g_fit.timer = G.g_timeout_add(200, lede_fit_studio, NULL); /* several changes come together */
+}
+
+static gboolean lede_on_state(GtkWidget *window, GdkEventWindowState *event, gpointer data) {
+    (void)window; (void)data;
+    if (!g_fit.timer && event->changed_mask & event->new_window_state & GDK_WINDOW_STATE_MAXIMIZED) lede_note_size();
+    if (g_fit.later && !(event->new_window_state & GDK_WINDOW_STATE_ICONIFIED)) {
+        g_fit.later = false;
+        lede_on_screen();
+    }
+    return FALSE;
+}
+
 int32_t lede_linux_open_studio(void *queues, const char *ui_dir, int32_t width, int32_t height, const char *title,
                                const char *startup_id) {
     if (lede_linux_gtk_ready() != LEDE_UI_READY) return LEDE_ERR_UNSUPPORTED;
@@ -642,16 +732,15 @@ int32_t lede_linux_open_studio(void *queues, const char *ui_dir, int32_t width, 
         G.gtk_style_context_add_provider_for_screen(G.gdk_screen_get_default(), (GtkStyleProvider *)g_colours,
                                                     GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
         lede_make_bar(title);
-        GdkRectangle room = { 0, 0, 1024, 768 };
-        GdkMonitor *monitor = lede_monitor();
-        if (monitor) G.gdk_monitor_get_workarea(monitor, &room);
-        room.height -= 40; /* for the title bar */
-        GdkGeometry least = { .min_width = MIN(860, room.width), .min_height = MIN(560, room.height) };
-        G.gtk_window_set_geometry_hints(window, NULL, &least, GDK_HINT_MIN_SIZE);
+        GdkRectangle room = lede_studio_room(lede_monitor());
         G.gtk_window_set_default_size(window, MIN(width > 0 ? width : 1080, room.width), MIN(height > 0 ? height : 720, room.height));
         G.gtk_window_set_position(window, GTK_WIN_POS_CENTER);
         G.gtk_container_add((GtkContainer *)window, g_studio.page);
         LEDE_ON(window, "delete-event", lede_on_close);
+        LEDE_ON(window, "window-state-event", lede_on_state);
+        LEDE_ON(window, "notify::scale-factor", lede_on_screen);
+        LEDE_ON(G.gdk_screen_get_default(), "monitors-changed", lede_on_screen);
+        LEDE_ON(G.gdk_screen_get_default(), "size-changed", lede_on_screen);
         LEDE_ON(g_studio.page, "drag-motion", lede_on_drag_motion);
         LEDE_ON(g_studio.page, "drag-leave", lede_on_drag_leave);
         LEDE_ON(g_studio.page, "drag-drop", lede_on_drag_drop);
