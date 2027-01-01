@@ -27,9 +27,10 @@ use windows::core::{PCWSTR, w};
 
 use super::keys;
 use crate::paste_policy::lede_internal_needs_space;
+use crate::shim::lede_internal_press_waits;
 use crate::{
     LEDE_ERR_INTERNAL, LEDE_INJECT_CLIPBOARD_ONLY, LEDE_INJECT_COPIED_ELEVATED, LEDE_INJECT_FLAG_KEEP_CLIPBOARD,
-    LEDE_INJECT_FLAG_TERMINAL_SHIFT, LEDE_INJECT_OWN_WINDOW, LEDE_OK,
+    LEDE_INJECT_FLAG_TERMINAL_SHIFT, LEDE_INJECT_LATER, LEDE_INJECT_OWN_WINDOW, LEDE_OK,
 };
 
 const CF_UNICODETEXT: u32 = 13;
@@ -213,17 +214,21 @@ fn modifiers_down() -> Vec<u16> {
     [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C].into_iter().filter(|&vk| keys::is_down(vk)).collect()
 }
 
-/// Ctrl+V while the dictation key is still held would be another shortcut.
-fn wait_for_modifiers() {
+/// Ctrl+V while the dictation key is still held would be another shortcut. `false`: a key went down again, and with it
+/// the next dictation begins. To let go of that key here would end it.
+fn wait_for_modifiers() -> bool {
     let started = Instant::now();
     loop {
+        if lede_internal_press_waits() {
+            return false;
+        }
         let down = modifiers_down();
         if down.is_empty() {
-            return;
+            return true;
         }
         if started.elapsed() > WAIT_FOR_MODIFIERS {
             let _ = keys::send(&down.iter().map(|&vk| keys::key_input(vk, true)).collect::<Vec<_>>());
-            return;
+            return true;
         }
         std::thread::sleep(Duration::from_millis(4));
     }
@@ -265,13 +270,16 @@ impl Worker {
         } else {
             LEDE_OK
         };
+        // Before the clipboard is touched: a paste that is put off leaves nothing behind
+        if (own || plan == LEDE_OK) && !wait_for_modifiers() {
+            return LEDE_INJECT_LATER;
+        }
         if plan != LEDE_OK {
             if !self.set_plain(text) {
                 return LEDE_ERR_INTERNAL;
             }
             if own {
                 // A search or name field of this app takes the text, elsewhere this does nothing
-                wait_for_modifiers();
                 press_paste(false);
             }
             return plan;
@@ -313,7 +321,10 @@ impl Worker {
             });
         }
 
-        wait_for_modifiers();
+        if lede_internal_press_waits() {
+            self.bring_back();
+            return LEDE_INJECT_LATER;
+        }
         if unsafe { GetForegroundWindow() } != front || !press_paste(terminal) {
             self.set_plain(&text);
             return LEDE_INJECT_CLIPBOARD_ONLY;
