@@ -52,6 +52,8 @@ static THREAD_ID: AtomicU32 = AtomicU32::new(0);
 static WORKING: AtomicBool = AtomicBool::new(false);
 /// When a key was last pressed that can move the cursor or write, for the space between two dictations.
 static LAST_TYPED_MS: AtomicU64 = AtomicU64::new(0);
+/// The picture of the lock screen is a window like any other, so the hook still gets the keys there.
+static LOCKED: AtomicBool = AtomicBool::new(false);
 static THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 /// The chords that do not reach the app in front: the key in the low 16 bits, the modifiers above.
 static OUR_CHORDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
@@ -271,7 +273,7 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
         if made_up_ctrl {
             KEYBOARD.with_borrow_mut(|kb| kb.alt_gr = true);
         }
-        if k.dwExtraInfo != OWN_INPUT && !made_up_ctrl {
+        if k.dwExtraInfo != OWN_INPUT && !made_up_ctrl && !LOCKED.load(Ordering::Relaxed) {
             let down = !k.flags.contains(LLKHF_UP);
             let vk = physical_vk(k.vkCode as u16, k.scanCode as u16, k.flags.contains(LLKHF_EXTENDED));
             let working = WORKING.load(Ordering::Relaxed);
@@ -423,6 +425,11 @@ pub fn desktop_changed() {
     post(RELEASE_ALL);
 }
 
+/// Nobody but the person who unlocks the screen starts a recording.
+pub fn set_locked(locked: bool) {
+    LOCKED.store(locked, Ordering::Relaxed);
+}
+
 pub fn hook_again() {
     post(RELEASE_ALL);
     post(REHOOK);
@@ -502,6 +509,22 @@ mod tests {
         kb.event(0x45, false, false, 30020, |k| k == RALT);
         kb.alt_gr = true;
         assert_eq!(names(kb.event(0x45, true, false, 30030, |k| k == RALT)), [0, 0], "AltGr with E writes the euro sign");
+    }
+
+    #[test]
+    fn no_key_counts_while_the_screen_is_locked() {
+        let press = |vk: u32, up: bool| {
+            let k = KBDLLHOOKSTRUCT { vkCode: vk, flags: if up { LLKHF_UP } else { Default::default() }, ..Default::default() };
+            unsafe { on_key(HC_ACTION as i32, WPARAM(0), LPARAM(&raw const k as isize)) };
+            KEYBOARD.with_borrow(Keyboard::anything_down)
+        };
+        const RIGHT_CTRL: u32 = 0xA3;
+        set_locked(true);
+        assert!(!press(RIGHT_CTRL, false));
+        press(RIGHT_CTRL, true);
+        set_locked(false);
+        assert!(press(RIGHT_CTRL, false));
+        assert!(!press(RIGHT_CTRL, true));
     }
 
     #[test]

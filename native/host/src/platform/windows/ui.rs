@@ -1191,8 +1191,13 @@ unsafe extern "system" fn root_proc(window: HWND, msg: u32, wparam: WPARAM, lpar
             return LRESULT(0);
         }
         WM_WTSSESSION_CHANGE => {
-            if wparam.0 as u32 == WTS_SESSION_LOCK {
-                with_ui(|ui| ui.push_command(LEDE_TRAY_CMD_LOCKED));
+            match wparam.0 as u32 {
+                WTS_SESSION_LOCK => {
+                    keys::set_locked(true);
+                    with_ui(|ui| ui.push_command(LEDE_TRAY_CMD_LOCKED));
+                }
+                WTS_SESSION_UNLOCK => keys::set_locked(false),
+                _ => {}
             }
             keys::hook_again();
         }
