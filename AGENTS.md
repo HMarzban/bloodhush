@@ -4,7 +4,7 @@ Authoritative instructions for AI coding agents working in this repository. Keep
 
 ## 1. Project Overview
 
-**Bloodhush** (`app.bloodhush.desktop`, called Lede until 1.0.0) is a private, 100% on-device cross-platform desktop voice dictation and transcription app (macOS `arm64` verified; Linux `x86_64` built by CI, tried in a virtual machine only; Windows `x86_64` not working yet). Public since 2026-12-31: [repository](https://github.com/HMarzban/bloodhush), [website](https://hmarzban.github.io/bloodhush/), release `v1.0.0`.
+**Bloodhush** (`app.bloodhush.desktop`, called Lede until 1.0.0) is a private, 100% on-device cross-platform desktop voice dictation and transcription app (macOS `arm64` verified; Linux `x86_64` built by CI, tried in a virtual machine only; Windows `x86_64` not working yet). Public since 2026-12-31: [repository](https://github.com/HMarzban/bloodhush), [website](https://hmarzban.github.io/bloodhush/), release `v1.0.1` (2027-01-01).
 
 - **Core:** Written primarily in **Blood `0.0.28`** (`packages/` — 8 packages, zero `std.Unsafe`).
 - **Engine & Native Host:** Single unified Rust 2024 staticlib (`native/host/` -> `liblede_host.a`, `1.0.1`, `cpal` excluded on macOS) wrapping sparse-vendored `dkaraush/tinyasr@c2e03f26442ab2e4b9e14c3919a85eede2f86d84` (API v10, Apache-2.0): 38 quantized `.tzf.gz` packs (75 languages / 94 script & dialect variants), Silero VAD, TinyLID (78-language spoken LID), TinyPAR automatic paragraphing, macOS `AudioToolbox` `AudioQueueNewInput` zero-leak mic capture + streaming `lede_asr_media_{open,read,close}` non-WAV decode (`MP3`/`M4A`/`FLAC`/`AAC`/`MP4`), and a strictly localhost-fenced OpenAI/Ollama rewrite client.
@@ -124,7 +124,7 @@ For UI/website edits, always verify balanced CSS braces, LF line endings (no CRL
 
 ## 7. Releasing, and what is still open
 
-**Website:** a push to `main` that touches `website/**` deploys it (`pages.yml`). Edit `design/instruments/landing.{html,js}`, run `bundle.py`, commit both. The speech model files are not in git: run `design/instruments/ear/fetch.sh` before `tools/check.mjs own`, otherwise that group reports "all 0 passed" and has tested nothing.
+**Website:** a push to `main` that touches `website/**` deploys it (`pages.yml`). Edit `design/instruments/landing.{html,js}`, run `bundle.py`, commit both. It has two sheets, black and paper, and it remembers the choice: look at a change on both, also after a reload (`node tools/check.mjs landing-paper`). The speech model files are not in git: run `design/instruments/ear/fetch.sh` before `tools/check.mjs own`, otherwise that group reports "all 0 passed" and has tested nothing.
 
 **Release:**
 1. Set the version in `packages/lede_app/package.blood`, `native/host/Cargo.toml` (and its `Cargo.lock`), `LEDE_VERSION` in `packages/lede_app/src/main.blood` and two lines of `cli_tests.blood`, and move `[Unreleased]` in the changelogs. Run `scripts/set-repo.sh --check`.
@@ -139,7 +139,7 @@ Builds are signed ad hoc and not notarized. Commit with a GitHub noreply address
 - Linux: built on `ubuntu-24.04`, so it needs glibc 2.39. An older base image is not tried. An uploaded recording that was not transcribed stays in `~/.cache/app.bloodhush.desktop/uploads` when the app is killed.
 - Floating display: live text that widens the pill moves it sideways for a single frame now and then. Only the look.
 - Dynamic Notch: for about half a second after the pointer has crossed it, and while the pointer rests within 12 points of its sides, its window is still large and takes clicks around it.
-- Tried only in virtual Macs (15.7.7 and 27.3) with a computer voice: download, first open, permissions, dictation, update. The owner tried the last build on 2026-12-31 and was content; nothing was written down about languages or apps. The website: the owner opened it on a phone on 2027-01-01 and was content, and the same day it was gone through in Safari on a simulated iPhone 18 Pro (iOS 27.0): every section, tabs, the key, the dots, both themes, on its side. Never tried with real microphones, Android or desktop Safari.
+- Tried only in virtual Macs (15.7.7 and 27.3) with a computer voice: download, first open, permissions, dictation, update. The owner tried the last build on 2026-12-31 and was content; nothing was written down about languages or apps. The website: the owner opened it on a phone on 2027-01-01 and was content, and the same day it was gone through in Safari on a simulated iPhone 18 Pro (iOS 27.0): every section, tabs, the key, the dots, both themes, on its side. The sheet of paper was repaired on 2027-01-01 (`3994ec3`) and checked in Chromium and WebKit, not again on the simulated phone. Never tried with real microphones, Android or desktop Safari.
 - The app starts with a damaged history or settings file but does not say so. Deleting a text needs a little free space on the disk.
 - After every update macOS drops the permissions, because the signature is ad hoc.
 - GitHub Pages has a soft limit of 100 GB a month, about 2,800 first uses of the speech model on the website.

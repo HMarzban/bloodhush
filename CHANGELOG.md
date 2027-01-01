@@ -15,6 +15,10 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Chan
 - To build Bloodhush you need Rust 1.88. The README said 1.85, which does not compile it.
 - The website works better on a phone. Its [changelog](website/CHANGELOG.md) has the details.
 
+### Fixed
+
+- The website on paper, its light theme: after a reload the drawings were too pale to see.
+
 ## [1.0.1] - 2027-01-01
 
 ### Fixed
