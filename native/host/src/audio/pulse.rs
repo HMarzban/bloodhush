@@ -302,6 +302,10 @@ impl Server {
 }
 
 fn microphones_of(sources: Vec<(AudioDeviceInfo, bool)>, default: &str) -> Vec<AudioDeviceInfo> {
+    // Without any microphone the server takes the speaker for the default by itself. Nobody chose that
+    if sources.iter().all(|&(_, speaker)| speaker) {
+        return Vec::new();
+    }
     sources
         .into_iter()
         .filter(|(d, speaker)| !speaker || d.id == default)
@@ -507,5 +511,7 @@ mod tests {
         let ids = |default| super::microphones_of(all.clone(), default).iter().map(|d| (d.id.clone(), d.is_default)).collect::<Vec<_>>();
         assert_eq!(ids("mic"), [("mic".to_owned(), true)]);
         assert_eq!(ids("speaker.monitor"), [("speaker.monitor".to_owned(), true), ("mic".to_owned(), false)], "unless it was chosen as the default");
+        let alone = vec![(source("speaker.monitor"), true)];
+        assert_eq!(super::microphones_of(alone, "speaker.monitor"), [], "without a microphone nobody chose it: the server did");
     }
 }
