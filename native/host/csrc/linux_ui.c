@@ -61,7 +61,7 @@ const uint8_t *lede_internal_icon(int32_t index, size_t *len_out);
     X(gtk_widget_set_visual) X(gtk_widget_set_app_paintable) X(gtk_widget_queue_draw) \
     X(gtk_widget_input_shape_combine_region) X(gtk_drag_get_data) X(gtk_drag_finish) X(gtk_selection_data_get_data) \
     X(gtk_selection_data_get_length) X(gtk_file_chooser_native_new) X(gtk_native_dialog_run) \
-    X(gtk_settings_get_default) X(gtk_settings_reset_property) X(gtk_window_set_titlebar) X(gtk_header_bar_new) X(gtk_header_bar_set_title) X(gtk_header_bar_set_show_close_button) \
+    X(gtk_settings_get_default) X(gtk_window_set_titlebar) X(gtk_header_bar_new) X(gtk_header_bar_set_title) X(gtk_header_bar_set_show_close_button) \
     X(gtk_widget_set_name) X(gtk_css_provider_new) X(gtk_css_provider_load_from_data) X(gtk_style_context_add_provider_for_screen) \
     X(gtk_file_chooser_set_select_multiple) X(gtk_file_chooser_set_do_overwrite_confirmation) \
     X(gtk_file_chooser_set_current_name) X(gtk_file_chooser_add_filter) X(gtk_file_chooser_get_filenames) \
@@ -316,14 +316,13 @@ static gboolean lede_recolour_tray(gpointer data) {
 }
 
 static void lede_on_scheme(GSettings *desktop, const char *key, gpointer data) {
-    (void)data;
     GtkSettings *gtk = G.gtk_settings_get_default();
     char *scheme = G.g_settings_get_string(desktop, key);
     bool dark = scheme && !strcmp(scheme, "prefer-dark");
     if (dark != g_dark) G.g_timeout_add(1500, lede_recolour_tray, NULL); /* when the panel has its new colours */
     g_dark = dark;
-    if (g_dark) G.g_object_set(gtk, "gtk-application-prefer-dark-theme", TRUE, NULL);
-    else G.gtk_settings_reset_property(gtk, "gtk-application-prefer-dark-theme");
+    /* At the start "default" leaves it to GTK's own settings file. After a change that file is old: GTK reads it once. */
+    if (dark || !data) G.g_object_set(gtk, "gtk-application-prefer-dark-theme", dark, NULL);
     G.g_free(scheme);
 }
 
@@ -335,7 +334,7 @@ static void lede_follow_scheme(void) {
     if (G.g_settings_schema_has_key(schema, key)) {
         GSettings *desktop = G.g_settings_new(name); /* kept: it tells of every change */
         LEDE_ON(desktop, "changed::color-scheme", lede_on_scheme);
-        lede_on_scheme(desktop, key, NULL);
+        lede_on_scheme(desktop, key, (gpointer)key);
     }
     G.g_settings_schema_unref(schema);
 }
