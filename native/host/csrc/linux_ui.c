@@ -81,7 +81,7 @@ const uint8_t *lede_internal_icon(int32_t index, size_t *len_out);
 
 /* Only there when GTK was built for X11 */
 #define LEDE_X11_FNS(X) \
-    X(gdk_x11_window_get_type) X(gdk_x11_window_get_xid) X(gdk_x11_get_server_time) X(gdk_x11_window_set_user_time) \
+    X(gdk_x11_window_get_type) X(gdk_x11_window_get_xid) X(gdk_x11_get_server_time) X(gdk_x11_window_set_user_time) X(gdk_x11_window_set_frame_sync_enabled) \
     X(gdk_x11_get_default_xdisplay) X(gdk_x11_get_default_root_xwindow) X(gdk_x11_get_xatom_by_name) X(XSendEvent) X(XFlush)
 
 static struct {
@@ -148,7 +148,8 @@ int32_t lede_linux_gtk_ready(void) {
     /* GDK would try the usual socket of a Wayland session, which is there over SSH too */
     if (!lede_has_env("DISPLAY") && !lede_has_env("WAYLAND_DISPLAY")) return g_gtk = LEDE_UI_NO_DISPLAY;
     if (lede_load() != LEDE_UI_READY) return g_gtk = g_load;
-    /* Blank windows with NVIDIA's driver are a well-known fault of the faster path, and these pages are simple */
+    /* Blank windows with NVIDIA's driver are a well-known fault of the faster path; and on a desktop without a real graphics
+       card that path takes twice the memory (361 against 176 MB) and a third longer to the first picture */
     setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "1", 0);
     /* Also in a Wayland session: only an X11 window can choose its place, stay on top and let clicks through */
     if (!lede_has_env("GDK_BACKEND")) G.gdk_set_allowed_backends("x11,wayland,*");
@@ -267,26 +268,26 @@ static const char LEDE_BOOT[] =
     "window.__LEDE_IPC__ = function (msg) {"
     "  window.webkit.messageHandlers.bloodhush.postMessage(typeof msg === 'string' ? msg : JSON.stringify(msg));"
     "};"
-    "if (!window.__LEDE_ON_MESSAGE__) window.__LEDE_ON_MESSAGE__ = function () {};";
-
-/* The desktop draws the title bar, and is told how light the page is under it */
-static const char LEDE_BOOT_STUDIO[] =
+    "if (!window.__LEDE_ON_MESSAGE__) window.__LEDE_ON_MESSAGE__ = function () {};"
     "(function () {"
     "  function name() {"
     "    if (document.documentElement) document.documentElement.dataset.nativePlatform = 'linux';"
     "    return document.documentElement;"
     "  }"
     "  if (!name()) document.addEventListener('DOMContentLoaded', name, { once: true });"
-    "  document.addEventListener('DOMContentLoaded', function () {"
-    "    var last = '';"
-    "    function ground() {"
-    "      var c = getComputedStyle(document.body).backgroundColor;"
-    "      if (c !== last) window.webkit.messageHandlers.bloodhushGround.postMessage(last = c);"
-    "    }"
-    "    new MutationObserver(ground).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });"
-    "    ground();"
-    "  }, { once: true });"
     "})();";
+
+/* The desktop draws the title bar, and is told how light the page is under it */
+static const char LEDE_BOOT_STUDIO[] =
+    "document.addEventListener('DOMContentLoaded', function () {"
+    "  var last = '';"
+    "  function ground() {"
+    "    var c = getComputedStyle(document.body).backgroundColor;"
+    "    if (c !== last) window.webkit.messageHandlers.bloodhushGround.postMessage(last = c);"
+    "  }"
+    "  new MutationObserver(ground).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });"
+    "  ground();"
+    "}, { once: true });";
 
 static void lede_on_message(WebKitUserContentManager *manager, WebKitJavascriptResult *result, gpointer data) {
     (void)manager; (void)data;
@@ -384,8 +385,11 @@ static void lede_make_page(LedeView *v, const char *extra) {
     G.g_object_set(settings, "enable-page-cache", FALSE, "enable-webgl", FALSE, "enable-html5-database", FALSE,
                    "enable-media-stream", FALSE, "enable-fullscreen", FALSE, "default-charset", "utf-8", NULL);
     WebKitWebsitePolicies *policies = G.webkit_website_policies_new_with_policies("autoplay", WEBKIT_AUTOPLAY_ALLOW, NULL);
-    v->page = G.g_object_new(G.webkit_web_view_get_type(), "web-context", g_web, "user-content-manager", bridge,
-                             "settings", settings, "website-policies", policies, NULL);
+    /* The display lives in the web process of the Studio: that saves 30 MB of 206 and starting a second one */
+    bool first = v == &g_studio;
+    v->page = G.g_object_new(G.webkit_web_view_get_type(), "user-content-manager", bridge, "settings", settings,
+                             "website-policies", policies, first ? "web-context" : "related-view",
+                             first ? (void *)g_web : (void *)g_studio.page, NULL);
     G.g_object_unref(policies);
     G.g_object_unref(settings);
     G.g_object_unref(bridge);
@@ -741,6 +745,9 @@ int32_t lede_linux_open_hud(int32_t x, int32_t y, int32_t width, int32_t height)
         G.webkit_web_view_load_uri((WebKitWebView *)g_hud.page, g_hud.uri);
         G.gtk_widget_show(g_hud.page);
         G.gtk_widget_realize(g_hud.window);
+        /* GDK draws again only when the compositor has confirmed the last picture. To a window that it does not manage, and
+           whose first picture is empty, mutter never does, and the display would stay unseen. */
+        if (lede_xid(&g_hud)) G.gdk_x11_window_set_frame_sync_enabled(G.gtk_widget_get_window(g_hud.window), FALSE);
     }
     lede_place_hud(x, y);
     return LEDE_OK;
