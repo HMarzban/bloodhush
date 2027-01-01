@@ -245,6 +245,9 @@ impl PlatformOps for LinuxPlatform {
         control::control_send(cmd_id)
     }
 
+    fn tell(text: &str) -> i32 {
+        ui::tell(text)
+    }
     fn inject_text(utf8_text: &str, restore_delay_ms: u32, flags: u32) -> i32 {
         input::inject_text(utf8_text, restore_delay_ms, flags)
     }

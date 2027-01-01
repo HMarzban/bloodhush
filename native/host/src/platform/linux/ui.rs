@@ -269,23 +269,25 @@ fn tell_why_no_window(state: i32) {
     if state != UI_NO_LIBRARY && state != UI_OLD_LIBRARY {
         return;
     }
+    tell(&text);
+}
+
+/// One sentence in a dialog of the desktop, for when the app has no window. Waits until it is closed.
+pub fn tell(text: &str) -> i32 {
+    if !["DISPLAY", "WAYLAND_DISPLAY"].iter().any(|d| std::env::var_os(d).is_some_and(|v| !v.is_empty())) {
+        return LEDE_ERR_UNSUPPORTED;
+    }
     let dialogs: [(&str, &[&str]); 3] = [
         ("zenity", &["--error", "--no-markup", "--width=420", "--title=Bloodhush", "--text"]),
         ("kdialog", &["--title", "Bloodhush", "--error"]),
         ("notify-send", &["--app-name=Bloodhush", "--urgency=critical", "Bloodhush"]),
     ];
-    for (tool, args) in dialogs {
-        let shown = Command::new(tool)
-            .args(args)
-            .arg(&text)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-        if shown.is_ok() {
-            return;
-        }
-    }
+    let shown = dialogs.iter().any(|(tool, args)| {
+        let run = Command::new(tool).args(*args).arg(text).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        // zenity: 1 is the window closed without OK. Anything else, 127 or 255, could not show it
+        run.is_ok_and(|status| matches!(status.code(), Some(0 | 1)))
+    });
+    if shown { LEDE_OK } else { LEDE_ERR_UNSUPPORTED }
 }
 
 // ---- Studio and HUD ----
