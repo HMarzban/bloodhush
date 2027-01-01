@@ -135,135 +135,14 @@ jobs:
             out/Bloodhush-macos-arm64.tar.gz
           if-no-files-found: error
 
-  linux-x64:
-    name: Package Linux x86_64 (tar.gz)
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Install Linux toolchain & audio headers
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang pkg-config libasound2-dev
-
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install Blood ${{ env.BLOOD_VERSION }}
-        run: |
-          curl -fsSL https://blood-lang.org/install.sh | BLOOD_VERSION="${BLOOD_VERSION}" sh
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-          "$HOME/.blood/bin/blood" --version
-
-      - name: Test native/host Rust crate
-        working-directory: native/host
-        run: cargo test
-
-      - name: Stage liblede_host.a + lede_host.h
-        run: ./scripts/stage-native.sh
-
-      - name: Blood check, lint & test
-        run: |
-          blood check
-          blood lint
-          blood test
-
-      - name: Build Bloodhush Linux executable
-        run: |
-          mkdir -p out
-          blood build lede_app.main -o out/bloodhush
-
-      - name: Package Linux tarball
-        run: ./scripts/package-linux.sh
-
-      - name: Verify Linux binary and SHA-256
-        run: |
-          out/bloodhush --self-test
-          tar -tzf out/bloodhush-linux-x86_64.tar.gz | head -n 30
-          (cd out && sha256sum -c SHA256SUMS.txt)
-
-      - name: Upload Linux release assets
-        uses: actions/upload-artifact@v7
-        with:
-          name: release-linux-x86_64
-          path: out/bloodhush-linux-x86_64.tar.gz
-          if-no-files-found: error
-
-  windows-x64:
-    name: Package Windows x86_64 (zip)
-    runs-on: windows-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install Blood ${{ env.BLOOD_VERSION }}
-        shell: pwsh
-        run: |
-          Invoke-WebRequest -UseBasicParsing -Uri "https://blood-lang.org/install.ps1" -OutFile "$env:TEMP\blood-install.ps1"
-          pwsh -File "$env:TEMP\blood-install.ps1" -Version "${{ env.BLOOD_VERSION }}" -NoPathUpdate
-          $bloodBin = Join-Path $env:LOCALAPPDATA "Programs\Blood\bin"
-          Add-Content -Path $env:GITHUB_PATH -Value $bloodBin
-          & (Join-Path $bloodBin "blood.exe") --version
-
-      - name: Test native/host Rust crate
-        working-directory: native/host
-        shell: pwsh
-        run: cargo test
-
-      - name: Stage lede_host.lib + lede_host.h
-        shell: pwsh
-        run: pwsh -File scripts/stage-native.ps1
-
-      - name: Blood check, lint & test
-        shell: pwsh
-        run: |
-          blood check
-          blood lint
-          blood test
-
-      - name: Build Bloodhush Windows executable (experimental 0.x)
-        id: build_exe
-        shell: pwsh
-        continue-on-error: true
-        run: |
-          New-Item -ItemType Directory -Force -Path out | Out-Null
-          blood build lede_app.main -o out\bloodhush.exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Get-Item out\bloodhush.exe
-
-      - name: Build liblede_core Windows cdylib fallback
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path out | Out-Null
-          blood build lede_core --emit cdylib --emit-header out\lede_core.h -o out\liblede_core.dll
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Get-Item out\liblede_core.dll, out\lede_core.h
-
-      - name: Package Windows zip
-        shell: pwsh
-        run: |
-          if (-not (Test-Path out\bloodhush.exe)) {
-            Write-Error "bloodhush.exe was not built, and a zip without the app is of no use to anybody"
-            exit 1
-          }
-          pwsh -File scripts/package-windows.ps1
-
-      - name: Upload Windows release assets
-        uses: actions/upload-artifact@v7
-        with:
-          name: release-windows-x86_64
-          path: out/bloodhush-windows-x86_64.zip
-          if-no-files-found: error
+  # Builds, installs and opens the Linux and Windows packages on a desktop. What passes there is what is published here.
+  tested:
+    name: Test
+    uses: ./.github/workflows/ci.yml
 
   publish-release:
     name: Aggregate SHA256SUMS & Publish GitHub Release
-    needs: [macos-arm64, linux-x64, windows-x64]
-    # Linux and Windows are extras that nobody has tried on a real machine: they must not hold back the Mac release
-    if: ${{ !cancelled() && needs.macos-arm64.result == 'success' }}
+    needs: [macos-arm64, tested]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -281,11 +160,10 @@ jobs:
       - name: Generate and verify aggregated SHA256SUMS.txt
         run: |
           cd dist
-          for f in Bloodhush-macos-arm64.dmg Bloodhush-macos-arm64.tar.gz; do
+          for f in Bloodhush-macos-arm64.dmg Bloodhush-macos-arm64.tar.gz \
+                   bloodhush-linux-x86_64.deb bloodhush-linux-x86_64.tar.gz \
+                   bloodhush-windows-x86_64-setup.exe bloodhush-windows-x86_64.zip; do
             test -f "$f" || { echo "Missing required release asset: $f" >&2; exit 1; }
-          done
-          for f in bloodhush-linux-x86_64.tar.gz bloodhush-windows-x86_64.zip; do
-            test -f "$f" || echo "::warning::$f was not built and is not in this release"
           done
           rm -f SHA256SUMS.txt
           LC_ALL=C sha256sum $(ls -1 | sort) > SHA256SUMS.txt

@@ -5,9 +5,10 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call: # release.yml ships the files that were tested here
 
 concurrency:
-  group: bloodhush-ci-${{ github.ref }}
+  group: bloodhush-ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -172,7 +173,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang pkg-config libasound2-dev libgtk-3-dev libwebkit2gtk-4.1-dev \
-            xvfb openbox xdotool wmctrl x11-utils imagemagick dbus-daemon python3-gi \
+            xvfb openbox xdotool wmctrl x11-utils imagemagick dbus-daemon python3-gi desktop-file-utils \
             pipewire pipewire-pulse pipewire-alsa wireplumber pulseaudio-utils
 
       - name: Install Rust stable (>= 1.88)
@@ -215,27 +216,48 @@ jobs:
             exit 1
           fi
 
-      - name: Package, install, update and remove
+      - name: Package
+        id: package
         run: |
           ./scripts/package-linux.sh
+          (cd out && sha256sum -c SHA256SUMS.txt)
+
+      # From here on a step that fails does not hide what the next ones have to say
+      - name: The .tar.gz, install, update and remove
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: |
           curl -fsSL -o /tmp/old.tar.gz https://github.com/HMarzban/bloodhush/releases/download/v1.0.1/bloodhush-linux-x86_64.tar.gz
           bash tests/linux/install.sh out/bloodhush-linux-x86_64.tar.gz /tmp/old.tar.gz
-          sudo apt-get install -y ./out/bloodhush-linux-x86_64.deb
+
+      - name: The .deb
+        id: deb
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: sudo apt-get install -y ./out/bloodhush-linux-x86_64.deb
 
       - name: The installed app on a desktop of its own
+        if: ${{ !cancelled() && steps.deb.outcome == 'success' }}
         run: |
           bloodhush --download-model all-core --model-dir /tmp/models
           SMOKE_SHOTS="$PWD/out/shots" bash tests/linux/smoke.sh bloodhush /tmp/models
 
-      - name: Keep the packages and pictures
-        if: always()
+      - name: Keep the packages
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         uses: actions/upload-artifact@v7
         with:
-          name: ci-linux-x86_64
+          name: release-linux-x86_64
           path: |
-            out/*.deb
-            out/*.tar.gz
-            out/shots
+            out/bloodhush-linux-x86_64.deb
+            out/bloodhush-linux-x86_64.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Keep the pictures
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: pictures-linux-x86_64
+          path: out/shots
+          if-no-files-found: ignore
           retention-days: 7
 
       - name: Verify --doctor --plain is 7-bit ASCII and read-only
@@ -284,6 +306,8 @@ jobs:
         run: cargo test
 
       - name: Build and stage lede_host.lib + lede_host.h (copy, no symlinks)
+        id: stage
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: |
           pwsh -File scripts/stage-native.ps1
@@ -291,6 +315,7 @@ jobs:
           if (-not ((Test-Path packages\host_ffi\native\lib\lede_host.lib) -or (Test-Path packages\host_ffi\native\lib\liblede_host.a))) { exit 1 }
 
       - name: Blood check, lint & unit tests
+        if: ${{ !cancelled() && steps.stage.outcome == 'success' }}
         shell: pwsh
         run: |
           blood check
@@ -298,6 +323,8 @@ jobs:
           blood test
 
       - name: Build and package the Windows app
+        id: package
+        if: ${{ !cancelled() && steps.stage.outcome == 'success' }}
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path out | Out-Null
@@ -308,17 +335,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: The packaged app on the desktop
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         shell: powershell
         run: powershell -ExecutionPolicy Bypass -File tests\windows\smoke.ps1
 
       - name: Keep the packages
-        if: always()
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         uses: actions/upload-artifact@v7
         with:
-          name: ci-windows-x86_64
+          name: release-windows-x86_64
           path: |
-            out/*.exe
-            out/*.zip
+            out/bloodhush-windows-x86_64-setup.exe
+            out/bloodhush-windows-x86_64.zip
+          if-no-files-found: error
           retention-days: 7
 
       - name: Build lede_core Windows cdylib escape hatch
