@@ -468,6 +468,55 @@ mod tests {
         assert!(now.success());
     }
 
+    const NO_BUS: &str = "BLOODHUSH_TEST_NO_BUS";
+
+    /// Runs only as the child of the next test.
+    #[test]
+    fn wayland_without_a_bus_as_child() {
+        if std::env::var_os(NO_BUS).is_none() {
+            return;
+        }
+        let front = || unsafe {
+            let mut out = [[0 as c_char; 256]; 3];
+            let [app, name, title] = &mut out;
+            let mut pid = 0;
+            lede_linux_front_app(app.as_mut_ptr(), name.as_mut_ptr(), title.as_mut_ptr(), 256, &mut pid)
+        };
+        assert_eq!(unsafe { lede_linux_desktop_keys_start(std::ptr::null_mut()) }, LEDE_OK);
+        for _ in 0..20 {
+            assert_eq!(front(), 0);
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(unsafe { lede_linux_paste_ask(0) }, LEDE_OK);
+        assert_eq!(unsafe { lede_linux_desktop_key_remove() }, LEDE_OK);
+        shutdown();
+    }
+
+    #[test]
+    fn wayland_without_a_session_bus_does_not_wait_for_ever() {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "platform::linux::input::tests::wayland_without_a_bus_as_child"])
+            .envs([(NO_BUS, "1"), ("WAYLAND_DISPLAY", "none"), ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nowhere")])
+            .env_remove("DISPLAY")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break Some(status);
+            }
+            if Instant::now() > end {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            thread::sleep(Duration::from_millis(20));
+        };
+        assert!(status.expect("it hangs").success());
+    }
+
     const SCREEN: &str = "BLOODHUSH_TEST_SCREEN";
 
     /// A field that prints its text whenever it changes. The clipboard holds a password, offered as KeePassXC does.

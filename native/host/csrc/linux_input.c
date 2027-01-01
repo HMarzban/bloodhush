@@ -2150,7 +2150,8 @@ static gboolean bus_job_step(gpointer data) {
     BusJob *j = data;
     void (*run)(BusJob *) = j->run;
     bool waits = !(run == paste_ask_job || run == key_setup_job); /* those belong to nobody and free themselves */
-    run(j);
+    if (g_bus.bus) run(j);
+    else if (!waits) free(j);
     if (waits) {
         pthread_mutex_lock(&g_bus.mu);
         atomic_store(&j->done, true); /* from here on it is the other thread's again */
@@ -2192,10 +2193,11 @@ static void *bus_main(void *arg) {
         char *note = portal ? note_read(KEY_NOTE) : NULL;
         if (note) portal_bind(""); /* said yes before: the desktop knows, and does not ask again */
         free(note);
-        while (!atomic_load(&g_bus.stop)) g.g_main_context_iteration(g_bus.ctx, TRUE);
-        g.g_dbus_connection_close_sync(g_bus.bus, NULL, NULL);
     }
     atomic_store(&g_bus.looked, true);
+    /* Also without a bus (Sway without dbus-run-session): somebody has to send back the jobs, or the app waits for ever */
+    while (!atomic_load(&g_bus.stop)) g.g_main_context_iteration(g_bus.ctx, TRUE);
+    if (g_bus.bus) g.g_dbus_connection_close_sync(g_bus.bus, NULL, NULL);
     return NULL;
 }
 
