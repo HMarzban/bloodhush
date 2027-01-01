@@ -37,7 +37,7 @@ Package {
             ld_flags: ["-pthread"]
         }
         windows: Link {
-            libs: ["kernel32", "advapi32", "bcrypt", "ntdll", "userenv", "ws2_32", "ole32", "avrt"]
+            libs: ["kernel32", "advapi32", "bcrypt", "ntdll", "userenv", "ws2_32", "ole32", "avrt", "propsys"]
         }
     }
 }
