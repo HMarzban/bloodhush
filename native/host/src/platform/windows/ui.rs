@@ -68,6 +68,9 @@ static ROOT: AtomicIsize = AtomicIsize::new(0);
 static THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 /// Set when the main thread has saved everything, for a Windows that waits to shut down.
 static SAVED: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+/// Windows sends the same news several times. One look is enough.
+static LOOK_AGAIN: AtomicBool = AtomicBool::new(false);
+static SCREEN_CHANGED: AtomicBool = AtomicBool::new(false);
 static WATCHES_FRONT: AtomicBool = AtomicBool::new(false);
 /// The last window in front that belongs to a program and not to the taskbar.
 static LAST_FRONT: AtomicIsize = AtomicIsize::new(0);
@@ -555,7 +558,7 @@ impl Ui {
             let (weak, maker) = (self.me.clone(), env.clone());
             let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |rc, controller| {
                 let Some(ui) = weak.upgrade() else { return Ok(()) };
-                let made = rc.and_then(|()| controller.ok_or_else(windows::core::Error::empty)).and_then(|c| unsafe {
+                let made = rc.and_then(|()| controller.ok_or_else(windows::core::Error::empty)).and_then(|c| {
                     ui.paint_behind(&c);
                     web::attach(&ui, &ui.studio_page, c, &maker)?;
                     ui.place_studio_page();
@@ -606,19 +609,20 @@ impl Ui {
             web::revive(page);
         } else if what == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED && kind == Kind::Studio {
             // Everything of WebView2 is gone with it, also the display
-            if !web::may_start_again(page) {
-                return;
+            if web::may_start_again(page) {
+                post(Ui::start_webview_over);
             }
-            post(|ui| {
-                ui.studio_page.close();
-                if let Some(hud) = ui.hud.get() {
-                    hud.composition.take();
-                    hud.page.close();
-                }
-                ui.environment.take();
-                ui.start_webview();
-            });
         }
+    }
+
+    fn start_webview_over(self: &Rc<Self>) {
+        self.studio_page.close();
+        if let Some(hud) = self.hud.get() {
+            hud.composition.take();
+            hud.page.close();
+        }
+        self.environment.take();
+        self.start_webview();
     }
 
     /* ---- Studio ---- */
@@ -673,7 +677,8 @@ impl Ui {
             self.cloak_studio(true);
             self.studio_page.show(true);
             let mut first = SW_SHOWNORMAL;
-            if let Some((rect, maximized)) = self.remembered.borrow().place {
+            let place = self.remembered.borrow().place;
+            if let Some((rect, maximized)) = place {
                 // Brings a window back that would lie on a screen that is gone
                 let place = WINDOWPLACEMENT {
                     length: size_of::<WINDOWPLACEMENT>() as u32,
@@ -760,6 +765,9 @@ impl Ui {
                 let _ = ShowWindow(window, if IsIconic(window).as_bool() { SW_RESTORE } else { SW_SHOW });
                 self.studio_page.show(true);
                 let _ = SetForegroundWindow(window);
+                if self.studio_page.was_given_up() {
+                    post(Ui::start_webview_over);
+                }
             } else {
                 let _ = ShowWindow(window, SW_HIDE);
             }
@@ -880,6 +888,19 @@ impl Ui {
     pub fn tray_set(&self, state: i32, tip: &str) {
         if let Some(tray) = &mut *self.tray.borrow_mut() {
             tray.set(state, tip);
+        }
+    }
+
+    /// Another colour, size or screen.
+    fn look_again(self: &Rc<Self>) {
+        LOOK_AGAIN.store(false, Ordering::Release);
+        if let Some(tray) = &mut *self.tray.borrow_mut() {
+            tray.redraw();
+        }
+        if SCREEN_CHANGED.swap(false, Ordering::AcqRel)
+            && let Some(hud) = self.hud.get().filter(|h| h.visible.get())
+        {
+            hud.place_now();
         }
     }
 
@@ -1133,15 +1154,12 @@ unsafe extern "system" fn root_proc(window: HWND, msg: u32, wparam: WPARAM, lpar
         }
         WM_WTSSESSION_CHANGE => keys::hook_again(),
         WM_POWERBROADCAST if wparam.0 as u32 == PBT_APMRESUMEAUTOMATIC => keys::hook_again(),
+        // Explorer can send the next news while it is told about the icon, so this only leaves a note
         WM_SETTINGCHANGE | WM_DPICHANGED | WM_DISPLAYCHANGE => {
-            with_ui(|ui| {
-                if let Some(tray) = &mut *ui.tray.borrow_mut() {
-                    tray.redraw();
-                }
-                if let Some(hud) = ui.hud.get().filter(|h| h.visible.get() && msg != WM_SETTINGCHANGE) {
-                    hud.place_now();
-                }
-            });
+            SCREEN_CHANGED.fetch_or(msg != WM_SETTINGCHANGE, Ordering::AcqRel);
+            if !LOOK_AGAIN.swap(true, Ordering::AcqRel) {
+                post(Ui::look_again);
+            }
         }
         WM_ENDSESSION if wparam.0 != 0 => {
             // Windows ends the process when this returns. A running dictation is saved by the main thread.
@@ -1152,7 +1170,7 @@ unsafe extern "system" fn root_proc(window: HWND, msg: u32, wparam: WPARAM, lpar
             return LRESULT(0);
         }
         _ if msg == NEW_EXPLORER.with(|m| *m) => {
-            with_ui(|ui| {
+            post(|ui| {
                 if let Some(tray) = &mut *ui.tray.borrow_mut() {
                     tray.add();
                 }

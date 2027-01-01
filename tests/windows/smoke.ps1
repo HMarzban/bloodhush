@@ -174,9 +174,16 @@ try {
 
     if ($Installer) {
         $Entry = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{7C1B6E0B-6B0D-4F5E-9E43-5B1F5D0A7B11}_is1"
+        $Run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+        # As the switch "Start with Windows" in the app writes it
+        Set-ItemProperty $Run "Bloodhush" ('"{0}"' -f $Exe)
+        $Mine = Join-Path $Dir "not-from-the-installer.txt"; Set-Content $Mine "mine"
         Check "it is in the start menu and in the list of installed apps" ((Test-Path $StartMenu) -and (Test-Path $Entry))
         Start-Process (Join-Path $Dir "unins000.exe") -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES" -Wait
-        Check "it removes itself" (Wait-For { -not (Test-Path $Dir) -and -not (Test-Path $StartMenu) -and -not (Test-Path $Entry) })
+        Check "it removes itself" (Wait-For { -not (Test-Path $Exe) -and -not (Test-Path (Join-Path $Dir "ui")) -and -not (Test-Path $StartMenu) -and -not (Test-Path $Entry) })
+        Check "also from the programs that start with Windows" (-not (Get-Item $Run).GetValue("Bloodhush"))
+        Check "a file that it did not bring is still there" (Test-Path $Mine)
+        Remove-Item -Recurse -Force $Dir
     }
 } finally {
     Get-Process bloodhush -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe } | Stop-Process -Force

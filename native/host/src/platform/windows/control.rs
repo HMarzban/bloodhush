@@ -17,7 +17,7 @@ use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeServerProcessId, PIPE_READMODE_MESSAGE,
     PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE, PIPE_WAIT, PeekNamedPipe, WaitNamedPipeW,
 };
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 use windows::core::{HSTRING, PWSTR};
 
@@ -29,10 +29,23 @@ const STOP: u32 = 0xFFFF_FFFF;
 static QUEUES: AtomicIsize = AtomicIsize::new(0);
 static LISTENING: AtomicBool = AtomicBool::new(false);
 
+fn is_ours(pid: u32) -> bool {
+    unsafe {
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+        let theirs = sid_of(process);
+        let _ = CloseHandle(process);
+        theirs.is_some() && theirs == user_sid()
+    }
+}
+
 fn user_sid() -> Option<String> {
+    sid_of(unsafe { GetCurrentProcess() })
+}
+
+fn sid_of(process: HANDLE) -> Option<String> {
     unsafe {
         let mut token = HANDLE::default();
-        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
+        OpenProcessToken(process, TOKEN_QUERY, &mut token).ok()?;
         let mut buf = [0u64; 32];
         let mut len = 0;
         let got = GetTokenInformation(token, TokenUser, Some(buf.as_mut_ptr().cast()), size_of_val(&buf) as u32, &mut len);
@@ -147,9 +160,12 @@ fn ask(name: &HSTRING, cmd: u32) -> i32 {
         };
         // Windows lets only the program that the person has just used come to the front. That is this one, so it passes the right on.
         let mut server = 0;
-        if GetNamedPipeServerProcessId(pipe, &mut server).is_ok() {
-            let _ = AllowSetForegroundWindow(server);
+        if GetNamedPipeServerProcessId(pipe, &mut server).is_err() || !is_ours(server) {
+            // Another user of this computer has taken the name
+            let _ = CloseHandle(pipe);
+            return LEDE_ERR_IO;
         }
+        let _ = AllowSetForegroundWindow(server);
         let mut buf = [0u8; 4];
         let mut n = 0;
         let ok = WriteFile(pipe, Some(&cmd.to_le_bytes()), None, None).is_ok()
@@ -185,6 +201,8 @@ pub fn listen(queues: *mut core::ffi::c_void) {
                 }
                 known
             });
+        } else {
+            eprintln!("bloodhush: another program has the name of the pipe; a second start, --toggle and --quit will not reach this copy");
         }
         LISTENING.store(false, Ordering::Release);
     });

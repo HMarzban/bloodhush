@@ -109,6 +109,8 @@ pub struct Page {
     pub web: RefCell<Option<ICoreWebView2>>,
     shown: Cell<bool>,
     reloads: RefCell<Vec<Instant>>,
+    /// It died too often and was left alone. Opening the window again is a new try.
+    gave_up: Cell<bool>,
 }
 
 impl Page {
@@ -119,6 +121,7 @@ impl Page {
             web: RefCell::new(None),
             shown: Cell::new(false),
             reloads: RefCell::new(Vec::new()),
+            gave_up: Cell::new(false),
         }
     }
 
@@ -177,7 +180,14 @@ impl Page {
         if may {
             times.push(Instant::now());
         }
+        self.gave_up.set(!may);
         may
+    }
+
+    /// Says once that the page was given up, and lets it start again.
+    pub fn was_given_up(&self) -> bool {
+        self.reloads.borrow_mut().clear();
+        self.gave_up.take()
     }
 }
 

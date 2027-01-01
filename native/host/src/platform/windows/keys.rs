@@ -5,6 +5,8 @@
 //! - **Keys that never come up.** On the lock screen, a UAC question or an elevated window the hook is deaf. Everything
 //!   that was down is let go when the desktop changes, and a held key is compared with the keyboard twice a second.
 //! - **AltGr** arrives as a Left Ctrl that nobody pressed, followed by Right Alt. That Ctrl is left out.
+//! - **What a person types stays here.** Of a key that writes something the app hears at most that there was one, never
+//!   which. Names go out for modifiers, for keys that write nothing, and for keys pressed with Ctrl, Alt or Win.
 //! - **A lone Alt or Win** opens a menu when it is let go, which would swallow the paste. While the app works, a key
 //!   without a meaning is pressed in between.
 
@@ -98,10 +100,13 @@ fn physical_vk(vk: u16, scan: u16, extended: bool) -> u16 {
     }
 }
 
-/// Keys that write nothing may be a shortcut all alone. Plain typing is never looked at while the app rests.
-fn means_something_alone(vk: u16) -> bool {
-    matches!(vk, 0x03 | 0x09 | 0x0D | 0x13 | 0x14 | 0x1B | 0x21..=0x24 | 0x2D | 0x2E | 0x60..=0x6F | 0x70..=0x87 | 0x90 | 0x91 | 0xC0 | 0xE2)
+/// Keys that write nothing may be a shortcut all alone.
+fn writes_nothing(vk: u16) -> bool {
+    matches!(vk, 0x03 | 0x08 | 0x09 | 0x0D | 0x13 | 0x14 | 0x1B | 0x21..=0x28 | 0x2C..=0x2E | 0x5D | 0x70..=0x87 | 0x90 | 0x91)
 }
+
+const SHIFTS: u32 = 0x3;
+const RIGHT_ALT: u32 = 1 << 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Out {
@@ -118,6 +123,8 @@ struct Keyboard {
     /// Keys whose press was told to the app, so that their release is told as well.
     told: Vec<u16>,
     last_mods_ms: u64,
+    /// The keyboard has an AltGr, so that Right Alt with a letter writes as well.
+    alt_gr: bool,
 }
 
 impl Keyboard {
@@ -153,7 +160,14 @@ impl Keyboard {
         }
         // A key right after a modifier tells the double tap that this was no double tap
         let near_modifier = self.last_mods_ms != 0 && now_ms.saturating_sub(self.last_mods_ms) <= 600;
-        if working || self.mods != 0 || near_modifier || means_something_alone(vk) {
+        let writing = SHIFTS | if self.alt_gr { RIGHT_ALT } else { 0 };
+        if known.is_none() && self.mods & !writing == 0 && !writes_nothing(vk) {
+            if working || self.mods != 0 || near_modifier {
+                out.extend([KEY_DOWN, KEY_UP].map(|kind| Out { kind, repeat: false, vk: 0, mods: self.mods }));
+            }
+            return out;
+        }
+        if working || self.mods != 0 || near_modifier || writes_nothing(vk) {
             if known.is_none() {
                 self.told.push(vk);
             }
@@ -218,6 +232,9 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
         let k = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
         // 0x21D is the scan code of the Left Ctrl that Windows makes up for AltGr
         let made_up_ctrl = k.vkCode == 0xA2 && k.scanCode == 0x21D;
+        if made_up_ctrl {
+            KEYBOARD.with_borrow_mut(|kb| kb.alt_gr = true);
+        }
         if k.dwExtraInfo != OWN_INPUT && !made_up_ctrl {
             let down = !k.flags.contains(LLKHF_UP);
             let vk = physical_vk(k.vkCode as u16, k.scanCode as u16, k.flags.contains(LLKHF_EXTENDED));
@@ -402,9 +419,35 @@ mod tests {
         assert_eq!(kb.event(0x41, true, false, 5000, |_| false), []);
         assert_eq!(kb.event(0x41, false, false, 5001, |_| false), []);
         // While the app works every key counts (Escape cancels), and the release follows even when the work has ended
-        assert_eq!(kb.event(0x41, true, true, 5002, |_| false).len(), 1);
-        assert_eq!(kb.event(0x41, false, false, 5003, |_| false)[0].kind, KEY_UP);
+        assert_eq!(kb.event(0x1B, true, true, 5002, |_| false).len(), 1);
+        assert_eq!(kb.event(0x1B, false, false, 5003, |_| false)[0].kind, KEY_UP);
         assert_eq!(kb.event(0x77, true, false, 9000, |_| false).len(), 1, "F8 alone may be the dictation key");
+    }
+
+    #[test]
+    fn no_letter_leaves_this_thread() {
+        const SHIFT: u16 = 0xA0;
+        let names = |events: Vec<Out>| events.into_iter().filter(|e| e.kind != KEY_FLAGS).map(|e| e.vk).collect::<Vec<_>>();
+        let mut kb = Keyboard::default();
+        // A letter, a digit, the number block, the space bar and the key left of the 1, all while the app listens
+        for vk in [0x41, 0x35, 0x65, 0x20, 0xC0, 0xE2] {
+            assert_eq!(names(kb.event(vk, true, true, 5000, |_| false)), [0, 0], "{vk:#x}");
+            assert_eq!(names(kb.event(vk, false, true, 5010, |_| false)), []);
+        }
+        kb.event(SHIFT, true, false, 9000, |_| false);
+        assert_eq!(names(kb.event(0x41, true, false, 9010, |k| k == SHIFT)), [0, 0], "a capital letter");
+        kb.event(SHIFT, false, false, 9020, |_| false);
+        assert_eq!(names(kb.event(0x41, true, false, 9300, |_| false)), [0, 0], "right after a modifier");
+        // With Ctrl it is a shortcut, and with the right Alt of a keyboard without AltGr
+        kb.event(LCTRL, true, false, 20000, |_| false);
+        assert_eq!(names(kb.event(0x41, true, false, 20010, |k| k == LCTRL)), [0x41]);
+        assert_eq!(names(kb.event(0x41, false, false, 20020, |k| k == LCTRL)), [0x41]);
+        kb.event(LCTRL, false, false, 20030, |_| false);
+        kb.event(RALT, true, false, 30000, |_| false);
+        assert_eq!(names(kb.event(0x45, true, false, 30010, |k| k == RALT)), [0x45]);
+        kb.event(0x45, false, false, 30020, |k| k == RALT);
+        kb.alt_gr = true;
+        assert_eq!(names(kb.event(0x45, true, false, 30030, |k| k == RALT)), [0, 0], "AltGr with E writes the euro sign");
     }
 
     #[test]

@@ -36,8 +36,8 @@ CloseApplications=no
 Source: "{#Source}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
 
 [InstallDelete]
-; Pages of an older version
-Type: filesandordirs; Name: "{app}\ui"
+; Pages of an older version, and only then: the folder can be chosen on the command line
+Type: filesandordirs; Name: "{app}\ui"; Check: WasHere
 
 [Icons]
 Name: "{userprograms}\{#App}"; Filename: "{app}\bloodhush.exe"; WorkingDir: "{app}"; AppUserModelID: "app.bloodhush.desktop"
@@ -48,14 +48,28 @@ Filename: "{app}\bloodhush.exe"; Description: "Open {#App}"; Flags: nowait posti
 [UninstallRun]
 Filename: "{app}\bloodhush.exe"; Parameters: "--quit"; Flags: runhidden waituntilterminated; RunOnceId: "quit"
 
-[UninstallDelete]
-Type: filesandordirs; Name: "{app}"
-
-[Registry]
-; "Start with Windows" is switched on in the app. It must not stay behind.
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "app.bloodhush.desktop"; ValueType: none; Flags: uninsdeletevalue dontcreatekey
-
 [Code]
+const
+  Startup = 'Software\Microsoft\Windows\CurrentVersion\Run';
+  StartupSwitch = 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run';
+
+function WasHere: Boolean;
+begin
+  Result := FileExists(ExpandConstant('{app}\bloodhush.exe'));
+end;
+
+// "Start with Windows" is switched on in the app. It must not stay behind, unless it belongs to another copy.
+procedure RemoveFromStartup;
+var Entry: String;
+begin
+  if RegQueryStringValue(HKCU, Startup, 'Bloodhush', Entry) and
+     (CompareText(Entry, '"' + ExpandConstant('{app}\bloodhush.exe') + '"') = 0) then
+  begin
+    RegDeleteValue(HKCU, Startup, 'Bloodhush');
+    RegDeleteValue(HKCU, StartupSwitch, 'Bloodhush');
+  end;
+end;
+
 function IsFree(const Path: String): Boolean;
 var F: TFileStream;
 begin
@@ -96,12 +110,11 @@ begin
     end;
   if Step = usPostUninstall then
   begin
+    RemoveFromStartup;
     Data := ExpandConstant('{localappdata}\app.bloodhush.desktop');
     if DirExists(Data) and (SuppressibleMsgBox('Delete your texts, settings and languages too?' + #13#10#13#10 + Data,
       mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES) then
-    begin
-      DelTree(Data, True, True, True);
-    end
+      DelTree(Data, True, True, True)
     else
       // Only what the app can make again
       DelTree(ExpandConstant('{localappdata}\app.bloodhush.desktop\webview'), True, True, True);

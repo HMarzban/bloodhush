@@ -44,7 +44,7 @@ type Formats = Vec<(u32, Vec<u8>)>;
 enum Job {
     Paste { text: String, restore_ms: u32, flags: u32, answer: Sender<i32> },
     Set { text: String, answer: Sender<i32> },
-    Stop,
+    Stop(Sender<()>),
 }
 
 static JOBS: Mutex<Option<Sender<Job>>> = Mutex::new(None);
@@ -122,6 +122,11 @@ impl Clipboard {
             format = unsafe { EnumClipboardFormats(format) };
             if format == 0 {
                 return Some(out);
+            }
+            if format == private_formats()[0] {
+                // The owner asks clipboard managers to look away. That holds for the copy that comes back, too.
+                out.push((format, vec![0u8; 4]));
+                continue;
             }
             if !is_plain_memory(format) || private_formats().contains(&format) {
                 continue;
@@ -356,10 +361,12 @@ impl Worker {
                     let _ = answer.send(if self.set_plain(&text) { LEDE_OK } else { LEDE_ERR_INTERNAL });
                 }
                 Err(RecvTimeoutError::Timeout) => self.bring_back(),
-                Ok(Job::Stop) | Err(RecvTimeoutError::Disconnected) => {
+                Ok(Job::Stop(done)) => {
                     self.bring_back();
+                    let _ = done.send(());
                     return;
                 }
+                Err(RecvTimeoutError::Disconnected) => return self.bring_back(),
             }
         }
     }
@@ -402,7 +409,10 @@ pub fn shutdown() {
     if let Ok(mut jobs) = JOBS.lock()
         && let Some(tx) = jobs.take()
     {
-        let _ = tx.send(Job::Stop);
+        let (done, wait) = mpsc::channel();
+        if tx.send(Job::Stop(done)).is_ok() {
+            let _ = wait.recv_timeout(Duration::from_secs(1));
+        }
     }
 }
 
