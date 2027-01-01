@@ -1,29 +1,211 @@
-//! The dictation key, the clipboard, the paste at the cursor and the app in front.
+//! The dictation key, the clipboard, the paste at the cursor and the app in front. The work is in `csrc/linux_input.c`;
+//! here is what the platform trait asks for, and what can be decided without a desktop.
 
 use super::*;
+use crate::shim::ShimQueues;
+use core::ffi::CStr;
+use std::ffi::CString;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering};
 
-pub fn hotkey_start(_handle: &mut PlatformHandle) -> i32 {
-    // XInput2 / XDG GlobalShortcuts portal integration target; never silently probes /dev/input.
-    LEDE_ERR_UNSUPPORTED
+const APP_ID: &str = "app.bloodhush.desktop";
+
+unsafe extern "C" {
+    fn lede_linux_keys_start(rust_ctx: *mut c_void) -> i32;
+    fn lede_linux_keys_stop();
+    fn lede_linux_desktop_keys_start(rust_ctx: *mut c_void) -> i32;
+    fn lede_linux_desktop_keys_mute();
+    fn lede_linux_desktop_key_mode() -> i32;
+    fn lede_linux_desktop_key_label(out: *mut c_char, size: usize) -> i32;
+    fn lede_linux_desktop_key_setup(parent: core::ffi::c_ulong) -> i32;
+    fn lede_linux_desktop_key_remove() -> i32;
+    fn lede_linux_desktop_key_seen();
+    fn lede_linux_key_repeat(delay: *mut u32, interval: *mut u32);
+    fn lede_linux_paste_permission() -> i32;
+    fn lede_linux_paste_ask(parent: core::ffi::c_ulong) -> i32;
+    fn lede_linux_paste(text: *const c_char, restore_delay_ms: u32, flags: u32) -> i32;
+    fn lede_linux_copy(text: *const c_char) -> i32;
+    fn lede_linux_front_app(app: *mut c_char, name: *mut c_char, title: *mut c_char, each: usize, pid: *mut u32) -> i32;
+    fn lede_linux_input_data_dir(path: *const c_char);
+    fn lede_linux_input_shutdown();
+    fn lede_linux_own_window() -> core::ffi::c_ulong;
+}
+
+/// The threads of `linux_input.c` call this after they pushed something.
+#[unsafe(no_mangle)]
+pub extern "C" fn lede_linux_input_wake() {
+    LinuxPlatform::wake_main_loop();
+}
+
+/// `LEDE_KEYS_RAW` once the keys of an X11 session are heard. Stays while the page records a shortcut.
+static X11_KEYS: AtomicI32 = AtomicI32::new(crate::LEDE_KEYS_NONE);
+
+pub fn hotkey_start(handle: &mut PlatformHandle) -> i32 {
+    if !is_wayland() {
+        let rc = unsafe { lede_linux_keys_start(handle._rust_ctx) };
+        X11_KEYS.store(if rc == LEDE_OK { crate::LEDE_KEYS_RAW } else { crate::LEDE_KEYS_NONE }, Ordering::Release);
+        return rc;
+    }
+    let dir = LinuxPlatform::app_data_dir(APP_ID);
+    if std::fs::create_dir_all(&dir).is_ok()
+        && let Ok(dir) = CString::new(dir.into_os_string().into_encoded_bytes())
+    {
+        unsafe { lede_linux_input_data_dir(dir.as_ptr()) };
+    }
+    unsafe { lede_linux_desktop_keys_start(handle._rust_ctx) }
 }
 
 pub fn hotkey_stop(_handle: &mut PlatformHandle) -> i32 {
+    unsafe {
+        lede_linux_keys_stop();
+        lede_linux_desktop_keys_mute();
+    }
     LEDE_OK
 }
 
 pub fn key_mode(_handle: &mut PlatformHandle) -> i32 {
-    crate::LEDE_KEYS_NONE
+    if is_wayland() { unsafe { lede_linux_desktop_key_mode() } } else { X11_KEYS.load(Ordering::Acquire) }
 }
 
 pub fn key_setup(_handle: &mut PlatformHandle) -> i32 {
-    crate::LEDE_ERR_UNSUPPORTED
+    if is_wayland() { unsafe { lede_linux_desktop_key_setup(lede_linux_own_window()) } } else { LEDE_ERR_UNSUPPORTED }
+}
+
+/// Takes the shortcut of the desktop away again.
+#[allow(dead_code)] // waits for a button in Settings
+pub fn key_remove() -> i32 {
+    if is_wayland() { unsafe { lede_linux_desktop_key_remove() } } else { LEDE_ERR_UNSUPPORTED }
 }
 
 pub fn key_label(_handle: &mut PlatformHandle) -> String {
-    String::new()
+    let mut out = [0 as c_char; 96];
+    unsafe { lede_linux_desktop_key_label(out.as_mut_ptr(), out.len()) };
+    text_of(&out)
 }
 
-pub fn clipboard_set(utf8_text: &str) -> i32 {
+/// May the app press Ctrl+V in others? X11 asks nobody. On Wayland the portal wants the person's yes, once.
+pub fn paste_permission() -> i32 {
+    if is_wayland() { unsafe { lede_linux_paste_permission() } } else { LEDE_PERM_NOT_REQUIRED }
+}
+
+/// Shows the question of the desktop and does not wait for the answer.
+pub fn paste_ask() -> i32 {
+    if is_wayland() {
+        unsafe { lede_linux_paste_ask(lede_linux_own_window()) };
+    }
+    paste_permission()
+}
+
+/// Ends the threads and hands the copied text to the clipboard manager of the desktop.
+pub fn shutdown() {
+    unsafe { lede_linux_input_shutdown() };
+}
+
+fn text_of(buf: &[c_char]) -> String {
+    unsafe { CStr::from_ptr(buf.as_ptr()) }.to_string_lossy().into_owned()
+}
+
+/* ---- The key of GNOME, which only says that it was pressed ---- */
+
+/// GNOME runs `bloodhush --toggle` when its shortcut goes down, and again and again while it is held (measured on GNOME 46:
+/// after the repeat delay of the keyboard, then every 30 ms). So the end of the repeats is the release of the key, and
+/// hold to talk works. A press without repeats was a tap.
+#[derive(Debug, Default)]
+struct HeldKey {
+    down_at: Option<u64>,
+    last: u64,
+    repeats: u32,
+}
+
+/// A computer that is busy with speech starts a program late now and then. Shorter than this is no release.
+const SILENCE_MS: u64 = 250;
+/// A tap is told as one this long, whenever it turns out to have been one.
+const TAP_MS: u64 = 80;
+
+impl HeldKey {
+    /// When the silence says that the key is up.
+    fn deadline(&self, delay: u64) -> u64 {
+        if self.repeats == 0 { self.last + delay + SILENCE_MS } else { self.last + SILENCE_MS }
+    }
+
+    fn up_at(&self) -> u64 {
+        if self.repeats == 0 { self.last + TAP_MS } else { self.last }
+    }
+
+    /// One start of `--toggle`. Returns what the key did, with its time.
+    fn pressed(&mut self, now: u64, delay: u64) -> Vec<(u32, u64)> {
+        let mut out = Vec::new();
+        if self.down_at.is_some() {
+            // The first repeat cannot come before the delay is over: until then it is a second tap
+            if now < self.deadline(delay) && (self.repeats > 0 || now + 100 >= self.last + delay) {
+                self.repeats += 1;
+                self.last = now;
+                return out;
+            }
+            out.extend(self.released());
+        }
+        *self = Self { down_at: Some(now), last: now, repeats: 0 };
+        out.push((crate::LEDE_TRAY_CMD_DICTATE_DOWN, now));
+        out
+    }
+
+    fn released(&mut self) -> Option<(u32, u64)> {
+        self.down_at.take()?;
+        Some((crate::LEDE_TRAY_CMD_DICTATE_UP, self.up_at()))
+    }
+}
+
+static HELD: Mutex<HeldKey> = Mutex::new(HeldKey { down_at: None, last: 0, repeats: 0 });
+
+/// `bloodhush --toggle` was run. Call it from any thread; it pushes what the key did and wakes the main loop.
+pub fn desktop_key_pressed(queues: &Arc<ShimQueues>) {
+    let (mut delay, mut interval) = (0, 0);
+    unsafe {
+        lede_linux_desktop_key_seen();
+        lede_linux_key_repeat(&mut delay, &mut interval);
+    }
+    let now = crate::shim::monotonic_elapsed_ms();
+    let push = |cmds: Vec<(u32, u64)>| {
+        if let Ok(mut q) = queues.tray_cmds.lock() {
+            q.extend(cmds);
+        }
+        LinuxPlatform::wake_main_loop();
+    };
+    if delay == 0 {
+        // Nobody knows whether this key repeats: a shortcut of another desktop, or repeating is switched off
+        return push(vec![(crate::LEDE_TRAY_CMD_TOGGLE_DICTATION, now)]);
+    }
+    let delay = u64::from(delay);
+    let Ok(mut held) = HELD.lock() else { return };
+    let was_down = held.down_at.is_some();
+    push(held.pressed(now, delay));
+    drop(held);
+    if was_down {
+        return; // its watcher is still there
+    }
+    let queues = Arc::clone(queues);
+    let _ = thread::Builder::new().name("bloodhush-held".into()).stack_size(128 * 1024).spawn(move || {
+        loop {
+            let Ok(mut held) = HELD.lock() else { return };
+            let now = crate::shim::monotonic_elapsed_ms();
+            let end = held.deadline(delay);
+            if now >= end {
+                if let (Some(up), Ok(mut q)) = (held.released(), queues.tray_cmds.lock()) {
+                    q.push_back(up);
+                }
+                drop(held);
+                return LinuxPlatform::wake_main_loop();
+            }
+            drop(held);
+            thread::sleep(Duration::from_millis(end - now));
+        }
+    });
+}
+
+/* ---- Clipboard and paste ---- */
+
+/// Without an X server (a Wayland desktop without XWayland) a tool of the person may still do it.
+fn copy_with_a_tool(utf8_text: &str) -> i32 {
     let candidates: &[(&str, &[&str])] = if is_wayland() {
         &[("wl-copy", &[]), ("xclip", &["-selection", "clipboard"])]
     } else {
@@ -51,63 +233,156 @@ pub fn clipboard_set(utf8_text: &str) -> i32 {
     LEDE_ERR_IO
 }
 
-/// Copies and leaves the text on the clipboard. The app lives in a browser page and has no global key here,
-/// so the browser is in front when a dictation ends: a pressed Ctrl+V would land in it, and restoring the
-/// old clipboard afterwards would lose the text.
-pub fn inject_text(utf8_text: &str, _restore_delay_ms: u32, _flags: u32) -> i32 {
-    if clipboard_set(utf8_text) != LEDE_OK {
-        LEDE_ERR_IO
-    } else if is_wayland() {
-        LEDE_INJECT_COPIED_WAYLAND
+pub fn clipboard_set(utf8_text: &str) -> i32 {
+    let Ok(text) = CString::new(utf8_text) else { return LEDE_ERR_INVALID_ARG };
+    match unsafe { lede_linux_copy(text.as_ptr()) } {
+        LEDE_OK => LEDE_OK,
+        _ => copy_with_a_tool(utf8_text),
+    }
+}
+
+/// `LEDE_OK` only when the app in front has fetched the text. In every other case it stays on the clipboard.
+pub fn inject_text(utf8_text: &str, restore_delay_ms: u32, flags: u32) -> i32 {
+    let Ok(text) = CString::new(utf8_text) else { return LEDE_ERR_INVALID_ARG };
+    match unsafe { lede_linux_paste(text.as_ptr(), restore_delay_ms, flags) } {
+        rc if rc >= 0 => rc,
+        _ if copy_with_a_tool(utf8_text) != LEDE_OK => LEDE_ERR_IO,
+        _ if is_wayland() => LEDE_INJECT_COPIED_WAYLAND,
+        _ => LEDE_INJECT_CLIPBOARD_ONLY,
+    }
+}
+
+/// How a program wants a paste: 0 Ctrl+V, 1 Ctrl+Shift+V (terminals give Ctrl+V to the shell), 2 Shift+Insert.
+/// 3: Ctrl+V, but the program fetches the clipboard also where no text can go, to look for files.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_linux_how_to_paste(app: *const c_char) -> i32 {
+    if app.is_null() {
+        return 0;
+    }
+    how_to_paste(&unsafe { CStr::from_ptr(app) }.to_string_lossy())
+}
+
+fn how_to_paste(app: &str) -> i32 {
+    const OLD: &[&str] = &["xterm", "uxterm", "urxvt", "rxvt", "st", "st-256color"];
+    const TERMINALS: &[&str] = &[
+        "konsole", "kgx", "org.gnome.console", "ptyxis", "tilix", "terminator", "alacritty", "kitty", "foot", "footclient",
+        "wezterm", "wezterm-gui", "org.wezfurlong.wezterm", "ghostty", "com.mitchellh.ghostty", "terminology", "guake",
+        "tilda", "yakuake", "warp", "dev.warp.warp", "rio", "tabby",
+    ];
+    // The desktop itself is a program of gjs on Ubuntu
+    const FILES: &[&str] = &["gjs", "gjs-console", "nautilus", "org.gnome.nautilus", "nemo", "nemo-desktop", "thunar", "caja", "pcmanfm", "dolphin", "org.kde.dolphin", "xfdesktop", "plasmashell"];
+    let app = app.to_lowercase();
+    if FILES.contains(&app.as_str()) {
+        3
+    } else if OLD.contains(&app.as_str()) {
+        2
+    } else if TERMINALS.contains(&app.as_str()) || app.contains("terminal") || app.contains("ptyxis") {
+        1 // gnome-terminal-server, xfce4-terminal, mate-terminal, lxterminal, qterminal, io.elementary.terminal
     } else {
-        LEDE_INJECT_CLIPBOARD_ONLY
+        0
     }
 }
 
 pub fn active_app_json(out: *mut c_char, out_len: usize) -> i32 {
-    let mut wm_class = String::new();
-    let mut title = String::new();
-    if !is_wayland()
-        && let Ok(root) = Command::new("xprop")
-            .args(["-root", "_NET_ACTIVE_WINDOW"])
-            .output()
-        && root.status.success()
-    {
-        let s = String::from_utf8_lossy(&root.stdout);
-        if let Some(wid) = s.split_whitespace().last()
-            && wid.starts_with("0x")
-            && let Ok(props) = Command::new("xprop")
-                .args(["-id", wid, "WM_CLASS", "_NET_WM_NAME"])
-                .output()
-            && props.status.success()
-        {
-            for line in String::from_utf8_lossy(&props.stdout).lines() {
-                if line.starts_with("WM_CLASS")
-                    && let Some((_, rhs)) = line.split_once('=')
-                {
-                    wm_class = rhs.trim().trim_matches('"').to_owned();
-                } else if line.starts_with("_NET_WM_NAME")
-                    && let Some((_, rhs)) = line.split_once('=')
-                {
-                    title = rhs.trim().trim_matches('"').to_owned();
-                }
-            }
-        }
-    }
+    let (mut app, mut name, mut title) = ([0 as c_char; 256], [0 as c_char; 256], [0 as c_char; 256]);
+    let mut pid = 0u32;
+    unsafe { lede_linux_front_app(app.as_mut_ptr(), name.as_mut_ptr(), title.as_mut_ptr(), 256, &mut pid) };
     let mut json = String::from("{\"bundle_id\":");
-    push_json_str(&mut json, &wm_class);
+    push_json_str(&mut json, &text_of(&app));
     json.push_str(",\"app_name\":");
-    push_json_str(&mut json, &wm_class);
-    json.push_str(",\"pid\":0,\"window_title\":");
-    push_json_str(&mut json, &title);
+    push_json_str(&mut json, &text_of(&name));
+    json.push_str(&format!(",\"pid\":{pid},\"window_title\":"));
+    push_json_str(&mut json, &text_of(&title));
     json.push('}');
     unsafe { write_c_string(&json, out, out_len) }
+}
+
+/// The clip thread hears of every new window in front, so the shim need not ask again and again.
+pub fn has_active_app_observer() -> bool {
+    std::env::var_os("DISPLAY").is_some()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    const DOWN: u32 = crate::LEDE_TRAY_CMD_DICTATE_DOWN;
+    const UP: u32 = crate::LEDE_TRAY_CMD_DICTATE_UP;
+
+    /// Plays the moments at which GNOME ran `--toggle`, with a watcher that looks at every millisecond.
+    fn play(starts: &[u64]) -> Vec<(u32, u64)> {
+        let (mut key, mut out) = (HeldKey::default(), Vec::new());
+        for t in 0..starts.last().unwrap() + 2000 {
+            if key.down_at.is_some() && t >= key.deadline(500) {
+                out.extend(key.released());
+            }
+            if starts.contains(&t) {
+                out.extend(key.pressed(t, 500));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn holding_the_key_of_gnome_is_one_press_and_one_release() {
+        let held: Vec<u64> = std::iter::once(100).chain((600..2600).step_by(30)).collect();
+        assert_eq!(play(&held), [(DOWN, 100), (UP, 2580)]);
+    }
+
+    #[test]
+    fn a_late_repeat_does_not_cut_the_dictation() {
+        let held: Vec<u64> = std::iter::once(100).chain((640..1200).step_by(30)).chain((1400..1900).step_by(30)).collect();
+        assert_eq!(play(&held), [(DOWN, 100), (UP, 1880)]);
+    }
+
+    #[test]
+    fn a_tap_is_short_whenever_it_is_told() {
+        assert_eq!(play(&[100]), [(DOWN, 100), (UP, 180)]);
+        assert_eq!(play(&[100, 5000]), [(DOWN, 100), (UP, 180), (DOWN, 5000), (UP, 5080)]);
+    }
+
+    #[test]
+    fn two_quick_taps_are_two_taps() {
+        assert_eq!(play(&[100, 350]), [(DOWN, 100), (UP, 180), (DOWN, 350), (UP, 430)]);
+    }
+
+    #[test]
+    fn terminals_get_their_own_paste_key() {
+        for app in ["gnome-terminal-server", "Gnome-terminal", "org.gnome.Ptyxis", "kitty", "foot", "konsole", "Xfce4-terminal"] {
+            assert_eq!(how_to_paste(app), 1, "{app}");
+        }
+        for app in ["XTerm", "st"] {
+            assert_eq!(how_to_paste(app), 2, "{app}");
+        }
+        for app in ["gjs-console", "nautilus", "Thunar"] {
+            assert_eq!(how_to_paste(app), 3, "{app}");
+        }
+        for app in ["firefox", "gnome-text-editor", "studio", "footnote", "priority", ""] {
+            assert_eq!(how_to_paste(app), 0, "{app}");
+        }
+    }
+
+    #[test]
+    fn the_label_of_a_shortcut_is_written_for_people() {
+        unsafe extern "C" {
+            fn lede_linux_accel_label(accel: *const c_char, out: *mut c_char, size: usize);
+        }
+        for (accel, label) in [
+            ("<Control><Alt>space", "Ctrl+Alt+Space"),
+            ("<Primary><Shift>d", "Ctrl+Shift+D"),
+            ("<Super>F9", "Super+F9"),
+            ("Press <Control><Alt>space", "Ctrl+Alt+Space"),
+            ("Ctrl+Alt+Space", "Ctrl+Alt+Space"),
+            ("Meta+Alt++", "Alt+Super++"),
+            ("", ""),
+        ] {
+            let mut out = [0 as c_char; 96];
+            let accel = CString::new(accel).unwrap();
+            unsafe { lede_linux_accel_label(accel.as_ptr(), out.as_mut_ptr(), out.len()) };
+            assert_eq!(text_of(&out), label);
+        }
+    }
 
     const LOG: &str = "BLOODHUSH_TEST_LOG";
 
@@ -135,6 +410,7 @@ mod tests {
             .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
             .env(LOG, &log)
             .env_remove("WAYLAND_DISPLAY")
+                .env_remove("DISPLAY")
             .env_remove("XDG_SESSION_TYPE")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -178,6 +454,7 @@ mod tests {
                 .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
                 .env(DEAF, careful)
                 .env_remove("WAYLAND_DISPLAY")
+                .env_remove("DISPLAY")
                 .env_remove("XDG_SESSION_TYPE")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
