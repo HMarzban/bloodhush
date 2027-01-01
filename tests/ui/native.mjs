@@ -854,6 +854,31 @@ async function keyTest() {
   await page.locator('[data-nav="history"]').click();
   await page.waitForTimeout(60);
   check("also when the page is left during the test", a.called("shortcut.endCapture").length === 2);
+
+  // Who goes to another app must find the key working there
+  await go(page, "settings/shortcuts");
+  const ended = () => a.called("shortcut.endCapture").length;
+  const tell = (what) => page.evaluate((name) => window.dispatchEvent(new Event(name)), what);
+  for (const [what, start] of [["test", button], ["recording", capture]]) {
+    let before = ended();
+    await start.click();
+    await tell("blur");
+    await page.waitForTimeout(300);
+    await tell("focus");
+    await page.waitForTimeout(1100);
+    check(`a desktop that takes the keyboard for a moment does not end the ${what}`, ended() === before);
+    await tell("blur");
+    await page.waitForTimeout(1200);
+    check(`another app in front ends the ${what}`, ended() === before + 1);
+    await start.click();
+    before = ended();
+    await page.evaluate(() => { Object.defineProperty(document, "hidden", { value: true, configurable: true }); document.dispatchEvent(new Event("visibilitychange")); delete document.hidden; });
+    await page.waitForTimeout(60);
+    check(`a closed window ends the ${what}`, ended() === before + 1);
+    await tell("blur");
+    await page.waitForTimeout(1100);
+    check(`and nothing ends twice`, ended() === before + 1);
+  }
   await a.kill();
 }
 

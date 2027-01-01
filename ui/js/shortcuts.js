@@ -278,6 +278,21 @@ export function mountShortcutRecorder(container, binding, { platform, bindings =
   let testLastTapTs = 0;
   let testDownSet = new Set();
 
+  /* While a key is recorded or tested, the app leaves every shortcut alone. So both end when the person goes to another app:
+     at once when the window is hidden, after a second without the keyboard, because some desktops take it for a moment for Super */
+  let awayTimer = 0;
+  const leave = () => { stopRecording(); stopTesting(); };
+  const onAway = () => { clearTimeout(awayTimer); awayTimer = setTimeout(leave, 1000); };
+  const onBack = () => clearTimeout(awayTimer);
+  const onHidden = () => { if (document.hidden) leave(); };
+  function watchAway(on) {
+    const act = on ? "addEventListener" : "removeEventListener";
+    clearTimeout(awayTimer);
+    window[act]("blur", onAway);
+    window[act]("focus", onBack);
+    document[act]("visibilitychange", onHidden);
+  }
+
   function stopTimingLoop() {
     if (timingRaf) {
       cancelAnimationFrame(timingRaf);
@@ -611,6 +626,7 @@ export function mountShortcutRecorder(container, binding, { platform, bindings =
     onBeginCapture?.(binding.actionId);
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("keyup", onKeyUp, true);
+    watchAway(true);
     render();
   }
 
@@ -627,6 +643,7 @@ export function mountShortcutRecorder(container, binding, { platform, bindings =
     activeDown.clear();
     window.removeEventListener("keydown", onKeyDown, true);
     window.removeEventListener("keyup", onKeyUp, true);
+    watchAway(false);
     onEndCapture?.();
     render();
   }
@@ -743,6 +760,7 @@ export function mountShortcutRecorder(container, binding, { platform, bindings =
     if (listenInApp) unsubNative = store.onKeyEvent(onNativeTestKey);
     window.addEventListener("keydown", onTestKeyDown, true);
     window.addEventListener("keyup", onTestKeyUp, true);
+    watchAway(true);
     render();
   }
 
@@ -756,15 +774,13 @@ export function mountShortcutRecorder(container, binding, { platform, bindings =
     unsubNative = null;
     window.removeEventListener("keydown", onTestKeyDown, true);
     window.removeEventListener("keyup", onTestKeyUp, true);
+    watchAway(false);
     onEndCapture?.();
     render();
   }
 
   render();
-  return () => {
-    stopRecording();
-    stopTesting();
-  };
+  return leave;
 }
 
 function sortPhysicalKeys(codes) {

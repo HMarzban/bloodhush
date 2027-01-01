@@ -20,6 +20,7 @@
 - Shortcuts: on X11 the app tells the recorder which keys are down, because the desktop keeps Super from the page. Super + Shift + D was saved as Shift + D.
 - Shortcuts: "Not saved" says why. A recording goes on, and the reason stays, when the page is drawn again.
 - With Repeat Keys off on GNOME, Settings says what holding the key needs.
+- Shortcuts: a test or a recording ends when you go to another app or close the window. Before, no key worked until somebody pressed Stop Test.
 - The guide keeps the keyboard inside and closes with Esc. It is ready only with a language.
 - The window and the floating display share the chosen language.
 - Style: the preview and the colour slider show what will be.
