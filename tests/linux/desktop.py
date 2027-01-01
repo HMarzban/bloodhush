@@ -191,6 +191,10 @@ def spots(window):
     return [f[0] for f in found] if all(found) else None
 
 
+def alike(bar, ground):
+    return max(abs(a - b) for a, b in zip(bar, ground)) <= 3
+
+
 def drawn(window):
     """Text in the side menu: an empty window has one colour there."""
     left, _, top, _ = (numbers(window, "_GTK_FRAME_EXTENTS") + [0] * 4)[:4]
@@ -206,9 +210,10 @@ def watch():
         if not window:
             continue
         now = spots(window)
-        if now and (not seen or seen[-1][1:] != now):
+        # Before its first drawing a window on X11 holds what was on the screen behind it, and nobody sees a difference
+        if now and (seen or alike(*now)) and (not seen or seen[-1][1:] != now):
             seen.append([round((time.monotonic() - begun) * 1000), *now])
-        if not page and drawn(window):
+        if seen and not page and drawn(window):
             page = (time.monotonic() - begun) * 1000
         time.sleep(0.002)
     return page, seen
@@ -263,7 +268,7 @@ def scheme(value):
 def shows(want_light):
     window = studio()
     now = window and spots(window)
-    return bool(now) and all(light(p) == want_light for p in now) and drawn(window)
+    return bool(now) and all(light(p) == want_light for p in now) and alike(*now) and drawn(window)
 
 
 def text(pixel):
@@ -287,7 +292,7 @@ def starts():
         check(not flashes, f"{theme}: no flash in 3 starts" + "".join("\n       " + f for f in flashes))
         now = spots(studio())
         own = bool(numbers(studio(), "_GTK_FRAME_EXTENTS"))  # a bar that GNOME draws has the colour of the desktop
-        check(own and max(abs(a - b) for a, b in zip(*now)) <= 3, f"{theme}: the title bar {text(now[0])} is as the page {text(now[1])}")
+        check(own and alike(*now), f"{theme}: the title bar {text(now[0])} is as the page {text(now[1])}")
     middle = statistics.median(times)
     check(middle <= START_MS, f"{middle:.0f} ms from the start to the page, at most {START_MS} ({', '.join(f'{t:.0f}' for t in times)})")
 
