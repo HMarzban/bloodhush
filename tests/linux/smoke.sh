@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# The installed app on a desktop of its own: window, tray, microphone, second start, --toggle, crash, Quit. About 40 s.
+# The installed app on a desktop of its own: window, tray, microphone, second start, --toggle, crash, Quit. About 10 s.
 #   bash tests/linux/smoke.sh [bloodhush] [folder with the unpacked languages]
-# Needs: xvfb openbox xdotool wmctrl x11-utils imagemagick dbus-daemon python3-gi pipewire pipewire-pulse pipewire-alsa wireplumber
-#        pulseaudio-utils. Nothing of the person who runs it is touched: HOME, the session bus, sound and the screen are new.
+# Needs: xvfb openbox xdotool wmctrl x11-utils imagemagick dbus-daemon python3-gi pulseaudio-utils, and for the sound
+#        pipewire pipewire-pulse pipewire-alsa wireplumber, or pulseaudio libasound2-plugins.
+# Nothing of the person who runs it is touched: HOME, the session bus, sound and the screen are new.
 set -u
 if [ -z "${SMOKE_DIR:-}" ]; then
   SMOKE_DIR=$(mktemp -d); mkdir "$SMOKE_DIR/home"; mkdir -m 700 "$SMOKE_DIR/run"
@@ -55,8 +56,10 @@ openbox 2>/dev/null & helpers+=($!)
 # A window that asks to be shown while openbox is still starting is never shown: wait until it answers for one
 xev -name probe > /dev/null 2>&1 & probe=$!
 within 10 eval 'xprop -name probe WM_STATE 2>/dev/null | grep -q Normal'; kill "$probe"
-for s in pipewire wireplumber pipewire-pulse; do $s > "$dir/$s.log" 2>&1 & helpers+=($!); done
-within 10 pactl info > /dev/null 2>&1 || { echo "no sound system"; cat "$dir"/pipewire*.log; exit 1; }
+if command -v pipewire-pulse > /dev/null; then servers=(pipewire wireplumber pipewire-pulse)
+else servers=("pulseaudio -n --daemonize=no --exit-idle-time=-1 -L module-native-protocol-unix"); fi # Ubuntu 22.04
+for s in "${servers[@]}"; do $s > "$dir/${s%% *}.log" 2>&1 & helpers+=($!); done
+within 10 pactl info > /dev/null 2>&1 || { echo "no sound system"; cat "$dir"/{pipewire,pulseaudio}*.log; exit 1; }
 pactl load-module module-null-sink sink_name=voice > /dev/null
 within 5 pactl set-default-source voice.monitor 2>/dev/null
 python3 "$here/watcher.py" > "$dir/items" 2>"$dir/watcher.log" & helpers+=($!)

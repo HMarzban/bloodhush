@@ -1,5 +1,5 @@
 [Desktop Entry]
-Version=1.5
+Version=1.0
 Type=Application
 Name=Bloodhush
 GenericName=Voice Dictation
@@ -12,7 +12,7 @@ Categories=Utility;Accessibility;
 Keywords=dictation;dictate;speech;voice;text;transcribe;transcription;microphone;offline;
 StartupNotify=true
 StartupWMClass=app.bloodhush.desktop
-SingleMainWindow=true
+X-GNOME-SingleWindow=true
 Actions=toggle;quit;
 
 [Desktop Action toggle]
