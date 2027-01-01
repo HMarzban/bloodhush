@@ -746,6 +746,17 @@ pub struct AudioCapture {
 }
 
 // Note: AudioCapture is managed exclusively from the main/owner thread inside ShimContext.
+/// cpal asks Windows for sound devices through one COM object for the whole process, made on the thread that asks first.
+/// When that thread ends and no sound device holds it, COM unloads MMDevAPI.dll, and the next question jumps into memory
+/// that is gone (0xc0000005). This keeps COM open for as long as the process lives.
+#[cfg(target_os = "windows")]
+fn keep_com_open() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let _ = unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() };
+    });
+}
+
 impl AudioCapture {
     pub fn new() -> Self {
         Self {
@@ -798,6 +809,8 @@ impl AudioCapture {
 
     #[cfg(not(target_os = "macos"))]
     pub fn enumerate_devices() -> Vec<AudioDeviceInfo> {
+        #[cfg(target_os = "windows")]
+        keep_com_open();
         let host = cpal::default_host();
         let default_name = host
             .default_input_device()
@@ -1319,6 +1332,14 @@ mod tests {
         // Band 8 is centered at 1,000 Hz and should dominate low/high bands.
         assert!(lv.bands[8] > lv.bands[0], "1kHz band should exceed 90Hz band");
         assert!(lv.bands[8] > lv.bands[15], "1kHz band should exceed 7.4kHz band");
+    }
+
+    /// Crashed on a Windows computer without a sound device: see `keep_com_open`.
+    #[test]
+    fn devices_can_be_asked_for_when_the_thread_that_asked_first_is_gone() {
+        for _ in 0..2 {
+            std::thread::spawn(AudioCapture::enumerate_devices).join().unwrap();
+        }
     }
 
     #[test]
