@@ -22,6 +22,7 @@ pub const LEDE_INJECT_COPIED_WAYLAND: i32 = 3;
 pub const LEDE_INJECT_SECURE_INPUT: i32 = 5;
 pub const LEDE_INJECT_TRIED: i32 = 6;
 pub const LEDE_INJECT_OWN_WINDOW: i32 = 7;
+pub const LEDE_INJECT_LATER: i32 = 8;
 
 pub const LEDE_ERR_INVALID_ARG: i32 = -1;
 pub const LEDE_ERR_BUF_TOO_SMALL: i32 = -2;

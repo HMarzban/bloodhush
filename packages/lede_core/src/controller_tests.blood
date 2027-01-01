@@ -2465,3 +2465,114 @@ test "The desktop's key records while it is held, and a key that is taken back e
         assert FakeHostCtrl.injected_texts().len() == 2u64
     }
 }
+
+priv fn primary_key(is_down: bool, timestamp_ms: u64) -> core_shortcuts.RawKeyEvent {
+    core_shortcuts.RawKeyEvent { is_down, key_code: "AltRight", timestamp_ms }
+}
+
+test "The key pressed again right after letting go: both texts arrive, in order" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        FakeHostCtrl.set_active_app(ActiveAppInfo { app_id: "editor", app_name: "Editor" })
+
+        // 1. The app reads the release and the next press together
+        FakeAsrCtrl.set_next_final_text("first text")
+        FakeHostCtrl.push_key_event(primary_key(true, 1_000u64))
+        ctrl.tick(1_000u64)
+        FakeHostCtrl.push_key_event(primary_key(false, 3_000u64))
+        FakeHostCtrl.push_key_event(primary_key(true, 3_200u64))
+        ctrl.tick(3_200u64)
+        assert FakeHostCtrl.audio_running()
+        assert FakeHostCtrl.injected_texts().len() == 0u64
+        assert ctrl.store.history.len() == 1u64 && !ctrl.store.history[0u64].injected
+        ctrl.tick(3_300u64)
+        assert FakeHostCtrl.injected_texts().len() == 0u64 // the key is held
+        FakeAsrCtrl.set_next_final_text("second text")
+        FakeHostCtrl.push_key_event(primary_key(false, 5_000u64))
+        ctrl.tick(5_000u64)
+        assert !FakeHostCtrl.audio_running()
+        assert FakeHostCtrl.injected_texts() == ["First text", "Second text"]
+        assert ctrl.store.history.len() == 2u64 && ctrl.store.history[0u64].injected && ctrl.store.history[1u64].injected
+
+        // 2. The press comes while the host is about to paste, and the second one is given up with Escape
+        let later = InjectOutcome { injected: false, kind: core_protocol.InjectionOutcomeKind.Skipped, later: true }
+        FakeHostCtrl.set_inject_outcome(later.clone())
+        FakeAsrCtrl.set_next_final_text("third text")
+        FakeHostCtrl.push_key_event(primary_key(true, 10_000u64))
+        ctrl.tick(10_000u64)
+        FakeHostCtrl.push_key_event(primary_key(false, 12_000u64))
+        ctrl.tick(12_000u64)
+        assert ctrl.clipboard_only_notice is .None
+        assert ctrl.next_poll_timeout_ms(12_001u64) == 16u32
+        FakeHostCtrl.push_key_event(primary_key(true, 12_200u64))
+        ctrl.tick(12_200u64)
+        assert FakeHostCtrl.audio_running()
+        FakeHostCtrl.set_inject_outcome(InjectOutcome {})
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "Escape", timestamp_ms: 12_600u64 })
+        ctrl.tick(12_600u64)
+        assert !FakeHostCtrl.audio_running()
+        assert FakeHostCtrl.injected_texts() == ["First text", "Second text", "Third text"]
+    }
+}
+
+test "A text that had to wait goes into no other app, and what was only copied is copied together" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        FakeHostCtrl.set_platform(core_protocol.Platform.LinuxWayland)
+        FakeHostCtrl.set_active_app(ActiveAppInfo { app_id: "editor", app_name: "Editor" })
+        let later = InjectOutcome { injected: false, kind: core_protocol.InjectionOutcomeKind.Skipped, later: true }
+        FakeHostCtrl.set_inject_outcome(later.clone())
+        FakeAsrCtrl.set_next_final_text("first text")
+        ctrl.desktop_key(true, 1_000u64, 1_000u64)
+        ctrl.desktop_key(false, 3_000u64, 3_000u64)
+        // The desktop's key is held: the text waits, also through the ticks
+        ctrl.desktop_key(true, 3_200u64, 3_200u64)
+        ctrl.tick(3_300u64)
+        FakeHostCtrl.set_inject_outcome(InjectOutcome {
+            injected: false
+            clipboard_only: true
+            kind: core_protocol.InjectionOutcomeKind.CopiedWayland
+            notice: .Some("Copied, press Ctrl+V")
+        })
+        FakeAsrCtrl.set_next_final_text("second text")
+        ctrl.desktop_key(false, 5_000u64, 5_000u64)
+        assert FakeHostCtrl.clipboard_texts() == ["First text Second text"]
+        assert ctrl.clipboard_only_notice == .Some("Copied, press Ctrl+V")
+
+        // Another app came to the front
+        FakeHostCtrl.set_inject_outcome(later.clone())
+        FakeAsrCtrl.set_next_final_text("third text")
+        ctrl.desktop_key(true, 9_000u64, 9_000u64)
+        ctrl.desktop_key(false, 11_000u64, 11_000u64)
+        let pasted = FakeHostCtrl.injected_texts().len()
+        FakeHostCtrl.set_inject_outcome(InjectOutcome {})
+        FakeHostCtrl.set_active_app(ActiveAppInfo { app_id: "chat", app_name: "Chat" })
+        ctrl.tick(11_100u64)
+        assert FakeHostCtrl.injected_texts().len() == pasted
+        assert FakeHostCtrl.clipboard_texts().contains("Third text")
+        assert ctrl.clipboard_only_notice == .Some("App changed · Copied")
+    }
+}
+
+test "A new recording while the text before is still rewritten loses neither" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        let _ = ctrl.handle_rpc_json(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"rewrite.setConfig\",\"params\":{\"enabled\":true,\"endpoint\":\"http://127.0.0.1:11434/v1\",\"model\":\"llama3.2:3b\"}}"
+        )
+        FakeHostCtrl.set_rewrite_poll_queue([.None])
+        FakeAsrCtrl.set_next_final_text("first text")
+        ctrl.toggle_dictation(1_000u64)
+        ctrl.toggle_dictation(3_000u64)
+        assert ctrl.dictation.phase == core_protocol.DictationPhase.Cleaning
+        ctrl.toggle_dictation(3_300u64)
+        assert FakeHostCtrl.audio_running()
+        assert ctrl.store.history.len() == 1u64 && ctrl.store.history[0u64].cleaned_text == "First text"
+        ctrl.tick(3_400u64) // no key is held: the first text need not wait for the end of the second
+        assert FakeHostCtrl.injected_texts() == ["First text"]
+        assert FakeHostCtrl.audio_running()
+    }
+}

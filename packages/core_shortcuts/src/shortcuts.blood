@@ -286,6 +286,11 @@ pub fn ShortcutFsm.on_desktop_key(mut fsm: ShortcutFsm, is_down: bool, at_ms: u6
     desktop_step(mut fsm, true, at_ms)
 }
 
+/// A shortcut that is held down, as far as anybody told.
+pub fn ShortcutFsm.any_key_held(fsm: ShortcutFsm) -> bool {
+    fsm.desktop_held || fsm.active_keys.len() > 0u64
+}
+
 /// The desktop took its shortcut back, perhaps while it was held. What was said is kept: nobody will tell the "up" any more.
 pub fn ShortcutFsm.release_desktop_key(mut fsm: ShortcutFsm) -> FsmAction {
     if !fsm.desktop_held { return FsmAction.None }

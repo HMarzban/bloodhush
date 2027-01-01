@@ -5,7 +5,7 @@
 use core::ffi::{c_char, c_void};
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -16,7 +16,7 @@ use crate::platform::{self, PlatformHandle};
 use crate::rewrite::RewriteWorker;
 use crate::{
     LEDE_AUDIO_STATE_STOPPED, LEDE_ERR_BUF_TOO_SMALL, LEDE_ERR_DEVICE_UNAVAIL,
-    LEDE_ERR_INVALID_ARG, LEDE_ERR_IO, LEDE_OK, cstr_to_str, write_c_string,
+    LEDE_ERR_INVALID_ARG, LEDE_ERR_IO, LEDE_INJECT_LATER, LEDE_OK, cstr_to_str, write_c_string,
     write_c_string_with_needed,
 };
 
@@ -49,6 +49,30 @@ pub struct ShimQueues {
     /// Command and the moment it came: the main thread may be busy opening the microphone meanwhile.
     pub tray_cmds: Mutex<VecDeque<(u32, u64)>>,
     pub key_events: Mutex<VecDeque<LedeKeyEvent>>,
+}
+
+const LEDE_KEY_DOWN: u8 = 1;
+const LEDE_KEY_FLAGS: u8 = 3;
+
+/// The modifiers of the last `LEDE_KEY_FLAGS` event that the app has read
+static READ_MODIFIERS: AtomicU32 = AtomicU32::new(0);
+
+impl ShimQueues {
+    /// A key, or the shortcut of the desktop, went down and the app has not read it yet.
+    pub fn press_waits(&self) -> bool {
+        let commanded = self.tray_cmds.lock().is_ok_and(|q| {
+            q.iter().any(|&(cmd, _)| matches!(cmd, crate::LEDE_TRAY_CMD_DICTATE_DOWN | crate::LEDE_TRAY_CMD_TOGGLE_DICTATION))
+        });
+        commanded
+            || self.key_events.lock().is_ok_and(|q| {
+                let mut before = READ_MODIFIERS.load(Ordering::Relaxed);
+                q.iter().any(|ev| match ev.kind {
+                    LEDE_KEY_DOWN => ev.is_repeat == 0,
+                    LEDE_KEY_FLAGS => ev.modifiers & !std::mem::replace(&mut before, ev.modifiers) != 0,
+                    _ => false,
+                })
+            })
+    }
 }
 
 pub struct LedeShimCtx {
@@ -754,6 +778,9 @@ pub unsafe extern "C" fn lede_shim_key_poll(
         return 0;
     };
     if let Some(ev) = q.pop_front() {
+        if ev.kind == LEDE_KEY_FLAGS {
+            READ_MODIFIERS.store(ev.modifiers, Ordering::Relaxed);
+        }
         *out = ev;
         1
     } else {
@@ -811,7 +838,25 @@ pub unsafe extern "C" fn lede_shim_inject_text(
     let Some(text) = cstr_to_str(utf8_text) else {
         return LEDE_ERR_INVALID_ARG;
     };
-    platform::inject_text(text, restore_delay_ms, flags)
+    // On the Mac Cmd+V does not mind which keys are held, and it is pressed at once
+    if cfg!(not(target_os = "macos")) && (*ctx).queues.press_waits() {
+        return LEDE_INJECT_LATER;
+    }
+    PASTING.store((*ctx).queues_raw.cast_mut(), Ordering::Release);
+    let rc = platform::inject_text(text, restore_delay_ms, flags);
+    PASTING.store(std::ptr::null_mut(), Ordering::Release);
+    rc
+}
+
+/// The app that is pasting right now. It lives longer than the call: only its own main thread ends it.
+static PASTING: AtomicPtr<ShimQueues> = AtomicPtr::new(std::ptr::null_mut());
+
+/// For the paste of each platform, while it waits for the keys to be let go and right before it presses Ctrl+V: has a key
+/// gone down meanwhile? Then the person already speaks the next text. Put the clipboard back and return `LEDE_INJECT_LATER`.
+#[unsafe(no_mangle)]
+pub extern "C" fn lede_internal_press_waits() -> bool {
+    let queues = PASTING.load(Ordering::Acquire);
+    !queues.is_null() && unsafe { (*queues).press_waits() }
 }
 
 #[unsafe(no_mangle)]
@@ -1776,6 +1821,32 @@ mod tests {
             let c = CString::new(bad).unwrap();
             assert_eq!(unsafe { lede_shim_open_url(c.as_ptr()) }, LEDE_ERR_INVALID_ARG);
         }
+    }
+
+    #[test]
+    fn a_press_that_nobody_has_read_makes_the_paste_wait() {
+        let waits = |cmds: &[u32], keys: &[(u8, u8, u32)]| {
+            ShimQueues {
+                ipc_inbox: Arc::default(),
+                tray_cmds: Mutex::new(cmds.iter().map(|&c| (c, 0)).collect()),
+                key_events: Mutex::new(
+                    keys.iter()
+                        .map(|&(kind, is_repeat, modifiers)| LedeKeyEvent { kind, is_repeat, modifiers, ..Default::default() })
+                        .collect(),
+                ),
+            }
+            .press_waits()
+        };
+        let (down, up, toggle, hud) =
+            (crate::LEDE_TRAY_CMD_DICTATE_DOWN, crate::LEDE_TRAY_CMD_DICTATE_UP, crate::LEDE_TRAY_CMD_TOGGLE_DICTATION, crate::LEDE_TRAY_CMD_TOGGLE_HUD);
+        assert!(!waits(&[], &[]));
+        assert!(!waits(&[up, hud], &[(2, 0, 0), (1, 1, 0)]), "a release, a repeat and the display are no new press");
+        assert!(waits(&[up, down], &[]));
+        assert!(waits(&[toggle], &[]));
+        assert!(waits(&[], &[(2, 0, 0), (1, 0, 0)]));
+        assert!(waits(&[], &[(3, 0, 1)]), "a modifier can be the key of the dictation");
+        assert!(!waits(&[], &[(3, 0, 0)]), "letting a modifier go is no press");
+        assert!(!lede_internal_press_waits(), "nobody is pasting");
     }
 
     #[test]

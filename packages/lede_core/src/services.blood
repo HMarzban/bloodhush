@@ -148,6 +148,8 @@ pub struct InjectOutcome {
     pub clipboard_only: bool = false
     pub kind: core_protocol.InjectionOutcomeKind = core_protocol.InjectionOutcomeKind.Inserted
     pub notice: Option<str> = .None
+    /// Nothing was pressed or copied: a key went down again. Ask once more when no key is held.
+    pub later: bool = false
 }
 
 @derive(Eq, Show)
@@ -1310,7 +1312,7 @@ pub layer DesktopHost.Fake: DesktopHost, FakeHostCtrl {
         state.with_mutex { mut st =>
             st.last_restore_delay_ms = restore_delay_ms
             st.last_keep_on_clipboard = keep_on_clipboard
-            st.injected_texts.push(text.clone())
+            if !st.inject_outcome.later { st.injected_texts.push(text.clone()) }
             st.inject_outcome.clone()
         }
     }

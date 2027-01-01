@@ -189,7 +189,7 @@ export function dispatchNotification(method, params) {
         if (params.lang) s.dictation.detectedLang = params.lang;
         if (typeof params.rtl === "boolean") s.dictation.detectedLangRtl = params.rtl;
         // Without a notice nothing was copied either: Paste Mode is off
-        s.dictation.clipboardOnlyNotice = params.notice || (params.injected === false && text ? "Not pasted: Paste Mode is off for this profile" : null);
+        s.dictation.clipboardOnlyNotice = params.notice || (params.injected === false && !params.pasteWaits && text ? "Not pasted: Paste Mode is off for this profile" : null);
         if (params.transcriptId && text) {
           const exists = s.history.some((h) => h.id === params.transcriptId);
           if (!exists) {

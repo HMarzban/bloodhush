@@ -723,6 +723,13 @@ pub layer DesktopHost.Live: lede_core.DesktopHost, LiveShimCtrl needs { HostRaw,
                     kind: core_protocol.InjectionOutcomeKind.Inserted
                     notice: .None
                 }
+                LEDE_INJECT_LATER => lede_core.InjectOutcome {
+                    injected: false
+                    clipboard_only: false
+                    kind: core_protocol.InjectionOutcomeKind.Skipped
+                    notice: .None
+                    later: true
+                }
                 _ => {
                     let notice = inject_notice(rc, platform_from_id(HostRaw.shim_platform_id()))
                     let copied = notice is .Some(_) || HostRaw.shim_clipboard_set(ctx, c_text) == LEDE_OK
