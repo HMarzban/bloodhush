@@ -13,7 +13,7 @@ on Windows are left out, and so are those of the TinyASR copy (native/host/vendo
 import json, re, subprocess, sys
 from pathlib import Path
 
-VERSION, COUNT = "1.1.0", {"Blood": 157, "Rust": 57}   # what the test runs on a Mac say: 157 passed, 57 passed
+VERSION, COUNT = "1.1.0", {"Blood": 187, "Rust": 60}   # what the test runs on a Mac say: 187 passed, 60 passed
 ROOT = Path(__file__).resolve().parents[3]
 # before the release there is no tag yet: then the last commit is read. the links on the page work once the tag is pushed
 TAG = "v" + VERSION if subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/tags/v{VERSION}"], cwd=ROOT, capture_output=True).returncode == 0 else "HEAD"
@@ -243,12 +243,45 @@ lock | download_rejects_evil | a download may not be sent on to an address that 
 lock | open_url_validates | it hands your browser addresses of your own computer, and no others.
 lock | open_url_rejects | an address cannot smuggle in a command.
 lock | http_bridge_rejects_cross | a stranger's request is refused.
+lock | When the screen is locked | lock the screen, and the microphone goes off. your words wait in the history.
+lock | a_display_that_only_sleeps | a display that only sleeps is not a locked one.
+key | A key for writing is no shortcut | a letter you need for writing cannot become the key.
+key | One key belongs to one action | one key, one job. it says which job has it.
+key | A key that writes, or that | the same with the whole app behind it: a wrong key is not saved.
+key | Keys that were held when | unlock the screen, and the first press works.
+key | The key pressed again right | let go and press again at once: both texts arrive, in order.
+key | A start by key that fails | the key did not start it? you are told why.
+other | Who comes from 1.0.1 | coming from 1.0.1 on Linux, you are told once that there is a key now.
+other | chords with Ctrl, Alt or Win | the letter of a shortcut does not land in your text.
+other | a chord that another program has | another program has the shortcut already? it says so.
+other | X11: while a shortcut is recorded | on Linux with X11 the app hears the Super key that the page never gets.
+other | The page is told whose key | news about the key stays until you have read it.
+hear | System default is no microphone | "system default" follows the system, and is not taken for a microphone.
+hear | the_list_begins_with_the_default | two microphones with the same name can be told apart.
+hear | A computer without a microphone | no microphone? it says that, and does not blame a permission.
+hear | Linux without a microphone | the same on Linux, where the system lists one anyway.
+hear | A recording of pure silence | when no sound arrives it says so while you are still talking.
+type | A text that had to wait | a text that had to wait does not land in the wrong app.
+type | a_press_that_nobody_has_read | it does not paste while you are pressing a key.
+type | A new recording while the text | talk on while the last text is being rewritten, and neither is lost.
+win | A log-out saves | log out in the middle of a sentence, and the words are kept.
+win | When the system ends the app | the computer shuts down: what was said so far is in the history.
+win | Outside the Mac, Quit saves | quit during a recording, and the dictation is kept.
+win | --help on the Mac names | help lists only what works on your system.
+win | the login switch shows | "launch at login" shows what the system says, not what we wish.
+win | Both pages hear that a file dialog | while a file dialog is open, the window waits for it.
+win | What goes wrong is said | errors come in plain words.
+win | settings that were lost | settings that were lost are told, until you have read it.
+win | the display that came with the notch | choose another display, and the notch goes.
+lang | A language that is not installed | a language that is missing is called by its name.
+lang | the window and the display hear of a language | choose a language in one window, and the other knows.
+file | A recording without a word | a recording without a word leaves nothing in the history.
 """
 # a note for one test, by its name, when "it passes on macOS and Linux" would not be the whole truth
 MORE = {}
 
 READ, AGENTS, LINUX, WIN, BENCH, RAW = "README.md", "AGENTS.md", "docs/linux.md", "docs/windows.md", "docs/benchmarks/results.md", "docs/benchmarks/results.json"
-LOG, TRIAL = "CHANGELOG.md", "trials in virtual machines with a virtual microphone and a computer voice: 1.0.1 on macOS 15.7.7 and 27.3, 1.1.0 on Ubuntu 24.04 and 26.04 (GNOME, Wayland and X11) and on Windows 11, until 2027-01-01"
+LOG, TRIAL = "CHANGELOG.md", "trials in virtual machines with a virtual microphone and a computer voice: 1.0.1 on macOS 15.7.7 and 27.3, 1.1.0 on Ubuntu 24.04 and 26.04 (GNOME, Wayland and X11), on Plasma 5.27 and Xfce 4.18, and on Windows 11, until 2027-01-01"
 CODE = "read in the tests of the tag"
 
 # ---- known to fail in this version: part, what, how it shows, source, words that must stand in the source. a star: also in the list under the picture
@@ -258,6 +291,7 @@ FAILS = [
     ("other", "* Windows warns you, once.", "the file is not signed. the steps are below.", READ, "The Windows files are not signed"),
     ("other", "* Linux and Windows: recordings.", "wav only.", READ, "On Linux and Windows, recordings must be WAV"),
     ("other", "Linux with Wayland: some terminals.", "foot does not tell anybody that it is in front. the text waits on the clipboard, and Ctrl+Shift+V brings it.", TRIAL, None),
+    ("other", "Linux with i3lock or swaylock.", "they tell nobody that the screen is locked, so a dictation goes on behind it.", LINUX, "i3lock and swaylock do not report it"),
     ("other", "Linux: after you remove it.", "GNOME keeps the key, and the key does nothing. the guide says where to delete it.", LINUX, "GNOME keeps the key"),
     ("other", "Linux: the icon.", "GNOME on Debian and Fedora shows none without an extension. open the app again, and its window comes back.", LINUX, "GNOME on Debian and Fedora shows no such icons"),
     ("other", "Linux with Wayland, enlarged to 125%.", "the letters are a little soft.", AGENTS, "At 1.25x on Wayland the app is a little soft"),
@@ -287,10 +321,10 @@ UNKNOWN = [
     ("win", "macOS 26.", "it was tried on 15 and on 27.", TRIAL, None),
     ("lock", "somebody from outside.", "the locks were tested by the people who built them.", CODE, None),
     ("lock", "a day on the wire.", "the code sends nothing. nobody has watched the cable to see it not happen.", CODE, None),
-    ("other", "Linux with KDE.", "tried with GNOME.", LINUX, "KDE Plasma and other desktops were not tested"),
+    ("other", "Linux with Plasma 6, Cinnamon or Sway.", "tried with GNOME, Plasma 5 and Xfce.", TRIAL, None),
     ("other", "the desktops of Ubuntu 22.04 and Debian 12.", "a test starts the app there, without a desktop.", ".github/workflows/ci.yml", "They start on Ubuntu 22.04 and Debian 12 too"),
     ("other", "Windows 10.", "tried on Windows 11.", READ, "Windows 10 is not tested"),
-    ("other", "two screens, on Linux or Windows.", "our virtual computers have one.", AGENTS, "graphics card or several monitors"),
+    ("other", "two screens on Linux.", "on Windows two virtual ones worked.", AGENTS, "graphics card or several monitors"),
 ]
 
 

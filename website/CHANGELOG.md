@@ -9,7 +9,7 @@
 
 ### Changed
 - The page is about Mac, Linux and Windows. Gone is everything that said that Linux half works in the browser and that Windows has no file.
-- "Tested, and not yet" speaks about 1.1.0: 214 tests that pass on a Mac, what fails on Linux and Windows, and what nobody has tried there, first of all a real computer.
+- "Tested, and not yet" speaks about 1.1.0: 247 tests that pass on a Mac, what fails on Linux and Windows, and what nobody has tried there, first of all a real computer.
 - "Beside the others": instead of Windows, it names the phone apps that the others have and Bloodhush does not.
 - The shared picture says "a dictation app" and no longer "for Mac".
 - "At work" is a drawn press instead of a film of a Mac window. Its key can be held by hand, with a pointer, a finger or the space bar: let go, and what was heard until then is printed.

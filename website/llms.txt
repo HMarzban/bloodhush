@@ -58,15 +58,15 @@ Names belong to their owners. None of them made or checked this page. [Every sou
 
 ### What is not ready
 
-- It is days old. 214 automated tests pass on a Mac: 157 of the Blood code and 57 of the native library. Tests that run only on Linux or only on Windows are not in that number.
+- It is days old. 247 automated tests pass on a Mac: 187 of the Blood code and 60 of the native library. Tests that run only on Linux or only on Windows are not in that number.
 - The Mac app was tried in virtual Macs with macOS 15.7 and 27.3 and a computer voice, in version 1.0.1: the text arrived in TextEdit, Safari, Terminal and Notes.
 - After an update macOS takes the permissions back. The app says so and shows how to give them again.
 - Linux and Windows are desktop apps of their own since 1.1.0: a window, a floating display, an icon in the bar, a key that works in every app, and text at the cursor. They were tried in virtual machines with Ubuntu (GNOME, with Wayland and with X11) and Windows 11. Nobody has tried them on a real computer yet.
-- Not tried: Linux with KDE, Windows 10, two screens on Linux or Windows.
+- Not tried: Linux with Plasma 6, Cinnamon or Sway, Windows 10, two screens on Linux.
 
 ### What is written in Blood
 
-14,940 lines of Blood handle the shortcuts, the text cleanup, the storage and the control of the app. The microphone, windows and downloads are 20,670 lines of Rust, C and Objective-C. The interface is HTML and JavaScript. The speech engine is TinyASR.
+15,694 lines of Blood handle the shortcuts, the text cleanup, the storage and the control of the app. The microphone, windows and downloads are 22,220 lines of Rust, C and Objective-C. The interface is HTML and JavaScript. The speech engine is TinyASR.
 
 ## Documentation
 
