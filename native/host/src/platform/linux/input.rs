@@ -470,16 +470,27 @@ mod tests {
 
     const SCREEN: &str = "BLOODHUSH_TEST_SCREEN";
 
-    /// A field that prints its text whenever it changes, with a clipboard that held something before.
+    /// A field that prints its text whenever it changes. The clipboard holds a password, offered as KeePassXC does.
     const FIELD: &str = r#"
 import gi, sys
 gi.require_version("Gtk", "3.0"); gi.require_version("Gdk", "3.0")
 from gi.repository import Gtk, Gdk
-Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text("older", -1)
 w = Gtk.Window(title="field"); e = Gtk.Entry(); w.add(e)
+for i, target in enumerate(["UTF8_STRING", "x-kde-passwordManagerHint"]):
+    Gtk.selection_add_target(w, Gdk.SELECTION_CLIPBOARD, Gdk.Atom.intern(target, False), i)
+w.connect("selection-get", lambda w, data, i, t: data.set(data.get_target(), 8, [b"older", b"secret"][i]))
 e.connect("changed", lambda e: print(e.get_text(), flush=True))
 w.connect("focus-in-event", lambda *a: print("ready", flush=True))
-w.show_all(); Gtk.main()
+w.show_all(); Gtk.selection_owner_set(w, Gdk.SELECTION_CLIPBOARD, 0); Gtk.main()
+"#;
+
+    /// Prints what the clipboard says about keeping its text.
+    const HINT: &str = r#"
+import gi
+gi.require_version("Gtk", "3.0"); gi.require_version("Gdk", "3.0")
+from gi.repository import Gtk, Gdk
+told = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).wait_for_contents(Gdk.Atom.intern("x-kde-passwordManagerHint", False))
+print(told.get_data().decode() if told else "nothing")
 "#;
 
     fn until(what: &str, mut is: impl FnMut() -> bool) {
@@ -531,6 +542,8 @@ w.show_all(); Gtk.main()
         thread::sleep(Duration::from_millis(300));
         press("key ctrl+a ctrl+v");
         until("the old clipboard", || *text.lock().unwrap() == "older");
+        let hint = Command::new("python3").args(["-I", "-c", HINT]).stderr(Stdio::null()).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&hint.stdout), "secret\n", "a password is still marked as one");
         field.kill().unwrap();
         field.wait().unwrap();
 

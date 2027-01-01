@@ -977,6 +977,7 @@ static Content *clip_snapshot(void) {
     size_t n = len / 4;
     xcb_atom_t text = 0, image = 0, want[MAX_ITEMS + 2];
     int wanted = 0;
+    bool secret = false; /* a password: whoever gets it back must be told that again, or it ends in a history */
     xcb_get_atom_name_cookie_t *ask = calloc(n + 1, sizeof *ask);
     for (size_t i = 0; ask && i < n; i++) ask[i] = x.get_atom_name(g_clip.x.c, offered[i]);
     for (size_t i = 0; ask && i < n; i++) {
@@ -986,6 +987,7 @@ static Content *clip_snapshot(void) {
         int l = x.get_atom_name_name_length(r);
         if (l < (int)sizeof name) memcpy(name, x.get_atom_name_name(r), (size_t)l);
         free(r);
+        secret |= offered[i] == AT(HINT);
         if (offered[i] == AT(UTF8) || (!text && offered[i] == AT(PLAIN_UTF8))) text = offered[i];
         else if (!strcmp(name, "image/png") || (!image && !strncmp(name, "image/", 6))) image = offered[i];
         else if (name[0] && keep_target(name) && wanted < MAX_ITEMS - 4) want[wanted++] = offered[i];
@@ -1008,6 +1010,7 @@ static Content *clip_snapshot(void) {
         }
     }
     if (c && !c->count) content_drop(c), c = NULL;
+    if (c && secret) content_add(c, AT(HINT), AT(HINT), 8, "secret", 6);
     return c;
 }
 
