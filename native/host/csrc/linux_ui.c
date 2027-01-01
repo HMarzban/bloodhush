@@ -39,7 +39,7 @@ const uint8_t *lede_internal_icon(int32_t index, size_t *len_out);
     X(g_unix_signal_add) X(g_free) X(g_strdup_printf) X(g_file_get_contents) X(g_list_free_full) X(g_list_append) \
     X(g_slist_length) X(g_slist_free) X(g_strsplit) X(g_strfreev) X(g_malloc0) \
     /* GObject and GIO */ \
-    X(g_signal_connect_data) X(g_object_new) X(g_object_unref) X(g_object_set) X(g_type_check_instance_is_a) \
+    X(g_signal_connect_data) X(g_signal_emit_by_name) X(g_object_new) X(g_object_unref) X(g_object_set) X(g_type_check_instance_is_a) \
     X(g_memory_input_stream_new_from_data) X(g_settings_schema_source_get_default) X(g_settings_schema_source_lookup) \
     X(g_settings_schema_has_key) X(g_settings_schema_unref) X(g_settings_new) X(g_settings_get_string) \
     /* cairo */ \
@@ -605,9 +605,13 @@ static void lede_present(LedeView *v, const char *startup_id) {
     }
 }
 
+static GtkNativeDialog *g_dialog; /* the open file dialog: the app waits in it */
+
+/* The log-out. It is no question, so the core saves what is running and ends; but not while a dialog waits for a person */
 static gboolean lede_on_terminate(gpointer data) {
     (void)data;
-    if (g_queues) lede_internal_push_tray_cmd(g_queues, LEDE_TRAY_CMD_QUIT); /* a running dictation is saved first */
+    if (g_queues) lede_internal_push_tray_cmd(g_queues, LEDE_TRAY_CMD_END);
+    if (g_dialog) G.g_signal_emit_by_name(g_dialog, "response", GTK_RESPONSE_CANCEL);
     lede_linux_wake();
     return G_SOURCE_CONTINUE;
 }
@@ -982,6 +986,13 @@ static GtkFileChooserNative *lede_dialog(const char *title, GtkFileChooserAction
     return G.gtk_file_chooser_native_new(title, parent, action, accept, "_Cancel");
 }
 
+static bool lede_ask(GtkFileChooserNative *dialog) {
+    g_dialog = (GtkNativeDialog *)dialog;
+    bool yes = G.gtk_native_dialog_run(g_dialog) == GTK_RESPONSE_ACCEPT;
+    g_dialog = NULL;
+    return yes;
+}
+
 /* `patterns`: "*.wav\n*.mp3", or "". The answer is for lede_linux_free; NULL when the person chose nothing. */
 char **lede_linux_choose_files(const char *patterns, int32_t many) {
     if (lede_linux_gtk_ready() != LEDE_UI_READY) return NULL;
@@ -997,7 +1008,7 @@ char **lede_linux_choose_files(const char *patterns, int32_t many) {
         G.gtk_file_chooser_add_filter(chooser, filter);
     }
     char **paths = NULL;
-    if (G.gtk_native_dialog_run((GtkNativeDialog *)dialog) == GTK_RESPONSE_ACCEPT) {
+    if (lede_ask(dialog)) {
         GSList *files = G.gtk_file_chooser_get_filenames(chooser);
         guint n = G.g_slist_length(files), at = 0;
         paths = G.g_malloc0((n + 1) * sizeof(char *));
@@ -1015,7 +1026,7 @@ char **lede_linux_choose_save(const char *name) {
     G.gtk_file_chooser_set_do_overwrite_confirmation(chooser, TRUE);
     G.gtk_file_chooser_set_current_name(chooser, name);
     char **paths = NULL;
-    if (G.gtk_native_dialog_run((GtkNativeDialog *)dialog) == GTK_RESPONSE_ACCEPT) {
+    if (lede_ask(dialog)) {
         paths = G.g_malloc0(2 * sizeof(char *));
         paths[0] = G.gtk_file_chooser_get_filename(chooser);
     }
