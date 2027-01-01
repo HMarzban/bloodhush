@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>app.bloodhush.desktop</id>
+  <name>Bloodhush</name>
+  <summary>Dictate into any app, without the cloud</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <developer id="app.bloodhush">
+    <name>The Bloodhush authors</name>
+  </developer>
+  <description>
+    <p>Bloodhush turns speech into text on your own computer. Start it, speak, stop, and the text goes to the app you were writing in, or to the clipboard.</p>
+    <ul>
+      <li>Your voice and your texts never leave the computer. No account.</li>
+      <li>Languages are downloaded one by one. After that it works without a network.</li>
+      <li>It also turns recordings into text.</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">app.bloodhush.desktop.desktop</launchable>
+  <icon type="stock">app.bloodhush.desktop</icon>
+  <provides>
+    <binary>bloodhush</binary>
+  </provides>
+  <url type="homepage">https://hmarzban.github.io/bloodhush/</url>
+  <url type="bugtracker">https://github.com/HMarzban/bloodhush/issues</url>
+  <url type="vcs-browser">https://github.com/HMarzban/bloodhush</url>
+  <categories>
+    <category>Utility</category>
+    <category>Accessibility</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

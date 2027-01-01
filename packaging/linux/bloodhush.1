@@ -1,0 +1,33 @@
+.TH BLOODHUSH 1 "@DATE@" "bloodhush @VERSION@" "User Commands"
+.SH NAME
+bloodhush \- voice dictation that stays on this computer
+.SH SYNOPSIS
+.B bloodhush
+[\fIOPTION\fR]
+.SH DESCRIPTION
+Without an option, opens the app. When it already runs, its window comes back.
+.SH OPTIONS
+.TP
+.B \-\-toggle
+Start dictating, or stop and insert the text. Meant for a keyboard shortcut of the desktop.
+.TP
+.B \-\-quit
+End the running app.
+.TP
+.BI \-\-transcribe " FILE"
+Turn a recording into text. Needs no desktop.
+.TP
+.BI \-\-download\-model " LANGUAGE"
+Download a language.
+.TP
+.B \-\-doctor
+Say what works on this computer and what does not.
+.TP
+.B \-\-help
+List every option.
+.SH FILES
+.TP
+.I ~/.local/share/app.bloodhush.desktop
+Settings, languages and history. Under
+.B XDG_DATA_HOME
+if it is set. Removing the app leaves this folder.

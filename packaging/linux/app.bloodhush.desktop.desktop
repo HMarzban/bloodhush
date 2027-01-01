@@ -1,0 +1,24 @@
+[Desktop Entry]
+Version=1.5
+Type=Application
+Name=Bloodhush
+GenericName=Voice Dictation
+Comment=Speak, and the text lands at the cursor. Nothing leaves this computer.
+Exec=@EXEC@
+TryExec=@TRYEXEC@
+Icon=app.bloodhush.desktop
+Terminal=false
+Categories=Utility;Accessibility;
+Keywords=dictation;dictate;speech;voice;text;transcribe;transcription;microphone;offline;
+StartupNotify=true
+StartupWMClass=app.bloodhush.desktop
+SingleMainWindow=true
+Actions=toggle;quit;
+
+[Desktop Action toggle]
+Name=Start / Stop Dictation
+Exec=@EXEC@ --toggle
+
+[Desktop Action quit]
+Name=Quit
+Exec=@EXEC@ --quit

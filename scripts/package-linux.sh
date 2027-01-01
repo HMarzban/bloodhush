@@ -1,173 +1,122 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Package Bloodhush for Linux x86_64:
-#   - out/bloodhush-linux-x86_64.tar.gz containing:
-#       bloodhush-linux-x86_64/bloodhush           (native Blood executable)
-#       bloodhush-linux-x86_64/ui/**          (zero-build Studio + HUD UI assets)
-#       bloodhush-linux-x86_64/bloodhush.desktop   (XDG desktop launcher template)
-#       bloodhush-linux-x86_64/install.sh     (user-local installer to ~/.local, zero sudo)
-#       bloodhush-linux-x86_64/README.txt     (quick-start instructions)
-#   - out/SHA256SUMS.txt
+# Packages out/bloodhush for the computer it was built on (x86_64 or aarch64):
+#   out/bloodhush-linux-<arch>.deb       for Ubuntu and Debian, brings what the app needs
+#   out/bloodhush-linux-<arch>.tar.gz    for the rest: install.sh, for one user, without sudo
+#   out/SHA256SUMS.txt
+# Needs only what Ubuntu always has: bash, sed, tar, gzip, dpkg-deb, and readelf (binutils).
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-OUT_DIR="${ROOT_DIR}/out"
-BIN_PATH="${OUT_DIR}/bloodhush"
-UI_SRC="${ROOT_DIR}/ui"
-ARCH="${TARGET_ARCH:-x86_64}"
-PKG_NAME="bloodhush-linux-${ARCH}"
-TAR_NAME="${PKG_NAME}.tar.gz"
-TAR_PATH="${OUT_DIR}/${TAR_NAME}"
-SUMS_PATH="${OUT_DIR}/SHA256SUMS.txt"
-
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+OUT="${ROOT}/out"
+BIN="${OUT}/bloodhush"
+SRC="${ROOT}/packaging/linux"
+ID="app.bloodhush.desktop"
+MAINTAINER="HMarzban <20157508+HMarzban@users.noreply.github.com>"
 export PATH="${HOME}/.blood/bin:${PATH}"
 
-VERSION="${LEDE_VERSION:-$(sed -n 's/^pub const LEDE_VERSION: str = "\([^"]*\)"/\1/p' "${ROOT_DIR}/packages/lede_app/src/main.blood" | head -n 1)}"
-VERSION="${VERSION:-1.0.0}"
+fail() { echo "[package-linux] ERROR: $*" >&2; exit 1; }
 
-mkdir -p "${OUT_DIR}"
-
-if [[ ! -x "${BIN_PATH}" || "${REBUILD:-0}" == "1" ]]; then
-  echo "[package-linux] Building native Blood executable (${BIN_PATH})..."
-  (cd "${ROOT_DIR}" && blood build lede_app.main -o "${BIN_PATH}")
+if [[ ! -x "${BIN}" || "${REBUILD:-0}" == "1" ]]; then
+  mkdir -p "${OUT}"
+  (cd "${ROOT}" && blood build lede_app.main -o "${BIN}")
 fi
+[[ -f "${ROOT}/ui/index.html" && -f "${ROOT}/ui/hud.html" ]] || fail "the pages are missing in ${ROOT}/ui"
 
-if [[ ! -x "${BIN_PATH}" ]]; then
-  echo "[package-linux] ERROR: executable not found at ${BIN_PATH}" >&2
-  exit 1
-fi
+# The program knows best what it was built for
+case "$(readelf -h "${BIN}" | sed -n 's/^ *Machine: *//p')" in
+  *X86-64*) ARCH=x86_64 DEB_ARCH=amd64 ;;
+  *AArch64*) ARCH=aarch64 DEB_ARCH=arm64 ;;
+  *) fail "${BIN} is for an unknown kind of computer" ;;
+esac
+VERSION="$(sed -n 's/^pub const LEDE_VERSION: str = "\([^"]*\)".*/\1/p' "${ROOT}/packages/lede_app/src/main.blood" | head -n 1)"
+[[ -n "${VERSION}" ]] || fail "no version in main.blood"
+DEB_VERSION="${VERSION/-/\~}" # 1.1.0~rc1 comes before 1.1.0
+GLIBC="$(readelf -W --dyn-syms "${BIN}" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1 | cut -d_ -f2)"
+export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "${ROOT}" log -1 --format=%ct 2>/dev/null || date +%s)}"
+DATE="$(date -u -d "@${SOURCE_DATE_EPOCH}" +%F)"
+NAME="bloodhush-linux-${ARCH}"
+echo "[package-linux] ${NAME}, version ${VERSION}, needs glibc ${GLIBC}"
 
-if [[ ! -f "${UI_SRC}/index.html" || ! -f "${UI_SRC}/hud.html" ]]; then
-  echo "[package-linux] ERROR: UI assets missing under ${UI_SRC}" >&2
-  exit 1
-fi
+STAGE="$(mktemp -d)"
+trap 'rm -rf "${STAGE}"' EXIT
+umask 022
 
-STAGE_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/bloodhush-linux.XXXXXX")"
-cleanup() {
-  rm -rf "${STAGE_ROOT}"
+fill() { # template target
+  sed -e "s|@VERSION@|${VERSION}|g" -e "s|@DATE@|${DATE}|g" -e "s|@ARCH@|${ARCH}|g" -e "s|@GLIBC@|${GLIBC}|g" "$1" > "$2"
 }
-trap cleanup EXIT
+copy_ui() {
+  cp -R "${ROOT}/ui" "$1"
+  rm -f "$1/CHANGELOG.md"
+  find "$1" -name '.*' -type f -delete
+  find "$1" -type d -exec chmod 755 {} +
+  find "$1" -type f -exec chmod 644 {} +
+}
+icons() { # prints "size file"
+  local f
+  for f in "${ROOT}"/packaging/icons/icon-*.png "${SRC}"/icons/icon-*.png; do
+    local size="${f##*icon-}"; size="${size%.png}"
+    if (( size <= 512 )); then echo "${size} ${f}"; fi
+  done
+}
 
-PKG_DIR="${STAGE_ROOT}/${PKG_NAME}"
-mkdir -p "${PKG_DIR}/ui"
+# ---- .tar.gz ----
+TAR="${STAGE}/${NAME}"
+mkdir -p "${TAR}/icons"
+install -m755 "${BIN}" "${TAR}/bloodhush"
+install -m755 "${SRC}/install.sh" "${TAR}/install.sh"
+install -m644 "${SRC}/${ID}.desktop" "${ROOT}/LICENSE" "${ROOT}/NOTICE" "${ROOT}/packaging/THIRD-PARTY-LICENSES.txt" "${TAR}/"
+fill "${SRC}/README.txt" "${TAR}/README.txt"
+copy_ui "${TAR}/ui"
+icons | while read -r size file; do install -m644 "${file}" "${TAR}/icons/${size}.png"; done
+tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@${SOURCE_DATE_EPOCH}" -C "${STAGE}" -cf - "${NAME}" | gzip -9n > "${OUT}/${NAME}.tar.gz"
 
-echo "[package-linux] Staging ${PKG_NAME} (v${VERSION})..."
-install -m 0755 "${BIN_PATH}" "${PKG_DIR}/bloodhush"
-cp -R "${UI_SRC}/." "${PKG_DIR}/ui/"
-rm -f "${PKG_DIR}/ui/CHANGELOG.md"
-find "${PKG_DIR}/ui" -name '.DS_Store' -delete
-cp "${ROOT_DIR}/LICENSE" "${ROOT_DIR}/NOTICE" "${ROOT_DIR}/packaging/THIRD-PARTY-LICENSES.txt" "${PKG_DIR}/"
+# ---- .deb ----
+DEB="${STAGE}/deb"
+LIB="${DEB}/usr/lib/bloodhush"
+DOC="${DEB}/usr/share/doc/bloodhush"
+mkdir -p "${DEB}/DEBIAN" "${LIB}" "${DEB}/usr/bin" "${DOC}" "${DEB}/usr/share/applications" "${DEB}/usr/share/metainfo" "${DEB}/usr/share/man/man1"
+install -m755 "${BIN}" "${LIB}/bloodhush"
+copy_ui "${LIB}/ui"
+ln -s ../lib/bloodhush/bloodhush "${DEB}/usr/bin/bloodhush" # the program finds its pages beside the real file
+sed -e "s|@EXEC@|/usr/bin/bloodhush|g" -e "s|@TRYEXEC@|/usr/bin/bloodhush|g" "${SRC}/${ID}.desktop" > "${DEB}/usr/share/applications/${ID}.desktop"
+fill "${SRC}/${ID}.metainfo.xml" "${DEB}/usr/share/metainfo/${ID}.metainfo.xml"
+fill "${SRC}/bloodhush.1" "${STAGE}/bloodhush.1"
+gzip -9nc "${STAGE}/bloodhush.1" > "${DEB}/usr/share/man/man1/bloodhush.1.gz"
+icons | while read -r size file; do install -Dm644 "${file}" "${DEB}/usr/share/icons/hicolor/${size}x${size}/apps/${ID}.png"; done
+{
+  cat "${ROOT}/NOTICE"
+  echo
+  echo "On Debian systems, the Apache License 2.0 is in /usr/share/common-licenses/Apache-2.0"
+  echo "What the program is built from, with its licences: THIRD-PARTY.gz in this folder"
+} > "${DOC}/copyright"
+gzip -9nc "${ROOT}/packaging/THIRD-PARTY-LICENSES.txt" > "${DOC}/THIRD-PARTY.gz"
+{
+  echo "bloodhush (${DEB_VERSION}) stable; urgency=medium"
+  echo
+  echo "  * What is new: https://github.com/HMarzban/bloodhush/blob/main/CHANGELOG.md"
+  echo
+  echo " -- ${MAINTAINER}  $(LC_ALL=C date -u -R -d "@${SOURCE_DATE_EPOCH}")"
+} | gzip -9n > "${DOC}/changelog.gz"
 
-cat > "${PKG_DIR}/bloodhush.desktop" <<'EOF'
-[Desktop Entry]
-Version=1.5
-Type=Application
-Name=Bloodhush
-GenericName=Offline Voice Dictation
-Comment=Private on-device voice dictation and transcription powered by TinyASR
-Exec=__LEDE_BIN__
-Terminal=false
-Categories=AudioVideo;Audio;Utility;Office;
-Keywords=dictation;transcription;speech;voice;asr;offline;
-StartupNotify=true
-StartupWMClass=app.bloodhush.desktop
+cat > "${DEB}/DEBIAN/control" <<EOF
+Package: bloodhush
+Version: ${DEB_VERSION}
+Architecture: ${DEB_ARCH}
+Maintainer: ${MAINTAINER}
+Installed-Size: $(du -sk --exclude=DEBIAN "${DEB}" | cut -f1)
+Depends: libc6 (>= ${GLIBC}), libgcc-s1, libasound2t64 | libasound2, libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0
+Recommends: pipewire-alsa | libasound2-plugins, xdg-desktop-portal
+Section: utils
+Priority: optional
+Homepage: https://hmarzban.github.io/bloodhush/
+Description: voice dictation that stays on this computer
+ Bloodhush turns speech into text without a network. Speak, and the text goes
+ to the app you were writing in, or to the clipboard. It also turns recordings
+ into text. Languages are downloaded one by one, and no account is needed.
 EOF
+(cd "${DEB}" && find usr -type f -print0 | sort -z | xargs -0 md5sum > DEBIAN/md5sums)
+# xz: dpkg of Debian 11 and older tools cannot read the zstd that Ubuntu would take
+dpkg-deb --root-owner-group -Zxz --build "${DEB}" "${OUT}/${NAME}.deb" >/dev/null
 
-cat > "${PKG_DIR}/install.sh" <<'EOF'
-#!/usr/bin/env bash
-set -euo pipefail
-
-# User-local installer for Bloodhush (no root/sudo required).
-# Installs binary + UI assets into ~/.local/share/bloodhush, symlink into ~/.local/bin/bloodhush,
-# and desktop entry into ~/.local/share/applications/bloodhush.desktop.
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-XDG_DATA_HOME="${XDG_DATA_HOME:-${HOME}/.local/share}"
-INSTALL_DIR="${XDG_DATA_HOME}/bloodhush"
-BIN_DIR="${HOME}/.local/bin"
-APPS_DIR="${XDG_DATA_HOME}/applications"
-
-if [[ "${1:-}" == "--uninstall" ]]; then
-  rm -rf "${INSTALL_DIR}"
-  rm -f "${BIN_DIR}/bloodhush" "${APPS_DIR}/bloodhush.desktop"
-  if command -v update-desktop-database >/dev/null 2>&1; then
-    update-desktop-database "${APPS_DIR}" >/dev/null 2>&1 || true
-  fi
-  echo "Bloodhush uninstalled from ${INSTALL_DIR}"
-  exit 0
-fi
-
-mkdir -p "${INSTALL_DIR}" "${BIN_DIR}" "${APPS_DIR}"
-rm -rf "${INSTALL_DIR}/ui"
-install -m 0755 "${SCRIPT_DIR}/bloodhush" "${INSTALL_DIR}/bloodhush"
-cp -R "${SCRIPT_DIR}/ui" "${INSTALL_DIR}/ui"
-ln -sfn "${INSTALL_DIR}/bloodhush" "${BIN_DIR}/bloodhush"
-
-sed "s|__LEDE_BIN__|${INSTALL_DIR}/bloodhush|g" "${SCRIPT_DIR}/bloodhush.desktop" > "${APPS_DIR}/bloodhush.desktop"
-chmod 0644 "${APPS_DIR}/bloodhush.desktop"
-
-if command -v update-desktop-database >/dev/null 2>&1; then
-  update-desktop-database "${APPS_DIR}" >/dev/null 2>&1 || true
-fi
-
-echo "Installed Bloodhush to ${INSTALL_DIR}"
-echo "  Launcher: ${BIN_DIR}/bloodhush"
-echo "  Desktop:  ${APPS_DIR}/bloodhush.desktop"
-echo "Ensure ${BIN_DIR} is on your PATH, or launch Bloodhush from your application menu."
-EOF
-chmod 0755 "${PKG_DIR}/install.sh"
-
-cat > "${PKG_DIR}/README.txt" <<EOF
-Bloodhush ${VERSION} — Linux (${ARCH})
-Say it out loud. It stays here. 100% offline speech-to-text powered by TinyASR v10.
-
-What you need
--------------
-glibc 2.39: Ubuntu 24.04, Debian 13 or newer. libasound2 (libasound2t64 on Ubuntu).
-xclip (X11) or wl-clipboard (Wayland), so that the text is copied for you.
-
-How it works
-------------
-Bloodhush opens in your browser. Press Dictate, speak, press Stop, then paste.
-No key works in other apps yet. Closing the page leaves the app running:
-start it again to get the page back, or press Quit in the page.
-
-Quick Start (Zero Install)
---------------------------
-Run directly from this extracted folder (UI assets in ./ui are auto-discovered):
-  ./bloodhush
-
-User-Local Install (No sudo)
-----------------------------
-Install to ~/.local/share/bloodhush, ~/.local/bin/bloodhush, and your desktop launcher menu:
-  ./install.sh
-
-To uninstall:
-  ./install.sh --uninstall
-
-CLI Commands
-------------
-  ./bloodhush --self-test
-  ./bloodhush --download-model all-core
-  ./bloodhush --transcribe recording.wav --lang auto --format md
-  ./bloodhush --ui-server --port 0
-  ./bloodhush --help
-EOF
-
-echo "[package-linux] Creating ${TAR_PATH}..."
-rm -f "${TAR_PATH}"
-tar -czf "${TAR_PATH}" -C "${STAGE_ROOT}" "${PKG_NAME}"
-
-echo "[package-linux] Writing ${SUMS_PATH}..."
-(
-  cd "${OUT_DIR}"
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "${TAR_NAME}" > "$(basename "${SUMS_PATH}")"
-  else
-    shasum -a 256 "${TAR_NAME}" > "$(basename "${SUMS_PATH}")"
-  fi
-)
-
-echo "[package-linux] Done:"
-ls -lh "${TAR_PATH}" "${SUMS_PATH}"
-cat "${SUMS_PATH}"
+(cd "${OUT}" && sha256sum "${NAME}.deb" "${NAME}.tar.gz" > SHA256SUMS.txt && cat SHA256SUMS.txt && ls -l "${NAME}".*)
