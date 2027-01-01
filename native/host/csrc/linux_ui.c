@@ -23,7 +23,7 @@
 
 /* In src/platform/linux/ui.rs */
 bool lede_internal_ui_file(const char *ui_dir, const char *uri, char *path_out, size_t path_len, const char **mime_out);
-char *lede_internal_drop_script(const char *uri_list, size_t len); /* NULL: no recording among them */
+char *lede_internal_drop_script(const char *uri_list, size_t len); /* NULL: none of them is a local file */
 void lede_internal_free(char *text);
 void lede_internal_studio_closed(void);
 /* The theme and colour of the Studio's page, "light rgb(245, 245, 247)", kept from one start to the next */
@@ -525,10 +525,10 @@ static void lede_make_page(LedeView *v, const char *extra) {
     G.g_signal_connect_data(v->page, "web-process-terminated", G_CALLBACK(lede_on_crash), v, NULL, (GConnectFlags)0);
 }
 
-/* ---- Dropped recordings: the page gets their real paths, which WebKit would hide from it ---- */
+/* ---- Dropped files: the page gets their real paths, which WebKit would hide from it ---- */
 static struct {
     GdkDragContext *context; /* the drag that was asked for its files */
-    char *script;            /* what the page is told when they are dropped; NULL when there is no recording among them */
+    char *script;            /* what the page is told when they are dropped; NULL when none of them is a local file */
     bool answered;
     guint forget;
 } g_drag;

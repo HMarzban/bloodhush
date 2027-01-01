@@ -198,47 +198,27 @@ static void lede_post_wake_event_main(void *unused) {
 }
 @end
 
-/* ---- Studio WKWebView subclass forwarding real dropped audio file paths to JS ---- */
+/* ---- Studio WKWebView subclass forwarding real dropped file paths to JS ---- */
 @interface LedeStudioWebView : WKWebView
 @end
 
-static NSSet<NSString *> *lede_supported_media_exts_set(void) {
-    const char *csv = lede_internal_supported_media_exts_csv();
-    NSMutableSet<NSString *> *exts = [NSMutableSet set];
-    if (csv && csv[0] != '\0') {
-        NSString *s = [NSString stringWithUTF8String:csv];
-        for (NSString *part in [s componentsSeparatedByString:@","]) {
-            NSString *trimmed = [[part stringByTrimmingCharactersInSet:
-                [NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
-            if (trimmed.length > 0) {
-                [exts addObject:trimmed];
-            }
-        }
-    }
-    return exts;
-}
-
-static NSArray<NSString *> *lede_extract_dropped_audio_paths(id<NSDraggingInfo> sender) {
+static NSArray<NSString *> *lede_dropped_paths(id<NSDraggingInfo> sender) {
     NSPasteboard *pb = [sender draggingPasteboard];
     if (!pb) return @[];
     NSDictionary *opts = @{ NSPasteboardURLReadingFileURLsOnlyKey: @YES };
     NSArray<NSURL *> *urls = [pb readObjectsForClasses:@[[NSURL class]] options:opts];
     if (!urls || urls.count == 0) return @[];
-    NSSet<NSString *> *exts = lede_supported_media_exts_set();
+    /* The page says which of them it cannot read */
     NSMutableArray<NSString *> *paths = [NSMutableArray array];
     for (NSURL *u in urls) {
-        if (!u.isFileURL || !u.path) continue;
-        NSString *ext = [[u.path pathExtension] lowercaseString];
-        if (ext && [exts containsObject:ext]) {
-            [paths addObject:u.path];
-        }
+        if (u.isFileURL && u.path) [paths addObject:u.path];
     }
     return paths;
 }
 
 @implementation LedeStudioWebView
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
-    NSArray<NSString *> *paths = lede_extract_dropped_audio_paths(sender);
+    NSArray<NSString *> *paths = lede_dropped_paths(sender);
     if (paths.count > 0) {
         [self evaluateJavaScript:@"document.getElementById('file-dropzone')?.classList.add('is-dragover');"
                completionHandler:nil];
@@ -254,7 +234,7 @@ static NSArray<NSString *> *lede_extract_dropped_audio_paths(id<NSDraggingInfo> 
 }
 
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
-    NSArray<NSString *> *paths = lede_extract_dropped_audio_paths(sender);
+    NSArray<NSString *> *paths = lede_dropped_paths(sender);
     if (paths.count > 0) {
         [self evaluateJavaScript:@"document.getElementById('file-dropzone')?.classList.remove('is-dragover');"
                completionHandler:nil];

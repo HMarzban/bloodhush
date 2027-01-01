@@ -137,9 +137,8 @@ fn supported_exts() -> Vec<String> {
     csv.unwrap_or("").split(',').map(|e| e.trim().to_ascii_lowercase()).filter(|e| !e.is_empty()).collect()
 }
 
-/// The recordings in a `text/uri-list` (RFC 2483): local files whose extension the engine reads.
-fn dropped_recordings(uri_list: &str) -> Vec<String> {
-    let exts = supported_exts();
+/// The local files and folders in a `text/uri-list` (RFC 2483). The page says which of them it cannot read.
+fn dropped_files(uri_list: &str) -> Vec<String> {
     uri_list
         .lines()
         .map(str::trim)
@@ -150,10 +149,6 @@ fn dropped_recordings(uri_list: &str) -> Vec<String> {
             String::from_utf8(percent_decoded(path)?).ok()
         })
         .filter(|path| !path.contains('\0'))
-        .filter(|path| {
-            let ext = Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-            exts.contains(&ext)
-        })
         .collect()
 }
 
@@ -169,14 +164,14 @@ fn json_list(items: &[String]) -> String {
     json
 }
 
-/// What the page is told when these files are dropped, or NULL when there is no recording among them.
+/// What the page is told when these files are dropped, or NULL when none of them is on this computer.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn lede_internal_drop_script(uri_list: *const c_char, len: usize) -> *mut c_char {
     if uri_list.is_null() {
         return core::ptr::null_mut();
     }
     let bytes = unsafe { core::slice::from_raw_parts(uri_list as *const u8, len) };
-    let paths = dropped_recordings(&String::from_utf8_lossy(bytes));
+    let paths = dropped_files(&String::from_utf8_lossy(bytes));
     if paths.is_empty() {
         return core::ptr::null_mut();
     }
@@ -506,11 +501,11 @@ mod tests {
     }
 
     #[test]
-    fn a_drop_gives_the_paths_of_recordings_only() {
+    fn a_drop_gives_the_paths_of_local_files() {
         let list = "# from the file manager\r\nfile:///home/me/My%20talk.WAV\r\nfile:///home/me/notes.txt\r\n\
                     https://example.org/a.wav\r\nfile://localhost/tmp/%D8%B3.wav\r\nfile:///tmp/%zz.wav\r\n";
-        assert_eq!(dropped_recordings(list), ["/home/me/My talk.WAV", "/tmp/س.wav"]);
-        let none = b"file:///home/me/notes.txt\r\n";
+        assert_eq!(dropped_files(list), ["/home/me/My talk.WAV", "/home/me/notes.txt", "/tmp/س.wav"]);
+        let none = b"https://example.org/a.wav\r\n";
         assert!(unsafe { lede_internal_drop_script(none.as_ptr().cast(), none.len()) }.is_null());
         let tricky = b"file:///tmp/a'%22%5C%0A.wav";
         let script = unsafe { lede_internal_drop_script(tricky.as_ptr().cast(), tricky.len()) };

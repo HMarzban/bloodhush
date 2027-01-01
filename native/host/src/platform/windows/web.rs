@@ -81,8 +81,12 @@ const STUDIO_SCRIPT: &str = r"
     e.preventDefault();
     e.stopImmediatePropagation();
     zone(false);
-    const files = [...e.dataTransfer.files].filter((f) => exts.has(f.name.split('.').pop().toLowerCase()));
+    const all = [...e.dataTransfer.files];
+    const files = all.filter((f) => exts.has(f.name.split('.').pop().toLowerCase()));
     if (files.length) chrome.webview.postMessageWithAdditionalObjects('\u0001drop', files);
+    // The page says that it cannot read the others: their names are enough for that
+    const paths = all.filter((f) => !files.includes(f)).map((f) => f.name);
+    if (paths.length) dispatchEvent(new CustomEvent('bloodhush-native-file-drop', { detail: { paths } }));
   }, true);
 })();
 ";
