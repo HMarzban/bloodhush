@@ -162,8 +162,68 @@ jobs:
           print(f"doctor --plain ASCII check passed ({len(raw)} bytes)")
           PY
 
+  linux-build:
+    name: Linux x64, built on Ubuntu 22.04
+    runs-on: ubuntu-24.04
+    container: ubuntu:22.04
+    env:
+      # Blood 0.0.28 needs clang 16 or newer, and Ubuntu 22.04 has 14
+      BLOOD_CC: /usr/bin/clang-18
+      BLOOD_CPU: generic # as in linux-x64: this is the build that people get
+      DEBIAN_FRONTEND: noninteractive
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install the toolchain
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates curl git gcc libc6-dev binutils pkg-config python3 xz-utils \
+            libasound2-dev libwebkit2gtk-4.1-dev
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/trusted.gpg.d/llvm.asc
+          echo "deb http://apt.llvm.org/jammy/ llvm-toolchain-jammy-18 main" > /etc/apt/sources.list.d/llvm.list
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends clang-18 lld-18
+
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust stable (>= 1.88)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | BLOOD_VERSION="${BLOOD_VERSION}" sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Build
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          mkdir -p out
+          ./scripts/stage-native.sh
+          blood build lede_app.main -o out/bloodhush
+
+      - name: Package
+        run: |
+          ./scripts/package-linux.sh
+          (cd out && sha256sum -c SHA256SUMS.txt)
+          needs="$(readelf -W --dyn-syms out/bloodhush | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)"
+          echo "needs ${needs}"
+          test "$(printf '%s\n' "${needs}" GLIBC_2.35 | sort -V | tail -n 1)" = GLIBC_2.35
+
+      - name: Keep the packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-linux-x86_64
+          path: |
+            out/bloodhush-linux-x86_64.deb
+            out/bloodhush-linux-x86_64.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
   linux-x64:
     name: Linux x64
+    needs: linux-build
     runs-on: ubuntu-24.04
     env:
       BLOOD_CPU: generic # Blood's default needs AVX2: on an older or cheaper processor the app would end before it starts
@@ -218,11 +278,12 @@ jobs:
             exit 1
           fi
 
-      - name: Package
+      - name: Take the packages
         id: package
-        run: |
-          ./scripts/package-linux.sh
-          (cd out && sha256sum -c SHA256SUMS.txt)
+        uses: actions/download-artifact@v8
+        with:
+          name: release-linux-x86_64
+          path: out
 
       # From here on a step that fails does not hide what the next ones have to say
       - name: The .tar.gz, install, update and remove
@@ -239,29 +300,27 @@ jobs:
       - name: The installed app on a desktop of its own
         if: ${{ !cancelled() && steps.deb.outcome == 'success' }}
         run: |
-          bloodhush --download-model all-core --model-dir /tmp/models
+          bloodhush --download-model en-ru-uk --model-dir /tmp/models
           SMOKE_SHOTS="$PWD/out/shots" bash tests/linux/smoke.sh bloodhush /tmp/models
 
       - name: On processors without AVX and without AVX2
         if: ${{ !cancelled() && steps.deb.outcome == 'success' }}
         run: |
-          bloodhush --download-model all-core --model-dir /tmp/models > /dev/null
+          bloodhush --download-model en-ru-uk --model-dir /tmp/models > /dev/null
           for cpu in Nehalem IvyBridge; do
             echo "== $cpu"
             qemu-x86_64-static -cpu "$cpu" /usr/bin/bloodhush --self-test
             timeout 300 qemu-x86_64-static -cpu "$cpu" /usr/bin/bloodhush --transcribe tests/linux/clip.wav --model-dir /tmp/models --lang en
           done
 
-      - name: Keep the packages
+      - name: They start on Ubuntu 22.04 and Debian 12 too
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: release-linux-x86_64
-          path: |
-            out/bloodhush-linux-x86_64.deb
-            out/bloodhush-linux-x86_64.tar.gz
-          if-no-files-found: error
-          retention-days: 7
+        run: |
+          for system in ubuntu:22.04 debian:12; do
+            docker run --rm -v "$PWD/out:/out:ro" "$system" sh -c '
+              apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends /out/bloodhush-linux-x86_64.deb >/dev/null 2>&1 &&
+              bloodhush --version && bloodhush --self-test'
+          done
 
       - name: Keep the pictures
         if: ${{ !cancelled() }}
