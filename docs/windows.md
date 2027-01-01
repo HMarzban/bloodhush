@@ -10,19 +10,22 @@ Bloodhush for Windows is an app with its own window, an icon beside the clock an
 
 ## Install
 
-1. Download `bloodhush-windows-x86_64-setup.exe` from the [latest release](https://github.com/HMarzban/bloodhush/releases/latest) and open it. It installs for your user only and asks for no administrator password.
-2. Windows shows **Windows protected your PC**. The app is not signed: a certificate costs money every year, and this project has none. To go on, choose **More info**, then **Run anyway**.
-3. To be sure that the file is the one from the release, compare its checksum with `SHA256SUMS.txt`. In PowerShell:
+1. Download `bloodhush-windows-x86_64-setup.exe` from the [latest release](https://github.com/HMarzban/bloodhush/releases/latest).
+2. To be sure that the file is the one from the release, compare its checksum with `SHA256SUMS.txt`. In PowerShell:
 
    ```powershell
+   cd ~\Downloads
    Get-FileHash .\bloodhush-windows-x86_64-setup.exe
    ```
 
-Without an installer: download `bloodhush-windows-x86_64.zip`, right-click it, choose **Properties**, tick **Unblock**, unpack it and open `bloodhush.exe`. Keep the files together.
+3. Open the file. It installs for your user only and asks for no administrator password.
+4. Windows shows **Windows protected your PC**. The app is not signed: a certificate costs money every year, and this project has none. To go on, choose **More info**, then **Run anyway**.
+
+Without an installer: download `bloodhush-windows-x86_64.zip`, right-click it, choose **Properties**, tick **Unblock** and press **OK**. Unpack it and open the folder inside the folder. Windows hides the endings of file names, so you see two files named **bloodhush**: open the one with the Bloodhush icon. The other one is for the terminal. Keep the files together.
 
 ## Dictate
 
-1. Open **Languages** and download a language.
+1. At the first start, a setup in three steps opens. Download a language there, or later under **Languages**.
 2. Click into the app where the text should go.
 3. Hold the right **Ctrl** key, speak, and let go. Bloodhush types the text there.
 
@@ -53,4 +56,4 @@ Settings, languages and the history of your texts are in `%LOCALAPPDATA%\app.blo
 
 ## Remove
 
-Windows **Settings**, **Apps**, **Installed apps**, **Bloodhush**, **Uninstall**. It asks whether your texts, settings and languages should go too. If you used the zip, switch off **Launch at Login** in **Settings**, press **Quit** in the menu of the icon, and delete the folder, then the folder named under [Data](#data).
+Windows **Settings**, **Apps**, **Installed apps**, the **…** button beside **Bloodhush**, **Uninstall**. After you confirm, it asks whether your texts, settings and languages should go too. If you used the zip, switch off **Launch at Login** in **Settings**, press **Quit** in the menu of the icon, and delete the folder, then the folder named under [Data](#data).
