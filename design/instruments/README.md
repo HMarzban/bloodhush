@@ -77,7 +77,7 @@ What it says, in this order: the first screen, `work`, `tinyasr`, `languages`, `
 - `blood` (`kit/cords.js`) quotes four packages word for word, with file and line. Cords go from the `caps` line to what it declares. Write "declares" or "names", never "cannot": `host_ffi` calls foreign code, and `lede_app` has no `caps` line.
 - Red in a picture is ours, live, or failing. It never means "fine". A stamp in a sentence is always a link.
 - A tab never moves what stands below its band (from 641 px up). On a touch screen the captions say "tap".
-- For everybody: "hold still" stops all motion, the sheet of paper is remembered, what leaves the Mac is a real table, every tab names what it changes, a finger gets 40 px. A phone offers to send the page to the Mac instead of the file, and shows the head of a Blood function without its body. The `landing-manners` checks hold all of it.
+- For everybody: "hold still" stops all motion, the sheet of paper is remembered, what leaves the Mac is a real table, every tab names what it changes, a finger gets 40 px. A phone offers to send the page to the Mac instead of the file, and shows the head of a Blood function without its body. The `landing-manners` checks hold all of it. `landing-paper` holds the sheet of paper: the same ink after a reload, and every word at 4.5 to 1 or more.
 - `--name` is the red of the name. The stamp has its own (`--stamp`), light enough to read black letters on.
 - Figures come from `docs/benchmarks/results.json`. MB are decimal everywhere.
 

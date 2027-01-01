@@ -11,6 +11,10 @@
 - "This page on a phone" is no longer among the things nobody has tried.
 
 ### Fixed
+- On paper, the drawings keep their ink after a reload. Before, a page that remembered the paper drew them with the tones of the black sheet, too pale to see.
+- On paper, the tests that a tab does not ask for are dark. Before, they were lighter than the ones it asks for.
+- On paper, the areas in "beside the others" and the things in "written in blood" that are not connected have more ink.
+- A page that remembers the paper no longer starts with a black flash, and the browser's own bar turns with the sheet.
 - On a phone, what a tapped dot or ring says stands above the towers. Before, it stood below them, often off the screen.
 - On a phone, the press is less tall, so that Safari's bar hides less of its key.
 - An arrow no longer stands alone on the next line, and no line begins with a comma.

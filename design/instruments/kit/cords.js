@@ -156,7 +156,7 @@
 .cd-things{grid-column:2;grid-row:1/3;display:grid;gap:24px}
 .cd-things figure{margin:0;text-align:center}.cd-things canvas,.cd-plug canvas{width:100%;display:block;image-rendering:pixelated;transition:opacity var(--move) steps(4)}
 .cd-things figcaption{margin-top:8px;font-size:var(--fs-small);line-height:1.45;color:var(--dark)}.cd-things i{font-style:normal}.cd-act{white-space:nowrap;flex:none}.cd-things figcaption b{display:block;color:var(--dark);transition:color var(--move) steps(4)}
-.cd-things [data-on] figcaption b{color:var(--white)}.cd-things figure:not([data-on]) canvas{opacity:.36}
+.cd-things [data-on] figcaption b{color:var(--white)}.cd-things figure:not([data-on]) canvas{opacity:.36}:root[data-theme=paper] .cd-things figure:not([data-on]) canvas{opacity:.55}
 .cd-wire{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none;fill:none;stroke-linecap:round;stroke-linejoin:round}
 .cd-wire .cord{stroke:var(--red);stroke-width:2}.cd-wire .loose{stroke:var(--r1)}
 .cd-wire .tip{fill:var(--red)}.cd-wire .tip.loose{fill:var(--r1);stroke:none}

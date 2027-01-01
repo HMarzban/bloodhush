@@ -5,6 +5,7 @@
   const $ = (id) => document.getElementById(id), { clamp, lerp, hash, ease, calm } = Ink, MIB = 2 ** 20;
   for (const n of document.querySelectorAll("[data-still]")) n.remove(); // the words for readers without scripts. the live pieces say the same
   try { if (localStorage.getItem("sheet") === "paper") Frames.turn("paper"); } catch { /* starts on black */ }
+  Frames.on((to) => { document.querySelector("meta[name=theme-color]").content = to === "paper" ? "#f4f2ec" : "#0a0a0a"; }); // the browser's own bar turns too
   Frames.sheet($("sheet"));
   $("still").onclick = (e) => { const on = !calm.matches; calm.hold(on); e.target.textContent = on ? "let it move" : "hold still"; e.target.setAttribute("aria-pressed", on); }; if (calm.matches) $("still").hidden = true;
 

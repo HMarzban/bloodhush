@@ -40,7 +40,7 @@
     const box = el0("div", "bs-draw out-apple", `<div class="bs-field"><div class="bs-pic"><canvas aria-hidden="true"></canvas><svg aria-hidden="true"></svg></div><ul class="bs-names"></ul></div><p class="bs-note" aria-live="polite"></p>`); let areas = [], leads = [], shown = 0;
     // the biggest first, every smaller one a little denser on top of it. light comes from the top left, as everywhere on this page
     body.append(box); const pic = Ink.screen(box.querySelector("canvas"), { dot: 1, live: false, height: (w) => Math.round(w / SHAPE), draw(p) {
-      areas.slice(0, shown).forEach((a, n) => { const top = p.h - a.h, hot = a.id === on, base = a.ours ? 0.74 : [0.12, 0.25, 0.4, 0.58][n] + (hot ? 0.14 : 0);
+      areas.slice(0, shown).forEach((a, n) => { const top = p.h - a.h, hot = a.id === on, base = a.ours ? 0.74 : (p.paper ? [0.2, 0.38, 0.56, 0.76] : [0.12, 0.25, 0.4, 0.58])[n] + (hot ? 0.14 : 0); // ink on paper needs more of it than light on black
         for (let y = 0; y < a.h; y++) for (let x = 0; x < a.w; x++) {
           p.cut(x, top + y); const edge = !y || x === a.w - 1 || !x || y === a.h - 1; if (edge) { p.dotAt(x, top + y, a.ours || hot ? 3 : 2, a.ours ? "r" : "w"); continue; }
           const inside = x < a.w * a.solid && a.h - y <= a.h * a.solid, fall = 1.1 - 0.22 * (x / a.w) - 0.24 * (y / a.h) + (grain(x * 0.02 + n * 9, y * 0.11) - 0.5) * 0.5;

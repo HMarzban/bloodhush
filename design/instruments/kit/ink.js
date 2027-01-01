@@ -16,8 +16,9 @@
   const calm = { get matches() { return held ?? wish.matches; }, addEventListener: (_, f) => told.push(f), hold(v) { held = v; told.forEach((f) => f()); } }; wish.addEventListener("change", () => held ?? told.forEach((f) => f()));
   const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   const pack = (hex) => { const v = parseInt(hex.slice(1), 16); return ((255 << 24) | ((v & 255) << 16) | (((v >> 8) & 255) << 8) | (v >> 16)) >>> 0; };
-  let tones, paper = false;
-  const readTones = () => { paper = document.documentElement.dataset.theme === "paper"; tones = { w: ["--w1", "--w2", "--w3"].map((n) => pack(css(n))), r: ["--r1", "--r2", "--r3"].map((n) => pack(css(n))) }; };
+  let tones, paper = false, sheet;
+  // asked before every picture: a page that remembers the paper turns to it after this file has run
+  const readTones = () => { const now = document.documentElement.dataset.theme || "dark"; if (now === sheet) return; sheet = now; paper = now === "paper"; tones = { w: ["--w1", "--w2", "--w3"].map((n) => pack(css(n))), r: ["--r1", "--r2", "--r3"].map((n) => pack(css(n))) }; };
 
   /**
    * A dithered picture. `draw(p, t, dt)` runs about 25 times a second, only while on screen.
@@ -75,7 +76,7 @@
       /** still specks in the air */
       dust(n = 40, seed = 1, tone = 2) { for (let i = 0; i < n; i++) p.dotAt(hash(i * 3 + seed) * p.w, hash(i * 7 + seed * 5) * p.h, hash(i + seed) > 0.7 ? 3 : tone); },
     };
-    const paint = (t, dt) => { if (!px) return; px.fill(0); draw(p, t, dt); g.putImageData(img, 0, 0); };
+    const paint = (t, dt) => { if (!px) return; readTones(); px.fill(0); draw(p, t, dt); g.putImageData(img, 0, 0); };
     const size = () => {
       const w = canvas.clientWidth;
       if (!w) return;
@@ -99,7 +100,7 @@
     new ResizeObserver(() => { if (canvas.clientWidth !== was) { was = canvas.clientWidth; size(); } }).observe(canvas.parentElement);
     new IntersectionObserver((e) => { seen = e.at(-1).isIntersecting; start(); }).observe(canvas);
     calm.addEventListener("change", start);
-    new MutationObserver(() => { readTones(); paint(last, 0); }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    new MutationObserver(() => paint(last, 0)).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     const at = (e) => { const b = canvas.getBoundingClientRect(); return { x: ((e.clientX - b.left) / b.width) * p.w, y: ((e.clientY - b.top) / b.height) * p.h }; };
     return { p, at, resize: size, redraw: () => paint(last, 0), get time() { return last; }, get cost() { return cost; } };
   }

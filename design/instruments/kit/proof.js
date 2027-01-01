@@ -328,12 +328,14 @@ window.Proof = (host) => {
   };
   const round = (cx, cy, r, f) => { const n = Math.ceil(r); for (let y = -n; y <= n; y++) for (let x = -n; x <= n; x++) { const d = Math.hypot(x, y); if (d <= r) f(Math.floor(cx) + x, Math.floor(cy) + y, x / r, y / r, d); } };
   const hole = (p, a, on) => round(a.x, a.y, geo.r + 0.4, (x, y, u, v, d) => {
+    if (p.paper && !on) return p.dotAt(x, y, d > geo.r - 0.6 && d <= geo.r + 0.2 ? 2 : 3); // what is not asked for sinks into the dark plate
     p.cut(x, y); const low = (u + v) * 0.7;
-    if (p.paper && a.state === 0) { if (d <= geo.r - 1.2) p.dotAt(x, y, on ? 3 : 1); return; } // on paper an empty hole is dark, with a light rim
+    if (p.paper && a.state === 0) { if (d <= geo.r - 1.2) p.dotAt(x, y, 3); return; } // on paper an empty hole is dark, with a light rim
     if (d > geo.r - 0.6) p.dotAt(x, y, on ? 3 : 1); else if (on && d > geo.r - 2.6 && low > 0.35 && !(y & 1)) p.dotAt(x, y, 2);
   });
-  const cross = (p, a, on) => { const n = Math.round(geo.r * 0.46); for (let i = -n; i <= n; i++) for (let k = 0; k < 2; k++) for (const s of [1, -1]) p.dotAt(Math.floor(a.x) + i * s + k, Math.floor(a.y) + i, on ? (i < 0 ? 3 : 2) : 1, on ? "r" : "w"); };
+  const cross = (p, a, on) => { const n = Math.round(geo.r * 0.46); for (let i = -n; i <= n; i++) for (let k = 0; k < 2; k++) for (const s of [1, -1]) p.dotAt(Math.floor(a.x) + i * s + k, Math.floor(a.y) + i, on ? (i < 0 ? 3 : 2) : p.paper ? 2 : 1, on ? "r" : "w"); };
   const bead = (p, a, on) => round(a.x, a.y, geo.r + 0.4, (x, y, u, v, d) => {
+    if (p.paper && !on) return p.dotAt(x, y, d <= geo.r - 0.6 && !(y & 1) && !(x & 1) ? 1 : 3);
     if (d > geo.r - 0.6) return p.cut(x, y);
     const up = Math.sqrt(Math.max(0, 1 - u * u - v * v)), light = clamp(-u * 0.5 - v * 0.58 + up * 0.62), shine = (u + 0.34) ** 2 + (v + 0.38) ** 2, thin = y & 1 ? 0.62 : 1;
     if (!on) { p.cut(x, y); if (!(y & 1) && !(x & 1)) p.dotAt(x, y, 1); return; }
