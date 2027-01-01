@@ -31,6 +31,7 @@ async function app(name, os, more) {
     nativeEarcons: false, permissions: none, shortcuts: keys(os === "windows"), keyLabel: "", history: [spoken], supportedMediaExtensions: ["wav"],
     ui: { preset: "glass-pill", theme: "dark", uiDirection: "ltr", earconsEnabled: true, hudShowLivePreview: true }, ...more,
   });
+  const held = []; // answers to methods named in `more.hold` wait until the test lets them go
   const answer = (method, params) => {
     calls.push({ method, params });
     if (method === "state.getSnapshot") return state;
@@ -42,7 +43,7 @@ async function app(name, os, more) {
     if (method === "dictation.start") return { sessionId: "s1" };
     return { ok: true };
   };
-  const open = async (path = "/index.html", size = { width: 1100, height: 760 }) => {
+  const open = async (path = "/index.html", size = { width: 1100, height: 760 }, lastTheme = "") => {
     const page = await (await browser.newContext({ viewport: size })).newPage();
     page.setDefaultTimeout(8000);
     page.on("pageerror", (e) => problems.push(e.message));
@@ -51,8 +52,20 @@ async function app(name, os, more) {
     await page.exposeBinding("toApp", (_, json) => {
       const { id, method, params } = JSON.parse(json);
       const result = answer(method, params || {});
-      page.evaluate((msg) => window.__LEDE_ON_MESSAGE__(msg), { jsonrpc: "2.0", id, result }).catch(() => {});
+      const send = () => page.evaluate((msg) => window.__LEDE_ON_MESSAGE__(msg), { jsonrpc: "2.0", id, result }).catch(() => {});
+      if (more.hold?.includes(method)) held.push(send);
+      else send();
     });
+    if (lastTheme) await page.addInitScript((theme) => {
+      // As the Linux window does it; from then on every theme the page takes is written down
+      const begin = () => {
+        document.documentElement.dataset.theme = theme;
+        window.themes = [theme];
+        new MutationObserver(() => window.themes.push(document.documentElement.dataset.theme)).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+      };
+      if (document.documentElement) begin();
+      else new MutationObserver((_, seen) => { if (document.documentElement) { seen.disconnect(); begin(); } }).observe(document, { childList: true });
+    }, lastTheme);
     await page.addInitScript((platform) => {
       const mark = () => { document.documentElement.dataset.nativePlatform = platform; };
       if (document.documentElement) mark(); else document.addEventListener("DOMContentLoaded", mark, { once: true });
@@ -66,7 +79,7 @@ async function app(name, os, more) {
     page.tell = (method, params) => page.evaluate((msg) => window.__LEDE_ON_MESSAGE__(msg), { jsonrpc: "2.0", method, params });
     return page;
   };
-  return { name, os, state, calls, problems, open, kill: files.kill, called: (m) => calls.filter((c) => c.method === m) };
+  return { name, os, state, calls, problems, open, release: () => Promise.all(held.splice(0).map((send) => send())), kill: files.kill, called: (m) => calls.filter((c) => c.method === m) };
 }
 
 async function go(page, section) {
@@ -211,6 +224,112 @@ async function clicks([name, os, more], sections) {
   check(`${name}: ${sections.join(", ")}: a click on each of the ${count} controls`, count > 5 && !missed.length && !failures.length, missed.concat(failures).slice(0, 5).join("\n       "));
   check(`${name}: ${sections.join(", ")}: no error after all clicks`, a.problems.length === 0, a.problems.slice(0, 3).join(" | "));
   await a.kill();
+}
+
+async function person() {
+  /* An open dialog waits for a person, and nothing else is answered meanwhile. Later the clock counts again */
+  {
+    const d = await app("dialog", "linux", { platform: "linux_x11", keyMode: "raw", hold: ["file.pickAndEnqueue", "history.export", "permissions.refresh"] });
+    const page = await d.open();
+    await page.clock.install();
+    const toast = (words) => page.getByText(words).first().isVisible();
+    const ask = (method, params = {}) => page.evaluate(([m, p]) => {
+      window.ended = undefined;
+      window.__LEDE_IPC__.rpc(m, p).then(() => { window.ended = "answered"; }, (e) => { window.ended = e.message; });
+    }, [method, params]);
+    await go(page, "dictate");
+    await page.locator('[data-capture-tab="files"]').click();
+    await page.locator('[data-action="browse-audio-files"]').click();
+    await ask("permissions.refresh");
+    await page.clock.runFor(18_000); // an error would be on the screen from 15 s to 23 s
+    check("an open dialog has no time limit", d.called("file.pickAndEnqueue").length === 1 && !(await toast("File picker failed")));
+    await page.clock.runFor(100_000);
+    check("nor what was asked while it is open", (await page.evaluate(() => window.ended)) === undefined, await page.evaluate(() => window.ended));
+    await d.release();
+    check("and is answered after it", (await page.evaluate(() => window.ended)) === "answered");
+    await ask("history.export", { id: "tr-1", format: "txt", saveDialog: true });
+    await page.clock.runFor(120_000);
+    check("nor has the dialog for saving", (await page.evaluate(() => window.ended)) === undefined, await page.evaluate(() => window.ended));
+    await d.release();
+    await ask("history.export", { id: "tr-1", format: "txt" });
+    await page.clock.runFor(16_000);
+    check("without a dialog the app must answer in time", /did not answer in time/.test(await page.evaluate(() => window.ended)), await page.evaluate(() => window.ended));
+    await d.kill();
+  }
+
+  /* The window gives its page the theme it had last. The page must not paint another one until it knows its settings */
+  for (const [theme, last] of [["light", "light"], ["system", "light"], ["oled", "oled"]]) for (const path of ["/index.html", "/hud.html"]) {
+    const t = await app("theme", "linux", { platform: "linux_x11", keyMode: "raw", ui: { preset: "notch-island", theme, hudShowLivePreview: true }, hold: ["state.getSnapshot"] });
+    const page = await t.open(path, { width: 560, height: 400 }, last);
+    await page.waitForTimeout(150);
+    await t.release();
+    await page.waitForTimeout(150);
+    const seen = await page.evaluate(() => window.themes);
+    check(`${path} ${theme}: starts in its last theme and stays in it`, seen.length > 0 && seen.every((x) => x === last), seen.join());
+    await t.kill();
+  }
+
+  /* A page that crashed is loaded again. What ended before that is over, and its notice is still true */
+  for (const [notice, label] of [["Copied, press Ctrl+V where you want the text", ""], ["", ""], ["Not saved to History: the disk may be full. Copy the text now.", "Not saved"]]) {
+    const c = await app("crash", "linux", { platform: "linux_x11", keyMode: "raw", hudVisible: true, ui: { preset: "notch-island", theme: "dark", hudShowLivePreview: true }, dictation: { phase: "committed", finalText: "hello and goodbye", ...(notice && { clipboardOnlyNotice: notice }) } });
+    const hud = await c.open("/hud.html", { width: 560, height: 180 });
+    await hud.waitForTimeout(400);
+    const badge = (await hud.locator(".hud-notch-pasted-badge").allInnerTexts()).join().trim();
+    const notch = await hud.locator(".hud-preset-notch").getAttribute("data-notch-state");
+    check(`a display loaded again ${label ? `still says "${label}"` : "does not show the last text again"}`, badge === label && (notch === "dormant") === !label, `${notch} ${badge}`);
+    await hud.evaluate(() => {
+      const tell = (method, params) => window.__LEDE_ON_MESSAGE__({ jsonrpc: "2.0", method, params });
+      tell("dictation.state", { phase: "listening_speech", sessionId: "s2", elapsedMs: 10 });
+      tell("dictation.final", { sessionId: "s2", transcriptId: "tr-2", cleanedText: "the next one", rawText: "the next one", lang: "en", injected: true, words: [] });
+    });
+    await hud.waitForTimeout(200);
+    check("and shows the next one", (await hud.locator(".hud-notch-pasted-badge").innerText()).trim() === "Pasted");
+    await c.kill();
+  }
+  {
+    const c = await app("crash", "linux", { platform: "linux_x11", keyMode: "raw", dictation: { phase: "committed", finalText: "hello and goodbye", clipboardOnlyNotice: "Copied, press Ctrl+V where you want the text" } });
+    const page = await c.open();
+    check("the Studio loaded again shows the text and where it is", (await has(page, "hello and goodbye")) && (await has(page, "Copied, press Ctrl+V")));
+    await c.kill();
+  }
+
+  /* The language under the orb */
+  for (const uiDirection of ["ltr", "rtl"]) {
+    const o = await app("orb", "linux", { platform: "linux_x11", keyMode: "raw", hudVisible: true, ui: { preset: "kinetic-orb", theme: "dark", uiDirection, hudShowLivePreview: true } });
+    const hud = await o.open("/hud.html", { width: 560, height: 180 });
+    await hud.locator(".hud-orb-lang").waitFor();
+    const off = await hud.evaluate(() => {
+      const mid = (el) => { const r = el.getBoundingClientRect(); return (r.left + r.right) / 2; };
+      const label = document.querySelector(".hud-orb-lang");
+      return mid(label) - mid(label.offsetParent);
+    });
+    check(`${uiDirection}: the language sits in the middle under the orb`, Math.abs(off) < 1, `${off} px beside it`);
+    await o.kill();
+  }
+
+  /* A click counts, whatever changes between press and release */
+  {
+    const k = await app("press", "macos", { platform: "macos", keyMode: "raw", hudVisible: true, permissions: { ...none, accessibility: "denied" }, dictation: { phase: "listening_speech", sessionId: "s1", openText: "hello" }, ui: { preset: "glass-pill", theme: "dark", hudShowLivePreview: true } });
+    for (const [path, button, method, params] of [
+      ["/index.html", '.dictate-toolbar [data-action="quick-dictate"]', "permissions.changed", { ...none, accessibility: "granted" }],
+      ["/hud.html", '[data-hud-action="commit"]', "dictation.state", { phase: "listening_silence", sessionId: "s1", elapsedMs: 900 }],
+    ]) {
+      const page = await k.open(path);
+      const before = k.called("dictation.stop").length;
+      const at = await page.locator(button).first().boundingBox();
+      await page.waitForTimeout(400);
+      await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2);
+      await page.mouse.down();
+      await page.tell(method, params);
+      await page.waitForTimeout(80);
+      await page.mouse.up();
+      await page.waitForTimeout(100);
+      check(`${path}: a click counts although the page changed during the press`, k.called("dictation.stop").length === before + 1);
+      const shown = path === "/hud.html" ? await page.locator('.hud-root[data-phase="listening_silence"]').count() : 1;
+      check(`${path}: and the change is shown after it`, shown === 1);
+    }
+    await k.kill();
+  }
 }
 
 async function rest() {
@@ -368,6 +487,7 @@ const hold = byName("linux hold");
 const parts = {
   words: () => WHO.map(words),
   rest: () => [rest()],
+  person: () => [person()],
   layout: () => [
     layout(hold, ["light", "dark"]), layout(hold, ["oled", "blood"]), layout(hold, ["cyberpunk"]),
     layout(permission, ["light", "cyberpunk"]), layout(byName("linux setup"), ["dark"]), layout(byName("linux none"), ["blood"]),

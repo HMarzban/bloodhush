@@ -14,6 +14,7 @@ import {
 import {
   store, HUD_PRESETS, ACCENT_PRESETS, CORE_MODELS, PACK_REGIONS, CUSTOM_BASE_TO_PRESET,
   getPackRegion, exportCustomHudJson, formatBytes, formatSpeed, formatTimer, getActiveProfile, isAllowed, keyWorks, desktopHasKey, trayName, STUDIO_HUE_SL,
+  holdWhilePressed,
 } from "./store.js";
 import { rpc, mutate, reconnect, quitApp, hasNativeBridge, getTransportMode, dismissClipboardNotice, isNotSaved, OFFLINE_MESSAGE, DOWNLOAD_FAILED } from "./ipc.js";
 import { playEarcon } from "./earcons.js";
@@ -555,6 +556,8 @@ export function mountStudio(root) {
   // keeps updating; the Studio catches up in one render on release.
   const drag = { active: false, pointerDown: false, pending: false, timer: 0 };
 
+  const press = holdWhilePressed(() => render(store.getState()));
+
   function releaseDrag() {
     clearTimeout(drag.timer);
     if (!drag.active) return;
@@ -676,6 +679,7 @@ export function mountStudio(root) {
         return;
       }
     }
+    if (root.firstElementChild && press.holds()) return;
     prevStructuralKey = structuralKey;
 
     const followLive = Boolean(liveSurface) && isNearBottom(liveSurface);
@@ -773,6 +777,7 @@ export function mountStudio(root) {
   return () => {
     unsub();
     clearTimeout(drag.timer);
+    press.stop();
     window.removeEventListener("focus", onWindowFocusRefresh);
     document.removeEventListener("visibilitychange", onWindowFocusRefresh);
     root.removeEventListener("pointerdown", onRangePointerDown);

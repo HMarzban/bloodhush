@@ -146,7 +146,9 @@ async function appGone(page, kill, restart) {
   await has(left, "open in another tab");
   const at = await left.locator('.dictate-toolbar [data-action="quick-dictate"]').boundingBox();
   await left.mouse.move(at.x + 12, at.y + 10);
-  await left.evaluate(() => window.dispatchEvent(new Event("focus")));
+  // A real click brings the focus with it. Sent before it, the focus is too early on a busy machine: 300 ms later the
+  // page is drawn anew and the button is no longer where the mouse goes
+  await left.evaluate(() => window.addEventListener("pointerdown", () => window.dispatchEvent(new Event("focus")), { capture: true, once: true }));
   await left.mouse.down();
   await left.waitForTimeout(700);
   await left.mouse.up();
@@ -164,6 +166,18 @@ async function appGone(page, kill, restart) {
   check("a dictation made elsewhere meanwhile is in History", await has(right, "made elsewhere"), await text(right));
   await context.close();
   await app.kill();
+}
+/* An app that goes away while its file dialog is open is missed, although the dialog itself may take as long as it wants */
+{
+  const app = await serve((method) => (method === "state.getSnapshot" ? snapshot({ platform: "linux_x11" }) : undefined));
+  const page = await open(app.url);
+  await page.locator('[data-action="quit-app"]').waitFor();
+  await page.route("**/rpc", (r) => (r.request().postDataJSON().method === "file.pickAndEnqueue" ? r.fulfill({ status: 202 }) : r.continue()));
+  await page.evaluate(() => { window.__LEDE_IPC__.rpc("file.pickAndEnqueue", {}).catch((e) => { window.ended = e.message; }); });
+  await page.waitForTimeout(300);
+  check("a dialog is waited for", (await page.evaluate(() => window.ended)) === undefined);
+  await app.kill();
+  check("but not when the app is gone", await page.waitForFunction(() => /does not answer/.test(window.ended)).then(() => true, () => false), await page.evaluate(() => window.ended));
 }
 /* A browser never asks again for an event stream that was refused */
 await Promise.all([503, 403].map(async (code) => {

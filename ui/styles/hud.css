@@ -915,7 +915,7 @@
   .hud-orb-lang {
     position: absolute;
     inset-block-end: -5px;
-    inset-inline-start: 50%;
+    left: 50%;
     transform: translateX(-50%);
     z-index: 3;
     padding-block: 1px;
@@ -929,9 +929,6 @@
     white-space: nowrap;
     direction: ltr;
     unicode-bidi: isolate;
-  }
-  [dir="rtl"] .hud-orb-lang {
-    transform: translateX(50%);
   }
   button.hud-orb-lang {
     cursor: pointer;

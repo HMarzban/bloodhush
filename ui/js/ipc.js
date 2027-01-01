@@ -398,13 +398,20 @@ function recalcModelUsage(s) {
 
 const NO_ANSWER = `${BRAND.name} did not answer in time. Try again.`;
 
-function awaitPending(id, timeoutMs = 15000) {
+/** These open a file dialog, and the answer comes when the person has chosen. */
+const asksPerson = (method, params) => method === "file.pickAndEnqueue" || (method === "history.export" && Boolean(params.saveDialog));
+
+function awaitPending(id, method, params) {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
+    const entry = { resolve, reject, timer: 0, person: asksPerson(method, params) };
+    const expire = () => {
+      // The app answers nothing else while its dialog is open
+      if ([...PENDING.values()].some((p) => p.person)) { entry.timer = setTimeout(expire, 15000); return; }
       PENDING.delete(id);
       reject(Object.assign(new Error(NO_ANSWER), { noFallback: true, timedOut: true }));
-    }, timeoutMs);
-    PENDING.set(id, { resolve, reject, timer });
+    };
+    if (!entry.person) entry.timer = setTimeout(expire, 15000);
+    PENDING.set(id, entry);
   });
 }
 
@@ -413,14 +420,14 @@ export async function rpc(method, params = {}) {
   const req = { jsonrpc: "2.0", id, method, params };
 
   if (transportMode === "native") {
-    const p = awaitPending(id);
+    const p = awaitPending(id, method, params);
     postToNative(JSON.stringify(req));
     return p;
   }
 
   if (transportMode === "http") {
     // Pre-register PENDING so an SSE-delivered response can never race the HTTP reply.
-    const pendingPromise = awaitPending(id, 15000);
+    const pendingPromise = awaitPending(id, method, params);
     pendingPromise.catch(() => {}); // avoid unhandled rejection when the 200 path wins
     let res = null;
     let json = null;
@@ -475,6 +482,11 @@ function goOffline() {
   transportMode = "offline";
   lostDictation ||= isBusyPhase(store.getState().dictation.phase);
   closeSse();
+  // Nobody is there any more to answer what was still asked
+  for (const [id, { reject }] of [...PENDING]) {
+    cleanupPending(id);
+    reject(Object.assign(new Error(OFFLINE_MESSAGE), { noFallback: true }));
+  }
   store.update((s) => {
     s.connectionMode = "offline";
     s.dictation.micConnecting = false;

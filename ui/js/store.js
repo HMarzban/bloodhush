@@ -730,6 +730,8 @@ class LedeStore {
     this.spectrumListeners = new Set();
     this.keyEventListeners = new Set();
     this._hydrated = false;
+    /** The dictation this page shows had ended before the page was there: after a crash it was loaded again. */
+    this.openedOnResult = false;
     this._sentCustom = [];
     this._uiHold = null;
     this._uiHoldTimer = 0;
@@ -739,7 +741,6 @@ class LedeStore {
     this._customChannel = "BroadcastChannel" in window ? new BroadcastChannel("bloodhush-sync") : null;
     this._setupMediaListeners();
     this._setupStorageListener();
-    this.applyDomPreferences();
   }
 
   _setupStorageListener() {
@@ -953,6 +954,8 @@ class LedeStore {
           Object.assign(s.dictation, snapshot.dictation);
           if (!("pinnedProfileId" in snapshot.dictation)) s.dictation.pinnedProfileId = null;
           if (!("lidSuggestion" in snapshot.dictation)) s.dictation.lidSuggestion = null;
+          if (!("clipboardOnlyNotice" in snapshot.dictation)) s.dictation.clipboardOnlyNotice = null;
+          if (isInitial) this.openedOnResult = snapshot.dictation.phase === "committed";
         } else {
           // Merge non-streaming dictation config fields without clobbering active partial/final text
           const d = snapshot.dictation;
@@ -1039,6 +1042,8 @@ class LedeStore {
   }
 
   applyDomPreferences() {
+    // Until the settings are known the page keeps the look it came with: the window may have given it the theme it had last
+    if (!this._hydrated && ["connecting", "native"].includes(this.state.connectionMode)) return;
     const root = document.documentElement;
     const { ui } = this.state;
     const effectiveTheme = this.resolveEffectiveTheme();
@@ -1086,6 +1091,47 @@ class LedeStore {
 }
 
 export const store = new LedeStore();
+
+/**
+ * Drawing anew replaces the button under the pointer, and a button that is replaced between press and release gets no
+ * click. So whoever is about to draw asks `holds()` first; `draw` is called after the click when something had to wait.
+ */
+export function holdWhilePressed(draw) {
+  let held = false;
+  let wanted = false;
+  let timer = 0;
+  const after = (ms) => { clearTimeout(timer); timer = setTimeout(end, ms); };
+  function end() {
+    clearTimeout(timer);
+    held = false;
+    if (!wanted) return;
+    wanted = false;
+    draw();
+  }
+  const on = {
+    pointerdown(ev) {
+      if (!(ev.target instanceof Element) || !ev.target.closest("button, a, label, summary, [role='button']")) return;
+      held = true;
+      after(5000); // a release that never comes, as when the window is taken away
+    },
+    pointerup() { if (held) after(40); }, // the click follows at once, or not at all
+    click() {
+      if (!held) return;
+      held = false; // what the click itself changes is drawn at once
+      after(0);
+    },
+    pointercancel: end,
+    blur(ev) { if (ev.target === window) end(); },
+  };
+  for (const [type, fn] of Object.entries(on)) window.addEventListener(type, fn, true);
+  return {
+    holds() { wanted = held; return held; },
+    stop() {
+      clearTimeout(timer);
+      for (const [type, fn] of Object.entries(on)) window.removeEventListener(type, fn, true);
+    },
+  };
+}
 
 export function formatBytes(bytes) {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";

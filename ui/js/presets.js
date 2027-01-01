@@ -7,7 +7,7 @@
 import { BRAND } from "./brand.js";
 import { icon } from "./icons.js";
 import { SpectrumRenderer } from "./spectrum.js";
-import { store, formatTimer, getActiveProfile, resolveCustomHudAccent, CUSTOM_BASE_TO_PRESET, trayName } from "./store.js";
+import { store, formatTimer, getActiveProfile, resolveCustomHudAccent, CUSTOM_BASE_TO_PRESET, trayName, holdWhilePressed } from "./store.js";
 import { rpc, mutate, dismissClipboardNotice, isNotSaved, OFFLINE_MESSAGE } from "./ipc.js";
 import { renderLanguagePanel, wireLanguagePickers, escapeHtml, liveText, setDictationLanguage } from "./asr-controls.js";
 import { startKeyLabel } from "./shortcuts.js";
@@ -197,9 +197,10 @@ export function mountHud(container, { isPreview = false } = {}) {
     clearTimeout(notchFoldTimer);
     if (isPreview || !isNotch || phase !== "committed") {
       notchDoneAt = 0;
+      if (phase !== "committed") store.openedOnResult = false;
       return false;
     }
-    notchDoneAt ||= performance.now();
+    notchDoneAt ||= store.openedOnResult ? -Infinity : performance.now();
     if (isNotSaved(notice) || profileMenuOpen || langUi.langOpen === "hud") return false;
     const left = notchDoneAt + (notice ? 6000 : 1200) - performance.now();
     if (left <= 0) return true;
@@ -207,7 +208,11 @@ export function mountHud(container, { isPreview = false } = {}) {
     return false;
   }
 
+  // A pause in speaking changes the phase, and with it the buttons: also just when somebody presses one
+  const press = holdWhilePressed(() => render(store.getState()));
+
   function render(state) {
+    if (press.holds()) return;
     const { ui, dictation, profiles, customHud } = state;
     const isCustom = Boolean(customHud?.enabled);
     const customCfg = customHud?.config;
@@ -595,6 +600,7 @@ export function mountHud(container, { isPreview = false } = {}) {
   return () => {
     unsubState();
     unsubSpectrum();
+    press.stop();
     document.removeEventListener("pointerdown", onOutsidePointerDown, true);
     document.removeEventListener("keydown", onEscapeKey);
     if (previewTimer) clearInterval(previewTimer);

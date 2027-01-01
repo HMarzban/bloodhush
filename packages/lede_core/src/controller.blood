@@ -1008,6 +1008,8 @@ pub fn LedeController.shutdown(mut ctrl: LedeController) needs { DesktopHost, As
 }
 
 pub fn LedeController.snapshot(ctrl: LedeController) -> core_protocol.AppStateSnapshot {
+    let dictation = ctrl.dictation.clone()
+    dictation.clipboard_only_notice = ctrl.clipboard_only_notice.clone()
     core_protocol.AppStateSnapshot {
         schema_version: core_protocol.SCHEMA_VERSION
         platform: ctrl.platform
@@ -1015,7 +1017,7 @@ pub fn LedeController.snapshot(ctrl: LedeController) -> core_protocol.AppStateSn
         permissions: ctrl.permissions
         ui: ctrl.store.settings.ui.clone()
         asr: ctrl.store.settings.asr.clone()
-        dictation: ctrl.dictation.clone()
+        dictation: move dictation
         shortcuts: ctrl.store.settings.shortcuts.clone()
         profiles: ctrl.store.settings.profiles.clone()
         models: ctrl.models.clone()

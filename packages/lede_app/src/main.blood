@@ -782,8 +782,11 @@ priv fn serve_events(
 }
 
 /// The app never opens a browser instead. The platform layer shows a dialog of its own where it can; this is for a terminal.
-pub fn no_window_message(rc: i32) -> str {
-    "bloodhush: could not open its window (code $rc). The app needs a desktop session, so start it there and not over SSH. Commands such as --transcribe work without one: see `bloodhush --help`."
+/// `.None` when the host has said it: on Linux it knows whether the desktop or WebKitGTK is missing.
+pub fn no_window_message(rc: i32, platform: core_protocol.Platform) -> Option<str> {
+    let is_linux = platform is core_protocol.Platform.LinuxX11 || platform is core_protocol.Platform.LinuxWayland
+    if is_linux && rc == host_ffi.LEDE_ERR_UNSUPPORTED { return .None }
+    .Some("bloodhush: could not open its window (code $rc). The app needs a desktop session, so start it there and not over SSH. Commands such as --transcribe work without one: see `bloodhush --help`.")
 }
 
 /// Hands a command to the running app. It may still be starting and not listen yet: `patience` tries, 100 ms apart.
@@ -822,7 +825,7 @@ priv fn run_desktop_locked(
     // Window first: the menu bar item takes about 25 ms and nobody waits for it.
     let studio_rc = host_ffi.LiveShimCtrl.create_studio_window(1120i32, 740i32, "Bloodhush")
     if studio_rc < 0i32 {
-        std.sys.Stdio.eprintln(no_window_message(studio_rc))
+        if no_window_message(studio_rc, lede_core.DesktopHost.platform()) is .Some(text) { std.sys.Stdio.eprintln(text) }
         return 1u8
     }
     let _ = host_ffi.LiveShimCtrl.tray_init("Bloodhush — Ready")

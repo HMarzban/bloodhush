@@ -538,6 +538,8 @@ pub struct DictationSnapshot {
     @std.Json(omit_empty: true) pub last_error: Option<DictationError> = .None
     @std.Json(omit_empty: true) pub lid_suggestion: Option<LidSuggestion> = .None
     pub mic_connecting: bool = false
+    /// Why the finished text was not pasted
+    @std.Json(omit_empty: true) pub clipboard_only_notice: Option<str> = .None
 }
 
 @derive(std.Json, Eq, Copy, Show)

@@ -367,7 +367,11 @@ test "--toggle and --quit are commands for the running app" {
 }
 
 test "Without a window the message says what to do and names no browser" {
-    let text = no_window_message(-7i32)
+    // The Linux host says itself what is missing, and a second sentence would name the wrong thing
+    assert no_window_message(host_ffi.LEDE_ERR_UNSUPPORTED, core_protocol.Platform.LinuxWayland) is .None
+    assert no_window_message(host_ffi.LEDE_ERR_UNSUPPORTED, core_protocol.Platform.LinuxX11) is .None
+    assert no_window_message(-7i32, core_protocol.Platform.LinuxX11) is .Some(_)
+    let text = no_window_message(-7i32, core_protocol.Platform.Windows) ?? ""
     assert text.contains("-7")
     assert text.contains("desktop session")
     assert !text.contains("http") && !text.contains("browser")

@@ -1957,6 +1957,8 @@ test "Paste Last says so when the text only went to the clipboard" {
         FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "KeyV", timestamp_ms: 510u64 })
         ctrl.tick(520u64)
         assert ctrl.clipboard_only_notice == .Some("Copied")
+        // A page that is loaded again after a crash must know it too
+        assert ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"state.getSnapshot\",\"params\":{}}").contains("\"clipboardOnlyNotice\":\"Copied\"")
         let told = for m in FakeHostCtrl.outbound_messages() {
             if m.contains("\"method\":\"dictation.state\"") && m.contains("\"clipboardOnlyNotice\":\"Copied\"") { break true }
         } else {
