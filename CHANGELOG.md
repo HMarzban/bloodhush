@@ -37,9 +37,6 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Chan
 - The search in History looks at every entry, not only at the newest 50.
 - Errors are in plain words and say what to do. A missing language is called by its name.
 - "Test Shortcut" no longer starts a dictation.
-- A letter, or a key that another action has, is no longer accepted as a shortcut. The page says why.
-- Files: a file that Bloodhush cannot read is refused by its name, and the box says which formats work.
-- Linux: after an update from 1.0.1 the window tells once that there is a key now, and offers to set it up.
 - **Settings, Shortcuts refuses a key that you need for writing,** such as A or Shift + D, and a key that another action has already, and says which one. Before, both counted as "Clean", on the Mac too.
 - A file that Bloodhush cannot read is named when you drop it, with the formats it can read. Before, nothing happened.
 - When another app comes to the front before the text is ready, the notice says so in plain words, and how to paste it.

@@ -24,8 +24,6 @@
 - Dropped files and folders reach the page also when they are no recordings, so that it can say so.
 - Linux: a log-out saves the running dictation also when the display server goes away first.
 - Linux: the window gives its memory back after many dictations. WebKit cleaned up only near 1 GB; the limit is lower now.
-- Linux on X11: a shortcut with a letter is grabbed, so the letter does not land in the text. A shortcut that another program holds is told. Super is recorded.
-- Linux on GNOME with Wayland: with Repeat Keys off the key is a tap, and the page says so.
 - macOS: a lock of the screen (`com.apple.screenIsLocked`) sends `LEDE_TRAY_CMD_LOCKED` and forgets the held keys. The state is asked once more right before a paste. A display that only sleeps changes nothing.
 - macOS: "System default" is in the list of microphones. The window comes back to the front after a file dialog.
 
