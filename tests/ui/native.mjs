@@ -656,6 +656,15 @@ async function kept() {
   await go(page, "history");
   const rows = () => page.locator(".history-row").count();
   const shows = async (n, what) => { await page.waitForFunction(([want]) => document.querySelectorAll(".history-row").length === want, [n]).catch(() => {}); check(what, await rows() === n, `${await rows()} rows`); };
+  for (const size of [{ width: 1100, height: 760 }, { width: 900, height: 640 }, { width: 1440, height: 1000 }]) {
+    await page.setViewportSize(size);
+    const [over, unused] = await page.evaluate(() => {
+      const main = document.querySelector(".studio-main");
+      return [main.scrollHeight - main.clientHeight, main.getBoundingClientRect().bottom - document.querySelector("[data-action=history-more]").getBoundingClientRect().bottom];
+    });
+    check(`a long History scrolls in its list, not the page as well, ${size.width}x${size.height}`, over <= 0 && await has(page, "50 of 320"), `${over} px too high, ${unused} px below`);
+  }
+  await page.setViewportSize({ width: 1100, height: 760 });
   await page.locator("[data-action=history-more]").click();
   await shows(250, "History shows more than the newest 50");
   await page.locator("#history-search").fill("number 311");
@@ -690,6 +699,8 @@ async function kept() {
   check("the preview is the sample again once a dictation has ended", /We mended/.test(during) && /This is how your words/.test(after) && !/We mended|0:10/.test(after), `${during} || ${after}`);
   await go(other, "settings/shortcuts");
   check("the page says where the desktop keeps the key", await has(other, "Custom Shortcuts"));
+  await go(other, "settings/vocabulary");
+  check("the system does not correct a word that is taught letter by letter", await other.locator("#dict-term-form input").evaluateAll((all) => all.length === 2 && all.every((i) => i.getAttribute("autocorrect") === "off" && !i.spellcheck)));
   await b.kill();
 }
 

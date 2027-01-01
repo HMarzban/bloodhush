@@ -373,6 +373,7 @@
     min-block-size: 200px;
     overflow: hidden auto;
   }
+  .history-list:where(:not(:last-child)) { max-block-size: calc(100vh - 274px); } /* room for "50 of 2012", or the page scrolls too */
   .history-row {
     display: flex;
     flex-direction: column;

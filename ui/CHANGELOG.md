@@ -18,6 +18,8 @@
 - The guide keeps the keyboard inside and closes with Esc. It is ready only with a language.
 - The window and the floating display share the chosen language.
 - Style: the preview and the colour slider show what will be.
+- Vocabulary: the system no longer corrects the word you teach, and one click on Add is enough.
+- A long History scrolls in its list only, not the page as well.
 
 ## [1.0.1] - 2027-01-01
 

@@ -341,7 +341,7 @@ export function renderAsrControls(state) {
       })}
       <div class="field-label">
         <label class="ui-prose" for="asr-ctx-desc">Context Terms</label>
-        <textarea class="textarea" id="asr-ctx-desc" rows="2" placeholder="Kubernetes, GraphQL, …" data-asr-text="contextDescription">${escapeHtml(a.contextDescription || "")}</textarea>
+        <textarea class="textarea" id="asr-ctx-desc" rows="2" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Kubernetes, GraphQL, …" data-asr-text="contextDescription">${escapeHtml(a.contextDescription || "")}</textarea>
       </div>
 
       ${loaded.length ? `

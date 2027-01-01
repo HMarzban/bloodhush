@@ -1984,8 +1984,8 @@ function renderProfileSettings(state, localUi) {
     ${group("Local Rewrite", `
       ${switchRow("Enabled", rewriteConfig.enabled, `data-action="toggle-rewrite"`, "Rewrites text with a local OpenAI-compatible server, such as Ollama", "Local Rewrite")}
       ${rewriteConfig.enabled ? `
-        ${settingRow("Endpoint", `<input class="input mono ltr-isolate" value="${escapeHtml(rewriteConfig.endpoint)}" data-rewrite-field="endpoint" aria-label="Endpoint" />`)}
-        ${settingRow("Model", `<input class="input mono ltr-isolate" value="${escapeHtml(rewriteConfig.model)}" data-rewrite-field="model" aria-label="Model" />`)}
+        ${settingRow("Endpoint", `<input class="input mono ltr-isolate" value="${escapeHtml(rewriteConfig.endpoint)}" data-rewrite-field="endpoint" aria-label="Endpoint" autocorrect="off" autocapitalize="off" spellcheck="false" />`)}
+        ${settingRow("Model", `<input class="input mono ltr-isolate" value="${escapeHtml(rewriteConfig.model)}" data-rewrite-field="model" aria-label="Model" autocorrect="off" autocapitalize="off" spellcheck="false" />`)}
         ${settingRow("Connection", `
           <div class="row rewrite-test-controls">
             ${renderRewriteTestStatus(localUi.rewriteTest)}
@@ -2009,8 +2009,8 @@ function renderVocabularySettings(state, localUi) {
 function renderTerms(state) {
   return `
     <form id="dict-term-form" class="vocab-form">
-      <input class="input" name="spoken" placeholder="Spoken" aria-label="Spoken" required />
-      <input class="input" name="replacement" placeholder="Replacement" aria-label="Replacement" required />
+      <input class="input" name="spoken" placeholder="Spoken" aria-label="Spoken" autocorrect="off" autocapitalize="off" spellcheck="false" required />
+      <input class="input" name="replacement" placeholder="Replacement" aria-label="Replacement" autocorrect="off" autocapitalize="off" spellcheck="false" required />
       <select class="select" name="scope" aria-label="Profile">
         ${selectOptions([["all", "All Profiles"], ...state.profiles.map((p) => [p.id, profileLabel(state, p.id)])], "all")}
       </select>
@@ -2044,7 +2044,7 @@ function renderTerms(state) {
 function renderSnippets(state) {
   return `
     <form id="snippet-form" class="vocab-form">
-      <input class="input" name="trigger" placeholder="Spoken trigger" aria-label="Spoken trigger" required />
+      <input class="input" name="trigger" placeholder="Spoken trigger" aria-label="Spoken trigger" autocorrect="off" autocapitalize="off" spellcheck="false" required />
       <textarea class="textarea" name="template" placeholder="Text" aria-label="Text" title="Supports {{date}}, {{time}} and {{clipboard}}" required></textarea>
       <button type="submit" class="btn">Add</button>
     </form>
