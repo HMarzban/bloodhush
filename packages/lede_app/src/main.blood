@@ -819,19 +819,25 @@ pub fn no_window_message(rc: i32, platform: core_protocol.Platform) -> Option<st
     .Some("bloodhush: could not open its window (code $rc). The app needs a desktop session, so start it there and not over SSH. Commands such as --transcribe work without one: see `bloodhush --help`.")
 }
 
-/// Hands a command to the running app. It may still be starting and not listen yet: `patience` tries, 100 ms apart.
-pub fn hand_over(cmd_id: u32, patience: u32) -> i32 needs { std.tasks.Tasks, host_ffi.LiveShimCtrl } {
+/// Hands a command to the running app. It may still be starting and not listen yet, so this tries again for `patience_ms`.
+/// The limit is in time: one try takes no time when nobody listens, but a second when the app is frozen.
+pub fn hand_over(cmd_id: u32, patience_ms: u64) -> i32 needs { std.sys.Clock, std.tasks.Tasks, host_ffi.LiveShimCtrl } {
+    let end = std.sys.Clock.now() + patience_ms * 1000000u64
     let rc = host_ffi.LiveShimCtrl.control_send(cmd_id)
-    let left = patience
-    while left > 0u32 && rc != host_ffi.LEDE_OK && rc != host_ffi.LEDE_ERR_UNSUPPORTED {
+    while rc != host_ffi.LEDE_OK && rc != host_ffi.LEDE_ERR_UNSUPPORTED && std.sys.Clock.now() < end {
         let _ = try { std.tasks.sleep(std.time.millis(100i64))?; true } catch { std.tasks.Cancelled {} => false }
         rc = host_ffi.LiveShimCtrl.control_send(cmd_id)
-        left -= 1u32
     }
     rc
 }
 
-priv const START_PATIENCE: u32 = 20u32
+/// What `--toggle` and `--quit` say when the running app did not take the command, or `.None` when none is running.
+pub fn no_answer_message(rc: i32) -> Option<str> {
+    if rc == host_ffi.LEDE_ERR_DEVICE_UNAVAIL { return .None }
+    .Some("bloodhush: $NO_ANSWER (code $rc)")
+}
+
+priv const START_PATIENCE_MS: u64 = 2000u64
 
 priv fn run_desktop_locked(
     ui_dir_opt: Option<str>,
@@ -914,7 +920,7 @@ priv fn run_desktop(
         }
     }
     let .Some(lock) = move lock_opt else {
-        match hand_over(cmd_if_running, START_PATIENCE) {
+        match hand_over(cmd_if_running, START_PATIENCE_MS) {
             host_ffi.LEDE_OK => write_line("bloodhush: already running")
             // macOS brings the running app to the front by itself
             host_ffi.LEDE_ERR_UNSUPPORTED => write_line("bloodhush: another instance is already running")
@@ -946,7 +952,11 @@ priv fn run_toggle(
             std.sys.Stdio.eprintln(NO_CONTROL)
             1u8
         }
-        _ => {
+        rc => {
+            if no_answer_message(rc) is .Some(text) {
+                std.sys.Stdio.eprintln(text)
+                return 1u8
+            }
             write_line("bloodhush: not running, starting it now. Press again to dictate.")
             run_desktop(ui_dir_opt, host_ffi.LEDE_TRAY_CMD_TOGGLE_DICTATION)
         }
@@ -960,7 +970,13 @@ priv fn run_quit() -> u8 needs { std.sys.Stdio, host_ffi.LiveShimCtrl } {
             std.sys.Stdio.eprintln(NO_CONTROL)
             return 1u8
         }
-        _ => write_line("bloodhush: not running")
+        rc => {
+            if no_answer_message(rc) is .Some(text) {
+                std.sys.Stdio.eprintln(text)
+                return 1u8
+            }
+            write_line("bloodhush: not running")
+        }
     }
     0u8
 }

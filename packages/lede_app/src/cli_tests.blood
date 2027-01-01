@@ -570,14 +570,21 @@ test "The commands of the tray, the desktop's shortcut and a second start reach 
     }
 }
 
+test "A frozen app is not the same as none" {
+    assert no_answer_message(host_ffi.LEDE_ERR_DEVICE_UNAVAIL) is .None
+    assert (no_answer_message(host_ffi.LEDE_ERR_IO) ?? "").contains("already running but does not answer")
+}
+
 test "A second start waits for an app that is just starting, and not for a system without this way" {
     provide { std.sys.Host, std.tasks.PoolTasks, ScriptShim } {
         ShimScript.answer_after(2u32, host_ffi.LEDE_ERR_DEVICE_UNAVAIL)
-        assert hand_over(host_ffi.LEDE_TRAY_CMD_OPEN_STUDIO, 5u32) == host_ffi.LEDE_OK
+        assert hand_over(host_ffi.LEDE_TRAY_CMD_OPEN_STUDIO, 2000u64) == host_ffi.LEDE_OK
         assert ShimScript.sent() == [host_ffi.LEDE_TRAY_CMD_OPEN_STUDIO]
-        ShimScript.answer_after(9u32, host_ffi.LEDE_ERR_DEVICE_UNAVAIL)
-        assert hand_over(host_ffi.LEDE_TRAY_CMD_OPEN_STUDIO, 1u32) == host_ffi.LEDE_ERR_DEVICE_UNAVAIL
+        ShimScript.answer_after(1000u32, host_ffi.LEDE_ERR_DEVICE_UNAVAIL)
+        let start = std.sys.Clock.now()
+        assert hand_over(host_ffi.LEDE_TRAY_CMD_OPEN_STUDIO, 250u64) == host_ffi.LEDE_ERR_DEVICE_UNAVAIL
+        assert std.sys.Clock.now() - start >= 250000000u64
         ShimScript.answer_after(1u32, host_ffi.LEDE_ERR_UNSUPPORTED)
-        assert hand_over(host_ffi.LEDE_TRAY_CMD_OPEN_STUDIO, 5u32) == host_ffi.LEDE_ERR_UNSUPPORTED
+        assert hand_over(host_ffi.LEDE_TRAY_CMD_OPEN_STUDIO, 2000u64) == host_ffi.LEDE_ERR_UNSUPPORTED
     }
 }

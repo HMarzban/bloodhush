@@ -914,6 +914,7 @@
     background: var(--bg-surface);
     box-shadow: var(--shadow-lg), var(--specular-top);
   }
+  .modal-dialog:focus { outline: none; } /* it only holds the focus until the first Tab */
   .stepper {
     display: flex;
     gap: 6px;

@@ -113,9 +113,17 @@ async function words([name, os, more, expected]) {
   const a = await app(name, os, { ...more, onboardingCompleted: false, history: [] });
   const page = await a.open();
   check(`${name}: the guide starts with the language, step 1 of 2`, (await has(page, "Step 1 of 2")) && !NOT_HERE.test(await text(page)), await text(page));
+  const first = await page.evaluate(() => ({ dialog: document.activeElement.matches(".modal-dialog"), ring: getComputedStyle(document.activeElement).outlineStyle }));
+  check(`${name}: the guide has the focus, and none of its buttons does`, first.dialog && first.ring === "none", JSON.stringify(first));
+  await page.keyboard.press("Tab");
+  check(`${name}: Tab goes to its first control`, await page.evaluate(() => !!document.activeElement.closest(".modal-dialog") && !document.activeElement.matches(".modal-dialog")));
   await page.locator("[data-onboard-next]").click();
   check(`${name}: then says how to start, and offers the displays`, (await has(page, expected.start)) && (await page.locator(".onboard-presets button").count()) === 6 && !NOT_HERE.test(await text(page)), await text(page));
   check(`${name}: a question of the desktop is no promise, since not every desktop has one`, !/asks you once/.test(await text(page)));
+  const focused = () => page.evaluate(() => { const a = document.activeElement; return a.matches(".modal-dialog") ? "dialog" : a.closest(".modal-dialog") ? a.ariaLabel || a.textContent.trim() : a.tagName; });
+  await page.locator("[data-onboard-prev]").focus();
+  await page.tell("shortcut.key_mode_changed", { keyMode: a.state.keyMode, keyLabel: a.state.keyLabel || "", globalShortcuts: false });
+  check(`${name}: a control of the guide keeps the focus`, (await focused()) === "Back", await focused());
   const guideButton = page.locator('#onboarding-root [data-action="setup-key"]');
   check(`${name}: the guide ${expected.button ? "has" : "needs no"} button for the key`, (await guideButton.count()) === (expected.button ? 1 : 0));
   check(`${name}: "Ready" is only said when it is true`, (await page.locator("#onboarding-root .view-title").innerText()) === (expected.button ? "Almost Ready" : "Ready"));

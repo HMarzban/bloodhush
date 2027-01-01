@@ -745,6 +745,11 @@ export function mountStudio(root) {
 
     restoreContinuity(root, continuity);
 
+    // The guide lies over everything, so the keyboard belongs to it. The dialog itself, not its first button: a system
+    // that gives the focus to that one shows its tooltip without any mouse
+    const guide = onboardRoot?.querySelector(".modal-dialog");
+    if (guide && !guide.contains(document.activeElement)) guide.focus({ preventScroll: true });
+
     // A commit or phase change can bring new text with it: keep following if the reader was at the end
     const surface = followLive ? root.querySelector("[data-live-transcript]") : null;
     if (surface) surface.scrollTop = surface.scrollHeight;
@@ -1988,7 +1993,7 @@ function renderOnboardingModal(state, localUi) {
 
   return `
     <div id="onboarding-root" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="onboard-title">
-      <div class="modal-dialog" data-keep-scroll="onboarding-${step}">
+      <div class="modal-dialog" tabindex="-1" data-keep-scroll="onboarding-${step}">
         <div class="row-between">
           <div class="row">
             <div class="brand-mark">${icon("bloodhush-mark", { size: 18 })}</div>
