@@ -233,3 +233,12 @@ test "Who hears the key: every native code has its meaning, and a failed answer 
     assert key_mode_from_code(LEDE_KEYS_NONE) == core_protocol.KeyMode.None
     assert key_mode_from_code(LEDE_ERR_UNSUPPORTED) == core_protocol.KeyMode.None
 }
+
+test "System default is no microphone of its own" {
+    let choice = core_protocol.MicDevice { id: "default", name: "System default", is_default: true, is_bluetooth: false }
+    let buds = core_protocol.MicDevice { id: "b", name: "Buds", is_default: false, is_bluetooth: true }
+    let desk = core_protocol.MicDevice { id: "d", name: "Desk", is_default: false, is_bluetooth: false }
+    assert count_microphones([]) == (0u64, false)
+    assert count_microphones([choice.clone(), buds.clone()]) == (1u64, false)
+    assert count_microphones([choice, buds, desk]) == (2u64, true)
+}

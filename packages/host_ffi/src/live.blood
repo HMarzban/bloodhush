@@ -235,6 +235,18 @@ priv fn permissions_snapshot_for_ctx(ctx: Option<ShimCtxHandle>) -> core_protoco
     }
 }
 
+/// How many microphones there are, and whether one of them is not Bluetooth. "System default" is a choice, no microphone.
+pub fn count_microphones(devices: [core_protocol.MicDevice]) -> (u64, bool) {
+    let count: u64 = 0u64
+    let wired = false
+    for d in devices {
+        if d.id == "default" { continue }
+        count += 1u64
+        if !d.is_bluetooth { wired = true }
+    }
+    (count, wired)
+}
+
 /// Collect a read-only diagnostic snapshot using ONLY NULL-ctx native shims (zero `init_shim`).
 pub fn doctor_host_snapshot() -> DoctorHostSnapshot needs { HostRaw } {
     let plat = platform_from_id(HostRaw.shim_platform_id())
@@ -251,18 +263,14 @@ pub fn doctor_host_snapshot() -> DoctorHostSnapshot needs { HostRaw } {
     } else {
         []
     }
-    let has_non_bt_mic = for d in devices {
-        if !d.is_bluetooth { break true }
-    } else {
-        false
-    }
+    let (mic_count, has_non_bt_mic) = count_microphones(devices.view_of())
     DoctorHostSnapshot {
         platform: plat
         permissions
         codesign_status
         login_item_status
         data_dir
-        mic_count: devices.len()
+        mic_count
         has_non_bt_mic
     }
 }
