@@ -3,9 +3,9 @@
   // What the download box offers. A size that is empty is not shown: fill it in from the files of the release.
   const SITE = {
     repo: "https://github.com/HMarzban/bloodhush",
-    mac: { name: "Mac", size: "2.2 MB", needs: "Apple silicon, macOS 15 or later", file: "Bloodhush-macos-arm64.dmg" },
-    linux: { name: "Linux", size: "", needs: "x86_64, Ubuntu 22.04, Debian 12 or newer", file: "bloodhush-linux-x86_64.deb", second: "bloodhush-linux-x86_64.tar.gz" },
-    windows: { name: "Windows", size: "", needs: "x86_64, Windows 11", file: "bloodhush-windows-x86_64-setup.exe", second: "bloodhush-windows-x86_64.zip" },
+    mac: { name: "Mac", size: "2.3 MB", needs: "Apple silicon, macOS 15 or later", file: "Bloodhush-macos-arm64.dmg" },
+    linux: { name: "Linux", size: "2.4 MB", needs: "x86_64, Ubuntu 22.04, Debian 12 or newer", file: "bloodhush-linux-x86_64.deb", second: "bloodhush-linux-x86_64.tar.gz" },
+    windows: { name: "Windows", size: "4.7 MB", needs: "x86_64, Windows 11", file: "bloodhush-windows-x86_64-setup.exe", second: "bloodhush-windows-x86_64.zip" },
   };
   const $ = (id) => document.getElementById(id), { clamp, lerp, hash, ease, calm } = Ink, MIB = 2 ** 20;
   for (const n of document.querySelectorAll("[data-still]")) n.remove(); // the words for readers without scripts. the live pieces say the same
@@ -68,12 +68,12 @@
   });
 
   /* ================= figures. every number is in docs/benchmarks/results.json, tools/check.mjs compares them ================= */
-  const MB = (n) => (n / 1e6).toFixed(2) + " MB", APP = 2215342, VAD = 1936861, MORE = 3877996 + 714826;
+  const MB = (n) => (n / 1e6).toFixed(2) + " MB", APP = 2258192, VAD = 1936861, MORE = 3877996 + 714826;
   const mine = () => { const k = Tongue.pack(Tongue.byHand ? Tongue.now.id : Tongue.wants.find((w) => Tongue.pack(w)) || "en") || Tongue.pack("en"), names = [...new Set(k[2].map((l) => LANGS.names[l][0].replace(/ \(.*/, "")))]; return { bytes: k[1], said: names.length > 3 ? names.slice(0, 2).join(", ") + " +" + (names.length - 2) : names.join(", ") }; };
   const FIG = {
     speed: () => ({ axis: ["speech", "hatched is speech, red is writing", ""], rows: [["59.5 seconds", 0.8196 / 59.53, "0.82 s"], ["28.2 seconds", 0.403 / 28.24, "0.40 s", 28.24 / 59.53], ["5.4 seconds", 0.159 / 5.38, "0.16 s", 5.38 / 59.53]] }),
     mistakes: () => ({ axis: ["text", "red is the words it got wrong", ""], rows: [["149 plain words", 1 / 149, "1"], ["72 plain words", 2 / 72, "2"], ["17 words, technical names", 7 / 17, "7"], ["the same, names listed first", 1 / 17, "1"]] }),
-    size: () => { const m = mine(), all = APP + VAD + MORE + m.bytes, r = (n, v) => [n, v / all, MB(v)]; return { axis: ["part", "red is the share of the download", ""], rows: [[...r("the app", APP).slice(0, 2), "2.2 MB"], r("voice detector", VAD), r("two extras, optional", MORE), r(m.said, m.bytes)] }; },
+    size: () => { const m = mine(), all = APP + VAD + MORE + m.bytes, r = (n, v) => [n, v / all, MB(v)]; return { axis: ["part", "red is the share of the download", ""], rows: [[...r("the app", APP).slice(0, 2), "2.3 MB"], r("voice detector", VAD), r("two extras, optional", MORE), r(m.said, m.bytes)] }; },
   };
   const NOTE = {
     speed: "loading the model counts too. no graphics card, 132 MB of memory.",

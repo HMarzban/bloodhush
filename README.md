@@ -51,7 +51,7 @@ The current version is 1.1.0, from 2 January 2027. Bloodhush has been public sin
 
 **App**
 
-- The macOS download is 2.2 MB and needs no other software. On Linux and Windows the app uses the web view of the system.
+- The macOS download is 2.3 MB and needs no other software. On Linux and Windows the app uses the web view of the system.
 - Six display styles show the dictation. One is built for the MacBook notch, and one uses only the icon in the bar of the system.
 - There are six colour themes.
 

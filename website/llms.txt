@@ -8,7 +8,7 @@ Bloodhush is not made or endorsed by Telegram, the authors of TinyASR or the Blo
 
 - A Mac with Apple silicon and macOS 15 or later. Intel Macs do not work.
 - Or an x86_64 computer with Linux (Ubuntu 22.04, Debian 12 or newer, or another system with glibc 2.35 and WebKitGTK 4.1) or Windows 11. Both are new in 1.1.0 and were tried in virtual machines only.
-- The Mac app is a 2.2 MB download. For English, the language pack and the voice detector add 35.3 MB. A pack is 30 to 40 MB, fetched once. After that it works without internet.
+- The Mac app is a 2.3 MB download. For English, the language pack and the voice detector add 35.3 MB. A pack is 30 to 40 MB, fetched once. After that it works without internet.
 - Free, Apache-2.0. No account, no telemetry.
 - On a Mac: the app is not notarized by Apple, so macOS blocks the first start. Open it, press Done, then press Open Anyway twice in System Settings, Privacy & Security, and type the password of the Mac. After every update this repeats.
 - On a Mac, three permissions: Microphone, Input Monitoring for the key, Accessibility to put text at the cursor (on macOS 27.3 "Choose Apps", then "Always" for each app you write in). The key is the right Option key and can be changed.
@@ -38,7 +38,7 @@ From the makers' own pages and files, checked on 31 December 2026. Prices and si
 
 | App | Mac download | With English | An account | Without internet | A year without a word limit |
 | --- | --- | --- | --- | --- | --- |
-| Bloodhush | 2.2 MB | 37.6 MB | none | works | free |
+| Bloodhush | 2.3 MB | 37.6 MB | none | works | free |
 | Wispr Flow | 335.0 MB | 335.0 MB, cloud | needed | does not work | $144, paid yearly |
 | Superwhisper | 37.7 MB | 37.7 MB, cloud | not stated | works, with a local model | free, Pro $84.99 |
 | MacWhisper | 178.1 MB | 178.1 MB + model | not stated | works | free, Pro 64 euros once |
