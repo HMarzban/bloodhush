@@ -2681,3 +2681,20 @@ test "A recording without a word is done, but no entry of History" {
         assert told
     }
 }
+
+test "settings that were lost are told until the person has read it" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        let path = std.path.join(DesktopHost.app_data_dir(), core_store.SETTINGS_FILENAME)
+        std.sys.Fs.make_dir_all(DesktopHost.app_data_dir())?
+        std.sys.write_text(path, "{ not json")?
+        let ctrl = LedeController.open()?
+        let ask = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"state.getSnapshot\",\"params\":{}}"
+        let told = ctrl.handle_rpc_json(ask)
+        assert told.contains("\"dataNotice\":\"The settings file was damaged")
+        assert told.contains("settings.json.corrupt")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"data.noticeRead\",\"params\":{}}")
+        assert ctrl.handle_rpc_json(ask).contains("\"dataNotice\":\"\"")
+        let next = LedeController.open()?
+        assert next.handle_rpc_json(ask).contains("\"dataNotice\":\"\"")
+    }
+}

@@ -234,7 +234,8 @@ export function mountHud(container, { isPreview = false } = {}) {
 
     // Two-pass TinyASR streaming display: crisp beam-refined openText + volatile tailText
     const live = liveText(dictation);
-    const isSample = isPreview && !live.full && isListeningPhase(phase);
+    // Once a dictation has ended it is the sample again: its last words would look like a recording that goes on
+    const isSample = isPreview && (PREVIEW_SAMPLE_PHASES.has(dictation.phase) || (!live.full && isListeningPhase(phase)));
     const openText = isSample ? "This is how your words" : live.body;
     const tailText = isSample ? "will look" : live.tail;
     const eouProb = typeof dictation.eouProb === "number" ? dictation.eouProb : (isPreview ? 0.88 : null);
@@ -243,7 +244,7 @@ export function mountHud(container, { isPreview = false } = {}) {
       : { preview: ui.hudShowLivePreview, eou: false, profile: true, lang: true, timer: true, actions: true };
     const showPreview = Boolean(mods.preview) && (Boolean(openText) || Boolean(tailText));
     const textDir = dictation.detectedLangRtl ? "rtl" : "auto";
-    const timerStr = formatTimer(isPreview && dictation.elapsedMs === 0 ? 4000 : dictation.elapsedMs);
+    const timerStr = formatTimer(isPreview && (dictation.elapsedMs === 0 || PREVIEW_SAMPLE_PHASES.has(dictation.phase)) ? 4000 : dictation.elapsedMs);
     const wordCount = [openText, tailText].filter(Boolean).join(" ").trim().split(/\s+/).filter(Boolean).length;
     const shortcutLabel = startKeyLabel(state);
 

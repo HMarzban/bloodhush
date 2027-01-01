@@ -383,13 +383,33 @@ pub fn replace_phrase(
     out.to_str() catch { std.Malformed { .. } => text.clone() }
 }
 
+/// Words alone, in small letters, one space between them. The recognizer writes "My email address." for what somebody
+/// typed as "my email address".
+priv fn spoken_form(s: str) -> str {
+    let low = std.text.lower(s)
+    let out = std.bytes.Bytes.with_capacity(low.len())
+    let gap = false
+    let i: u64 = 0u64
+    while i < low.len() {
+        let c = std.text.decode_char(low, i).c
+        let next = next_char_start(low, i)
+        if is_word_scalar(c) || is_unspaced_script(c) {
+            if gap && out.len() > 0u64 { out.push_str(" ") }
+            gap = false
+            out.push_str(low[i..next])
+        } else {
+            gap = true
+        }
+        i = next
+    }
+    out.to_str() catch { std.Malformed { .. } => low }
+}
+
 priv fn apply_snippets(text: str, snippets: [core_protocol.VoiceSnippet]) -> (str, bool) {
-    let trimmed = text.trim()
-    let trimmed_l = std.text.ascii_lower_str(trimmed)
+    let said = spoken_form(text)
     for s in snippets {
-        if !s.enabled || s.trigger == "" { continue }
-        let trig_l = std.text.ascii_lower_str(s.trigger.trim())
-        if trig_l != "" && trimmed_l == trig_l {
+        if !s.enabled || said == "" { continue }
+        if said == spoken_form(s.trigger) {
             return (s.template.clone(), true)
         }
     }

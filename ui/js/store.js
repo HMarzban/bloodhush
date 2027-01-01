@@ -645,6 +645,7 @@ export function createInitialState() {
       systemAudioEnabled: false,
     },
     fileJobs: [],
+    dataNotice: "",
     history: [],
     dictionary: [],
     snippets: [],
@@ -718,7 +719,7 @@ function normalizePack(p) {
   };
 }
 
-function normalizeRecord(r) {
+export function normalizeRecord(r) {
   const durationMs = typeof r.durationMs === "number" ? r.durationMs : Math.round((r.durationSec || 0) * 1000);
   const createdAtMs = typeof r.createdAtMs === "number" ? r.createdAtMs : (r.createdAt ? Date.parse(r.createdAt) : Date.now());
   return { ...r, durationMs, createdAtMs, words: Array.isArray(r.words) ? r.words : [], segments: Array.isArray(r.segments) ? r.segments : [] };
@@ -1013,6 +1014,7 @@ class LedeStore {
           if (!snapshot.ui || snapshot.ui.micPolicy === undefined) s.ui.micPolicy = snapshot.audio.micPolicy;
         }
       }
+      if (typeof snapshot.dataNotice === "string") s.dataNotice = snapshot.dataNotice;
       if (Array.isArray(snapshot.history)) s.history = snapshot.history.map(normalizeRecord);
     });
   }

@@ -59,6 +59,8 @@ pub struct HistoryQuery {
     @std.Json(omit_empty: true) pub lang: Option<str> = .None
     @std.Json(omit_empty: true) pub profile_id: Option<str> = .None
     pub starred_only: bool = false
+    /// By date also with a search text; otherwise the best match comes first
+    pub newest_first: bool = false
     pub limit: u64 = 50u64
     @std.Json(omit_empty: true) pub cursor: Option<str> = .None
 }
@@ -175,12 +177,12 @@ pub fn load_settings_strict(
 
 /// Load `settings.json` and never let a damaged one stop the app. The damaged file moves to `settings.json.corrupt`.
 /// With a letter cut in two everything else is kept; when nothing can be read, the result is clean defaults.
-/// The second value says that the file was damaged.
+/// The second value says that the file was damaged, the third names its copy when nothing of it could be used.
 pub fn load_settings_or_recover(
     data_dir: str,
     platform: core_protocol.Platform,
-) -> (PersistedSettings, bool) needs { std.sys.Fs } fails { StoreError } {
-    if (try load_settings_strict(data_dir, platform)).ok() is .Some(settings) { return (settings, false) }
+) -> (PersistedSettings, bool, Option<str>) needs { std.sys.Fs } fails { StoreError } {
+    if (try load_settings_strict(data_dir, platform)).ok() is .Some(settings) { return (settings, false, .None) }
     let path = core_protocol.join_path(data_dir, SETTINGS_FILENAME)
     let raw: Vec<u8> = std.sys.Fs.read(path) ?? []
     let backup = backup_path(path)
@@ -189,13 +191,13 @@ pub fn load_settings_or_recover(
     }
     let readable = try std.json.decode<PersistedSettings>(std.text.from_utf8_lossy(raw.view_of()))
     let .Ok(settings) = move readable else {
-        return (PersistedSettings.defaults(platform), true)
+        return (PersistedSettings.defaults(platform), true, .Some(backup))
     }
     save_settings_fs(data_dir, settings) catch {
         // No room for the repaired file: leave the damaged one, which can be read again at the next start
         e => std.sys.Fs.rename(backup, path) catch { _ => fail e }
     }
-    (move settings, true)
+    (move settings, true, .None)
 }
 
 pub fn save_settings_fs(data_dir: str, settings: PersistedSettings) needs { std.sys.Fs } fails { StoreError } {
@@ -359,6 +361,8 @@ pub struct LocalStore {
     pub settings: PersistedSettings
     pub history: Vec<core_protocol.TranscriptRecord>
     pub settings_recovered: bool = false
+    /// Nothing of the settings could be read, so they are the defaults now; the copy of the old file
+    pub settings_lost: Option<str> = .None
     pub corrupt_history_lines: u64 = 0u64
     /// The file was there but could not be read, so `history` does not know what is in it
     pub history_unreadable: bool = false
@@ -449,13 +453,14 @@ pub fn LocalStore.open(
     std.sys.Fs.make_dir_all(data_dir) catch {
         e => fail map_io_err(data_dir, e)
     }
-    let (settings, recovered) = load_settings_or_recover(data_dir, platform)?
+    let (settings, recovered, lost) = load_settings_or_recover(data_dir, platform)?
     let hist = load_history_fs(data_dir)
     LocalStore {
         data_dir: data_dir.clone()
         settings: move settings
         history: move hist.records
         settings_recovered: recovered
+        settings_lost: move lost
         corrupt_history_lines: hist.corrupt_lines_skipped
         history_unreadable: hist.unreadable
     }
@@ -760,7 +765,7 @@ pub fn LocalStore.export_transcript_file(
 
 priv fn split_query_tokens(q: str) -> Vec<str> {
     let tokens: Vec<str> = []
-    let lowered = std.text.ascii_lower_str(q.trim())
+    let lowered = std.text.lower(q.trim())
     if lowered == "" { return tokens }
     for part in lowered.split(" ") {
         let t = part.trim()
@@ -801,10 +806,11 @@ priv fn score_record(
     if tokens.len == 0u64 {
         return .Some(if rec.starred { 1u64 } else { 0u64 })
     }
-    let clean_l = std.text.ascii_lower_str(rec.cleaned_text)
-    let raw_l = std.text.ascii_lower_str(rec.raw_text)
+    let clean_l = std.text.lower(rec.cleaned_text)
+    let raw_l = std.text.lower(rec.raw_text)
     let lang_l = std.text.ascii_lower_str(rec.lang)
     let prof_l = std.text.ascii_lower_str(rec.profile_id)
+    let file_l = std.text.lower(rec.unfinished_file ?? "")
 
     let score: u64 = 0u64
     if phrase_lower != "" && clean_l.contains(phrase_lower) {
@@ -816,7 +822,7 @@ priv fn score_record(
     for tok in tokens {
         let in_clean = clean_l.contains(tok)
         let in_raw = raw_l.contains(tok)
-        let in_meta = lang_l == tok || prof_l == tok
+        let in_meta = lang_l == tok || prof_l == tok || file_l.contains(tok)
         if !in_clean && !in_raw && !in_meta {
             return .None
         }
@@ -861,15 +867,17 @@ pub fn search_records(
         .Some(s) => s.trim()
         .None => ""
     }
-    let phrase_lower = std.text.ascii_lower_str(q_text)
+    let phrase_lower = std.text.lower(q_text)
     let tokens = split_query_tokens(q_text)
-    let has_query = tokens.len() > 0u64
+    let by_score = tokens.len() > 0u64 && !query.newest_first
 
     let matched: Vec<ScoredIdx> = []
     for i in 0..records.len {
         let rec = records[i]
         if query.starred_only && !rec.starred { continue }
-        if !filter_matches_opt(query.source, rec.source) { continue }
+        // Both names stand for a spoken text
+        let source = if rec.source == "mic" { "dictation" } else { rec.source }
+        if !filter_matches_opt(query.source, rec.source) && !filter_matches_opt(query.source, source) { continue }
         if !filter_matches_opt(query.lang, rec.lang) { continue }
         if !filter_matches_opt(query.profile_id, rec.profile_id) { continue }
 
@@ -880,7 +888,7 @@ pub fn search_records(
 
     // Sort: when query has tokens, highest score first then newest timestamp; otherwise newest first.
     matched.sort_by { a, b =>
-        if has_query && a.score != b.score {
+        if by_score && a.score != b.score {
             if a.score > b.score { Ordering.Less } else { Ordering.Greater }
         } else if a.created_at_ms != b.created_at_ms {
             if a.created_at_ms > b.created_at_ms { Ordering.Less } else { Ordering.Greater }

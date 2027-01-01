@@ -280,6 +280,26 @@ test "History search over Persian, CJK and curly-quoted text uses Unicode word b
     assert quoted.total_matched == 1u64
     assert quoted.items[0u64].id == "e1"
 
+    // Capital letters of any script, and the name of a recording that was not finished
+    let cut_off = sample_rec("u1", 5000u64, "file", "ru", "chat", "Привет из Ёлок", "Привет из Ёлок", false)
+    cut_off.unfinished_file = .Some("Överblick.wav")
+    let more: Vec<core_protocol.TranscriptRecord> = [cut_off]
+    for q in ["привет", "ПРИВЕТ ёлок", "överblick", "ÖVERBLICK.WAV"] {
+        let found = search_records(more.view_of(), HistoryQuery { q: .Some(q.clone()), limit: 10u64 })
+        std.test.assert_eq("$q", found.total_matched, 1u64)
+    }
+
+    // The page shows one list by date, and "Dictation" is both names that a spoken text has had
+    let by_date: Vec<core_protocol.TranscriptRecord> = [
+        sample_rec("b1", 1000u64, "mic", "en", "chat", "nets", "Nets", true),
+        sample_rec("b2", 2000u64, "dictation", "en", "chat", "nets nets", "fishnets", false),
+        sample_rec("b3", 3000u64, "file", "en", "chat", "nets", "Nets", false),
+    ]
+    let spoken = search_records(by_date.view_of(), HistoryQuery { q: .Some("nets"), source: .Some("dictation"), newest_first: true })
+    assert spoken.total_matched == 2u64
+    assert spoken.items[0u64].id == "b2"
+    assert spoken.items[1u64].id == "b1"
+
     // A single Persian letter occurs only inside words: scanning steps over multi-byte chars, newest first.
     let letter = search_records(records.view_of(), HistoryQuery { q: .Some("ی"), limit: 10u64 })
     assert letter.total_matched == 2u64
@@ -672,8 +692,9 @@ test "Damaged settings never stop the start: a cut letter costs only itself, and
             std.sys.Fs.make_dir_all(dir)?
             let path = std.path.join(dir, SETTINGS_FILENAME)
             std.sys.Fs.write(path, bytes)?
-            for _ in 0u64..3u64 {
+            for start in 0u64..3u64 {
                 let store = LocalStore.open(dir, core_protocol.Platform.Macos)?
+                std.test.assert_eq("$name: lost, told once", store.settings_lost.is_some(), start == 0u64 && lang == "auto")
                 std.test.assert_eq("$name: language", store.settings.active_lang_setting, lang)
                 std.test.assert_eq("$name: dictionary", store.settings.dictionary.len(), if lang == "fa" { 1u64 } else { 0u64 })
             }

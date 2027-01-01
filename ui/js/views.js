@@ -12,11 +12,11 @@ import {
   rangeField, syncRange, copyText,
 } from "./asr-controls.js";
 import {
-  store, HUD_PRESETS, ACCENT_PRESETS, CORE_MODELS, PACK_REGIONS, CUSTOM_BASE_TO_PRESET,
+  store, normalizeRecord, HUD_PRESETS, ACCENT_PRESETS, CORE_MODELS, PACK_REGIONS, CUSTOM_BASE_TO_PRESET,
   getPackRegion, exportCustomHudJson, formatBytes, formatSpeed, formatTimer, getActiveProfile, isAllowed, keyWorks, desktopHasKey, trayName, STUDIO_HUE_SL,
   holdWhilePressed,
 } from "./store.js";
-import { rpc, mutate, failText, reconnect, quitApp, hasNativeBridge, getTransportMode, dismissClipboardNotice, isNotSaved, OFFLINE_MESSAGE, DOWNLOAD_FAILED } from "./ipc.js";
+import { rpc, mutate, failText, isLiveBackend, reconnect, quitApp, hasNativeBridge, getTransportMode, dismissClipboardNotice, isNotSaved, OFFLINE_MESSAGE, DOWNLOAD_FAILED } from "./ipc.js";
 import { playEarcon } from "./earcons.js";
 import { mountHud } from "./presets.js";
 import { mountShortcutRecorder, renderKeycaps, renderStartKey } from "./shortcuts.js";
@@ -440,7 +440,7 @@ function computeStructuralKey(state, localUi, section) {
     models.packs.map((p) => [p.id, p.status, p.progress, p.speedBps, p.pinnedInRam]),
     state.ui, state.customHud, state.asr, state.profiles, state.shortcuts, state.rewriteConfig,
     state.dictionary, state.snippets, state.permissions, state.audio, state.languageOptions.length,
-    state.history.length, state.history.map((h) => h.id),
+    state.history.length, state.history.map((h) => h.id), localUi.historyLimit, localUi.historySeq, state.dataNotice,
     state.fileJobs.length, state.fileJobs.map((j) => [j.id, j.status, j.progress, j.text?.length || 0, j.words?.length || 0, j.error || ""]),
   ]);
 }
@@ -532,6 +532,8 @@ export function mountStudio(root) {
     settingsTab: "general",
     historyQuery: "",
     historySource: "all",
+    historyLimit: HISTORY_PAGE,
+    historyFound: null, // the answer of the app: { wish, key, items, total }
     selectedHistoryId: store.getState().history[0]?.id || null,
     historyViewMode: "cleaned", // "cleaned" | "diff" | "raw"
     modelQuery: "",
@@ -721,6 +723,12 @@ export function mountStudio(root) {
         <main class="studio-main" id="studio-main" data-keep-scroll="main-${scrollKey}">
           <div class="studio-container" id="studio-view-host">
             ${renderConnectionBanner(state)}
+            ${state.dataNotice ? `
+              <div class="notice-bar" role="status">
+                <span class="ui-prose">${escapeHtml(state.dataNotice)}</span>
+                <button type="button" class="btn btn-sm btn-ghost btn-icon" data-action="data-notice-read" aria-label="Dismiss notice" title="Dismiss">${icon("x", { size: 13 })}</button>
+              </div>
+            ` : ""}
             ${renderSection(section, state, localUi)}
           </div>
         </main>
@@ -1253,6 +1261,35 @@ function renderFileJob(job, state) {
 /* ==========================================================================
    History
    ========================================================================== */
+const HISTORY_PAGE = 50;
+
+const historyWish = (localUi) => JSON.stringify([localUi.historyQuery.trim(), localUi.historySource]);
+const historyKey = (state, localUi) => JSON.stringify([historyWish(localUi), localUi.historyLimit, state.history.length, state.history[0]?.id]);
+
+const historyEntry = (state, localUi, id) => state.history.find((h) => h.id === id) || localUi.historyFound?.items.find((h) => h.id === id);
+
+/** Asks the app for what the History page shows: it knows every entry, the page only the newest. */
+function findHistory(state, localUi) {
+  const key = historyKey(state, localUi);
+  if (!isLiveBackend() || !state.history.length || localUi.historyFound?.key === key || localUi.historyAsked === key) return;
+  localUi.historyAsked = key;
+  clearTimeout(localUi.historyTimer);
+  localUi.historyTimer = setTimeout(async () => {
+    const source = localUi.historySource === "all" ? {} : { source: localUi.historySource };
+    let answer = null;
+    try {
+      answer = await rpc("history.query", { q: localUi.historyQuery.trim(), ...source, newestFirst: true, limit: localUi.historyLimit });
+    } catch { /* the entries that the page holds stay */ }
+    if (localUi.historyAsked !== key) return;
+    const items = Array.isArray(answer?.items) ? answer.items.map(normalizeRecord) : null;
+    localUi.historyAsked = "";
+    if (!items) return;
+    localUi.historyFound = { wish: historyWish(localUi), key, items, total: answer.totalMatched ?? items.length };
+    localUi.historySeq = (localUi.historySeq || 0) + 1;
+    store.update(() => {});
+  }, localUi.historyQuery.trim() ? 120 : 0);
+}
+
 function renderHistoryView(state, localUi) {
   if (!state.history.length) {
     return `
@@ -1264,8 +1301,11 @@ function renderHistoryView(state, localUi) {
     `;
   }
 
+  // The page holds only the newest entries. The app searches all of them (findHistory); until it answers, these do
+  const found = localUi.historyFound?.wish === historyWish(localUi) ? localUi.historyFound : null;
+  const waits = !found && isLiveBackend();
   const q = localUi.historyQuery.trim().toLowerCase();
-  const filtered = state.history.filter((item) => {
+  const filtered = found?.items || state.history.filter((item) => {
     if (localUi.historySource !== "all") {
       if (localUi.historySource === "dictation" || localUi.historySource === "mic") {
         if (item.source !== "mic" && item.source !== "dictation") return false;
@@ -1299,6 +1339,12 @@ function renderHistoryView(state, localUi) {
             </button>
           `).join("")}
         </div>
+        ${found && found.total > filtered.length ? `
+          <div class="row-between">
+            <span class="text-xs muted ui-prose">${filtered.length} of ${found.total}</span>
+            <button type="button" class="btn btn-sm btn-ghost" data-action="history-more">Show More</button>
+          </div>
+        ` : ""}
       </div>
 
       ${selected ? `
@@ -1333,7 +1379,7 @@ function renderHistoryView(state, localUi) {
             <button type="button" class="btn btn-sm btn-ghost btn-danger" data-delete-history="${escapeHtml(selected.id)}">${icon("trash", { size: 13 })} Delete</button>
           </div>
         </section>
-      ` : `<div class="quiet-empty"><span class="ui-prose">No matches</span></div>`}
+      ` : `<div class="quiet-empty"><span class="ui-prose">${waits ? "Searching…" : "No matches"}</span></div>`}
     </div>
   `;
 }
@@ -1649,6 +1695,17 @@ function renderTestButton(isTesting) {
   `;
 }
 
+/** The slider stands at the colour in use: that of the dot, until somebody moves it. */
+function accentHue(ui) {
+  const dot = ui.accent !== "custom" && ACCENT_PRESETS.find((a) => a.id === ui.accent);
+  if (!dot) return ui.customAccentHsl?.h ?? 351;
+  const [r, g, b] = [1, 3, 5].map((at) => parseInt(dot.hex.slice(at, at + 2), 16));
+  const max = Math.max(r, g, b);
+  const span = max - Math.min(r, g, b) || 1;
+  const sixth = max === r ? (g - b) / span : max === g ? (b - r) / span + 2 : (r - g) / span + 4;
+  return Math.round(sixth * 60 + 360) % 360;
+}
+
 function renderStyleView(state, localUi) {
   const { ui, customHud } = state;
   const isWeb = state.connectionMode === "http" || state.connectionMode === "demo";
@@ -1681,8 +1738,8 @@ function renderStyleView(state, localUi) {
       `)}
       <div class="inset-row-col">
         ${rangeField({
-          id: "custom-hue-slider", label: "Accent Hue", value: ui.customAccentHsl?.h ?? 351, min: 0, max: 360,
-          format: "deg", hue: "studio", hueSl: ui.customAccentHsl,
+          id: "custom-hue-slider", label: "Accent Hue", value: accentHue(ui), min: 0, max: 360,
+          format: "deg", hue: "studio", hueSl: ui.accent === "custom" ? ui.customAccentHsl : undefined,
         })}
       </div>
       ${settingRow("Density", segmented("Density", "set-density", [["compact", "Compact"], ["comfortable", "Default"], ["spacious", "Spacious"]], ui.density))}
@@ -1843,7 +1900,7 @@ function renderDesktopKey(state) {
           ? "Hold it while you speak. Or tap it to start, and tap again to stop."
           : "Press it to start, and press again to stop. Holding does not work here: this desktop does not say when a key is let go."}</div>
       </div>
-      <p class="text-xs muted ui-prose">Your desktop listens for this key, so it is also in the keyboard settings of your desktop. ${escapeHtml(BRAND.name)} hears no other keys here: cancel and stop with the buttons.</p>
+      <p class="text-xs muted ui-prose">Your desktop listens for this key, so it is also in the keyboard settings of your desktop, where Change leads. On GNOME, go there to “View and Customize Shortcuts”, then “Custom Shortcuts”. ${escapeHtml(BRAND.name)} hears no other keys here: cancel and stop with the buttons.</p>
     `;
   }
   if (state.keyMode === "desktop_setup") {
@@ -2345,6 +2402,9 @@ function wireViewEvents(root, state, localUi, cleanups) {
   root.querySelector('[data-action="dismiss-lid"]')?.addEventListener("click", () => {
     store.update((s) => { s.dictation.lidSuggestion = null; });
   });
+  root.querySelector('[data-action="data-notice-read"]')?.addEventListener("click", () => {
+    mutate("data.noticeRead", {}, { optimistic: (s) => { s.dataNotice = ""; } });
+  });
   root.querySelector('[data-action="dismiss-clipboard-notice"]')?.addEventListener("click", () => {
     dismissClipboardNotice();
   });
@@ -2414,9 +2474,15 @@ function wireViewEvents(root, state, localUi, cleanups) {
   // History
   root.querySelector("#history-search")?.addEventListener("input", (ev) => {
     localUi.historyQuery = ev.target.value;
+    localUi.historyLimit = HISTORY_PAGE;
     store.update(() => {});
   });
   wireLocalPick("history-source", "historySource");
+  if (root.querySelector(".history-split")) findHistory(state, localUi);
+  root.querySelector('[data-action="history-more"]')?.addEventListener("click", () => {
+    localUi.historyLimit += HISTORY_PAGE * 4;
+    store.update(() => {});
+  });
   wireLocalPick("history-id", "selectedHistoryId");
   wireLocalPick("history-mode", "historyViewMode");
   root.querySelectorAll("[data-open-entry]").forEach((btn) => {
@@ -2429,22 +2495,29 @@ function wireViewEvents(root, state, localUi, cleanups) {
   });
   root.querySelectorAll("[data-export-copy]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const item = state.history.find((h) => h.id === btn.dataset.exportCopy);
+      const item = historyEntry(state, localUi, btn.dataset.exportCopy);
       if (!item) return;
       copyText(state.activeRoute === "history" && localUi.historyViewMode === "raw" ? item.rawText : item.cleanedText);
     });
   });
   root.querySelectorAll("[data-export-fmt]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const item = state.history.find((h) => h.id === btn.dataset.exportId);
+      const item = historyEntry(state, localUi, btn.dataset.exportId);
       if (item) exportTranscript(item, btn.dataset.exportFmt);
     });
   });
   root.querySelectorAll("[data-delete-history]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const hid = btn.dataset.deleteHistory;
+      const askAgain = () => { if (localUi.historyFound) localUi.historyFound.key = ""; localUi.historyAsked = ""; localUi.historySeq = (localUi.historySeq || 0) + 1; };
+      const found = localUi.historyFound;
+      if (found?.items.some((h) => h.id === hid)) localUi.historyFound = { ...found, items: found.items.filter((h) => h.id !== hid), total: found.total - 1 };
       mutate("history.delete", { id: hid }, { optimistic: (s) => { s.history = s.history.filter((h) => h.id !== hid); } })
-        .then((r) => { if (r !== undefined) store.pushToast("Deleted", "info"); });
+        .then((r) => {
+          askAgain();
+          if (r !== undefined) store.pushToast("Deleted", "info");
+          else store.update(() => {});
+        });
     });
   });
 

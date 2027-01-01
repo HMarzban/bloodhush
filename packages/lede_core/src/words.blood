@@ -19,6 +19,9 @@ pub fn host_error_text(e: HostError) -> str {
     }
 }
 
+pub const REWRITE_ADDRESS: str = "Rewriting works only with a program on this computer. Enter its address, for example http://127.0.0.1:11434/v1."
+pub const REWRITE_NO_ANSWER: str = "No answer from the rewrite program. Check that it runs on this computer and that the address is right."
+
 const NO_RECORDING: str = "This file could not be read as a recording. It may be damaged."
 
 /// Why speech could not be recognized, in a recording or while speaking.

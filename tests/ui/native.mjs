@@ -41,6 +41,12 @@ async function app(name, os, more) {
     if (method === "permissions.request") return { status: state.permissions[params.kind] };
     if (method === "file.pickAndEnqueue" || method === "history.export") return { cancelled: true };
     if (method === "dictation.start") return { sessionId: "s1" };
+    if (method === "data.noticeRead") state.dataNotice = "";
+    if (method === "history.delete" && more.all) { more.all.splice(more.all.findIndex((r) => r.id === params.id), 1); state.history = more.all.slice(0, 50); return { deleted: true }; }
+    if (method === "history.query") {
+      const hits = (more.all || state.history).filter((r) => (!params.source || r.source === params.source) && r.cleanedText.toLowerCase().includes((params.q || "").toLowerCase()));
+      return { items: hits.slice(0, params.limit), totalMatched: hits.length };
+    }
     return { ok: true };
   };
   const open = async (path = "/index.html", size = { width: 1100, height: 760 }, lastTheme = "") => {
@@ -638,6 +644,52 @@ async function faults() {
   await s.kill();
 }
 
+/* What the person has collected: old entries of History, settings that were lost, and the Style page */
+async function kept() {
+  const linux = { platform: "linux_wayland", keyMode: "desktop_hold", keyLabel: "Ctrl+Alt+Space" };
+  const all = Array.from({ length: 320 }, (_, i) => ({ ...spoken, id: `tr-${i}`, createdAtMs: 1e12 - i, source: i % 2 ? "file" : "dictation", rawText: `entry number ${i}.`, cleanedText: `Entry number ${i}.` }));
+  const a = await app("history", "linux", { ...linux, all, history: all.slice(0, 50) });
+  const page = await a.open();
+  await go(page, "history");
+  const rows = () => page.locator(".history-row").count();
+  const shows = async (n, what) => { await page.waitForFunction(([want]) => document.querySelectorAll(".history-row").length === want, [n]).catch(() => {}); check(what, await rows() === n, `${await rows()} rows`); };
+  await page.locator("[data-action=history-more]").click();
+  await shows(250, "History shows more than the newest 50");
+  await page.locator("#history-search").fill("number 311");
+  await shows(1, "the search finds an old entry");
+  check("and shows its text", await has(page, "Entry number 311."));
+  check("the search field keeps the keyboard", await page.evaluate(() => document.activeElement?.id === "history-search"));
+  await page.locator("[data-delete-history]").click();
+  await shows(0, "an old entry can be deleted");
+  check("and is gone for the app too", a.called("history.delete")[0]?.params.id === "tr-311" && await has(page, "No matches"), await text(page));
+  await page.locator("#history-search").fill("");
+  await page.locator("[data-history-source=file]").click();
+  await shows(50, "only recordings of files, from all entries");
+  check("with their number", await has(page, "50 of 159"), await text(page));
+  await a.kill();
+
+  const lost = "The settings file was damaged, so all settings are new.";
+  const b = await app("lost", "linux", { ...linux, dataNotice: lost, ui: { preset: "glass-pill", theme: "light", accent: "cobalt", customAccentHsl: { h: 137, s: 78, l: 52 }, hudShowLivePreview: true } });
+  const other = await b.open();
+  check("lost settings are told", await has(other, lost));
+  await other.locator("[data-action=data-notice-read]").click();
+  await other.waitForTimeout(100);
+  check("until somebody has read it", !(await has(other, lost)) && b.called("data.noticeRead").length === 1);
+
+  await go(other, "style");
+  check("the hue stands at the colour of the dot", await other.locator("#custom-hue-slider").inputValue() === "216", await other.locator("#custom-hue-slider").inputValue());
+  await other.tell("dictation.state", { phase: "listening_speech", sessionId: "s1", elapsedMs: 10000 });
+  await other.tell("dictation.partial", { sessionId: "s1", openText: "We mended the nets", tailText: "today", eouProb: 0.2 });
+  const during = await text(other);
+  await other.tell("dictation.final", { sessionId: "s1", transcriptId: "tr-9", rawText: "we mended the nets today", cleanedText: "We mended the nets today.", lang: "en", rtl: false, wordCount: 5, injected: true, durationMs: 10000, words: [] });
+  await other.waitForTimeout(150);
+  const after = await other.locator("#appearance-live-hud").innerText();
+  check("the preview is the sample again once a dictation has ended", /We mended/.test(during) && /This is how your words/.test(after) && !/We mended|0:10/.test(after), `${during} || ${after}`);
+  await go(other, "settings/shortcuts");
+  check("the page says where the desktop keeps the key", await has(other, "Custom Shortcuts"));
+  await b.kill();
+}
+
 // Only some of it: node tests/ui/native.mjs layout
 const wanted = (part) => !process.argv[2] || process.argv.slice(2).includes(part);
 const byName = (name) => WHO.find((w) => w[0] === name);
@@ -648,6 +700,7 @@ const parts = {
   rest: () => [rest()],
   person: () => [person()],
   faults: () => [faults()],
+  kept: () => [kept()],
   layout: () => [
     layout(hold, ["light", "dark"]), layout(hold, ["oled", "blood"]), layout(hold, ["cyberpunk"]),
     layout(permission, ["light", "cyberpunk"]), layout(byName("linux setup"), ["dark"]), layout(byName("linux none"), ["blood"]),

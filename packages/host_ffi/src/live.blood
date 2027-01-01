@@ -1076,20 +1076,20 @@ pub layer DesktopHost.Live: lede_core.DesktopHost, LiveShimCtrl needs { HostRaw,
 
     fn rewrite_text(endpoint: str, model: str, system_prompt: str, text: str) -> lede_core.RewriteResult {
         if model.trim() == "" {
-            return lede_core.RewriteResult { ok: false, text: "", error: "Enter a rewrite model name" }
+            return lede_core.RewriteResult { ok: false, text: "", error: "Enter the name of a model." }
         }
         provide { std.mem.Arena } {
             let c_ep = std.ffi.CStr.from_str(endpoint) catch {
-                std.Malformed { .. } => return lede_core.RewriteResult { ok: false, text: "", error: "Invalid rewrite endpoint" }
+                std.Malformed { .. } => return lede_core.RewriteResult { ok: false, text: "", error: lede_core.REWRITE_ADDRESS }
             }
             let c_model = std.ffi.CStr.from_str(model) catch {
-                std.Malformed { .. } => return lede_core.RewriteResult { ok: false, text: "", error: "Invalid rewrite model" }
+                std.Malformed { .. } => return lede_core.RewriteResult { ok: false, text: "", error: "Enter the name of a model." }
             }
             let c_prompt = std.ffi.CStr.from_str(system_prompt) catch {
-                std.Malformed { .. } => return lede_core.RewriteResult { ok: false, text: "", error: "Invalid rewrite system prompt" }
+                std.Malformed { .. } => return lede_core.RewriteResult { ok: false, text: "", error: "The instruction for rewriting cannot be used. Write it again." }
             }
             let c_text = std.ffi.CStr.from_str(text) catch {
-                std.Malformed { .. } => return lede_core.RewriteResult { ok: false, text: "", error: "Invalid rewrite input text" }
+                std.Malformed { .. } => return lede_core.RewriteResult { ok: false, text: "", error: "This text cannot be rewritten." }
             }
             let buf = Vec.filled<u8>(65536u64, 0u8)
             let rc = HostRaw.shim_rewrite_text(c_ep, c_model, c_prompt, c_text, mut buf)
@@ -1098,12 +1098,12 @@ pub layer DesktopHost.Live: lede_core.DesktopHost, LiveShimCtrl needs { HostRaw,
                 return lede_core.RewriteResult { ok: true, text: out_str, error: "" }
             }
             let err_msg = match rc {
-                LEDE_ERR_INVALID_ARG => "Only localhost rewrite endpoints are allowed"
-                LEDE_ERR_BUF_TOO_SMALL => "Rewrite response exceeded buffer limit"
-                LEDE_ERR_UNSUPPORTED => "Local rewrite not supported on this host"
-                LEDE_ERR_IO => "Could not reach local rewrite server"
-                LEDE_ERR_CORRUPT => "Unexpected response from local rewrite server"
-                _ => "Local rewrite failed (code ${rc})"
+                LEDE_ERR_INVALID_ARG => lede_core.REWRITE_ADDRESS
+                LEDE_ERR_BUF_TOO_SMALL => "The rewrite program sent too much text. Try another model."
+                LEDE_ERR_UNSUPPORTED => "Rewriting does not work on this system."
+                LEDE_ERR_IO => lede_core.REWRITE_NO_ANSWER
+                LEDE_ERR_CORRUPT => "The rewrite program answered, but not as expected. Check the address and the name of the model."
+                _ => lede_core.REWRITE_NO_ANSWER
             }
             lede_core.RewriteResult { ok: false, text: "", error: err_msg }
         }

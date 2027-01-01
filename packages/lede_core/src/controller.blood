@@ -510,6 +510,8 @@ pub struct LedeController {
     priv last_app_id: str = ""
     priv last_window_title: str = ""
     priv last_dl_tray_tooltip: str = ""
+    /// What happened to the files of the person at the start, until the page says that it was read
+    priv data_notice: str = ""
     priv active_downloads: Vec<ActiveDownload> = []
     priv file_jobs: Vec<QueuedFileJob> = []
     priv pin_for_utterance_only: bool = false
@@ -779,6 +781,13 @@ pub fn LedeController.open() -> LedeController needs { std.sys.Fs, DesktopHost }
             })
         }
     }
+    let data_notice = if store.settings_lost is .Some(kept) {
+        "The settings file was damaged, so all settings are new: keys, profiles, vocabulary and snippets too. History and languages are still here. The old file was kept: $kept"
+    } else if store.history_unreadable {
+        "History could not be read. Nothing in it was changed. Quit Bloodhush and open it again."
+    } else {
+        ""
+    }
     let fsm = core_shortcuts.ShortcutFsm.new(store.settings.shortcuts.clone())
     let _ = DesktopHost.register_hotkeys(store.settings.shortcuts.view_of())
 
@@ -806,6 +815,7 @@ pub fn LedeController.open() -> LedeController needs { std.sys.Fs, DesktopHost }
 
     let ctrl = LedeController {
         platform
+        data_notice: move data_notice
         store: move store
         fsm: move fsm
         permissions: core_protocol.PermissionsSnapshot {}
@@ -1112,6 +1122,7 @@ priv fn build_snapshot_value(ctrl: LedeController) -> std.json.Value fails { std
             } else {
                 ctrl.store.history.clone()
             }
+            ob.push("dataNotice", std.json.Value.Str { value: ctrl.data_notice.clone() })
             ob.push("hudVisible", std.json.Value.Bool { value: ctrl.hud_visible })
             ob.push("customHud", core_protocol.to_json_value<core_protocol.CustomHudState>(ctrl.store.settings.custom_hud)?)
             ob.push("rewriteConfig", core_protocol.to_json_value<core_protocol.RewriteConfig>(ctrl.store.settings.rewrite_config)?)
@@ -2125,9 +2136,12 @@ priv fn finalize_dictation_commit(
     let saved_id = if saved && !silent { tr_id } else { "" }
 
     clear_utterance_pin(mut ctrl)
-    // Menu Bar style has no display for the notice, and the window may be closed: the mark in the menu bar gets a "!"
-    let only_tray = ctrl.store.settings.ui.preset is core_protocol.HudPreset.Stealth
-    DesktopHost.set_tray_status(if only_tray && ctrl.clipboard_only_notice is .Some(_) { TrayStatus.Error } else { TrayStatus.Idle })
+    // Menu Bar style has no display for the notice, and the window may be closed: the mark in the menu bar gets a "!",
+    // and says what it means when the pointer rests on it
+    DesktopHost.set_tray_status(TrayStatus.Idle)
+    if ctrl.store.settings.ui.preset is core_protocol.HudPreset.Stealth && ctrl.clipboard_only_notice is .Some(notice) {
+        DesktopHost.set_tray_state(TrayStatus.Error, "Bloodhush — $notice")
+    }
     maybe_play_earcon(ctrl, EARCON_COMMIT)
     if ctrl.hud_visible && ctrl.hud_auto_shown {
         ctrl.hud_hide_at_ms = now_ms + if ctrl.clipboard_only_notice is .Some(_) {
@@ -2711,7 +2725,7 @@ priv fn dispatch_rpc(
                     return core_protocol.RpcResponse.err(
                         move id,
                         core_protocol.RPC_INVALID_PARAMS,
-                        "rewrite endpoint must be a localhost http:// URL (127.0.0.1, localhost, or [::1])",
+                        REWRITE_ADDRESS,
                     )
                 }
                 next.endpoint = trimmed
@@ -2720,7 +2734,7 @@ priv fn dispatch_rpc(
                 return core_protocol.RpcResponse.err(
                     move id,
                     core_protocol.RPC_INVALID_PARAMS,
-                    "rewrite endpoint must be a localhost http:// URL (127.0.0.1, localhost, or [::1])",
+                    REWRITE_ADDRESS,
                 )
             }
             if j_str(params, "model") is .Some(m) { next.model = m.trim() }
@@ -2749,7 +2763,7 @@ priv fn dispatch_rpc(
                 return core_protocol.RpcResponse.err(
                     move id,
                     core_protocol.RPC_INVALID_PARAMS,
-                    "rewrite endpoint must be a localhost http:// URL (127.0.0.1, localhost, or [::1])",
+                    REWRITE_ADDRESS,
                 )
             }
             let model = match j_str(params, "model") {
@@ -2770,7 +2784,7 @@ priv fn dispatch_rpc(
             if res.ok {
                 ob.push("reply", std.json.Value.Str { value: res.text.trim() })
             } else {
-                let err_msg = if res.error != "" { res.error.clone() } else { "Local rewrite server unavailable" }
+                let err_msg = if res.error != "" { res.error.clone() } else { REWRITE_NO_ANSWER }
                 ob.push("error", std.json.Value.Str { value: err_msg })
             }
             core_protocol.RpcResponse.ok(move id, ob.finish())
@@ -2786,6 +2800,11 @@ priv fn dispatch_rpc(
                 )
             }
             DesktopHost.open_studio(canon_route)
+            core_protocol.RpcResponse.ok(move id, j_ok_val())
+        }
+
+        "data.noticeRead" => {
+            ctrl.data_notice = ""
             core_protocol.RpcResponse.ok(move id, j_ok_val())
         }
 
@@ -3252,7 +3271,10 @@ priv fn dispatch_rpc(
             }
             let unpacked = if file_path.ends_with(".gz") {
                 core_models.verify_and_unpack(raw_bytes, pack.sha256, core_models.DEFAULT_MAX_MODEL_UNPACK_BYTES) catch {
-                    me => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INVALID_PARAMS, "ModelCorrupt: $me")
+                    core_models.ModelError.UnknownModel { .. }
+                    | core_models.ModelError.ModelCorrupt { .. }
+                    | core_models.ModelError.GzipFailed { .. }
+                    | core_models.ModelError.EmptyPayload => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INVALID_PARAMS, "This file is damaged, or it is another language. Download it again.")
                 }
             } else {
                 raw_bytes
@@ -3330,6 +3352,7 @@ priv fn dispatch_rpc(
                 lang: j_str(params, "lang")
                 profile_id: j_str(params, "profileId")
                 starred_only: j_bool(params, "starred") ?? (j_bool(params, "starredOnly") ?? false)
+                newest_first: j_bool(params, "newestFirst") ?? false
                 limit: j_u64(params, "limit") ?? 50u64
                 cursor: j_str(params, "cursor")
             }

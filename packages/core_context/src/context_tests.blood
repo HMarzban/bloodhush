@@ -80,6 +80,20 @@ test "Post-processor handles self-correction, spoken commands, dictionary, and s
     // Snippet trigger expands cleanly
     let snip_out = post_process("  My Calendly  ", email, terms.view_of(), snippets.view_of())
     assert snip_out == "https://cal.example.com/demo"
+    // As the recognizer writes it, with a capital letter and a full stop; and not inside a longer text
+    for said in ["My Calendly.", "my calendly?", "My, Calendly…", "¿My calendly?"] {
+        assert post_process(said, email, terms.view_of(), snippets.view_of()) == "https://cal.example.com/demo"
+    }
+    assert post_process("My calendly is new.", email, terms.view_of(), snippets.view_of()) == "My calendly is new."
+    assert post_process("...", email, terms.view_of(), snippets.view_of()) != "https://cal.example.com/demo"
+    let other: Vec<core_protocol.VoiceSnippet> = [
+        core_protocol.VoiceSnippet { id: "s2", trigger: "моя почта", template: "a@b.c", enabled: true },
+        core_protocol.VoiceSnippet { id: "s3", trigger: "ÉCOLE", template: "d@e.f", enabled: true },
+        core_protocol.VoiceSnippet { id: "s4", trigger: "我的邮箱", template: "g@h.i", enabled: true },
+    ]
+    assert post_process("Моя почта.", email, terms.view_of(), other.view_of()) == "a@b.c"
+    assert post_process("École.", email, terms.view_of(), other.view_of()) == "d@e.f"
+    assert post_process("我的邮箱。", email, terms.view_of(), other.view_of()) == "g@h.i"
 
     // TinyASR context biasing filters by active profile
     let ctx_email = build_tinyasr_context(terms.view_of(), "email")
