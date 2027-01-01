@@ -115,6 +115,7 @@ async function words([name, os, more, expected]) {
   check(`${name}: the guide starts with the language, step 1 of 2`, (await has(page, "Step 1 of 2")) && !NOT_HERE.test(await text(page)), await text(page));
   await page.locator("[data-onboard-next]").click();
   check(`${name}: then says how to start, and offers the displays`, (await has(page, expected.start)) && (await page.locator(".onboard-presets button").count()) === 6 && !NOT_HERE.test(await text(page)), await text(page));
+  check(`${name}: a question of the desktop is no promise, since not every desktop has one`, !/asks you once/.test(await text(page)));
   const guideButton = page.locator('#onboarding-root [data-action="setup-key"]');
   check(`${name}: the guide ${expected.button ? "has" : "needs no"} button for the key`, (await guideButton.count()) === (expected.button ? 1 : 0));
   check(`${name}: "Ready" is only said when it is true`, (await page.locator("#onboarding-root .view-title").innerText()) === (expected.button ? "Almost Ready" : "Ready"));
@@ -333,6 +334,21 @@ async function person() {
 }
 
 async function rest() {
+  /* The first download: one language, and a helper that comes along with it */
+  const d = await app("first download", "linux", {
+    platform: "linux_x11", keyMode: "raw", onboardingCompleted: false, history: [],
+    models: { core: { sileroVad: "not_downloaded", tinyLid: "installed", tinyPar: "installed" }, packs: [{ id: "en", nameEn: "English", nameNative: "English", status: "downloading", sizeBytes: 50e6 }] },
+  });
+  const guide = await d.open();
+  const progress = (packId, status) => guide.tell("model.download_progress", { packId, status, downloadedBytes: 1, totalBytes: 2 });
+  await progress("silero_vad", "downloading");
+  await progress("silero_vad", "installed");
+  await guide.waitForTimeout(100);
+  check("the helper of the first language is no news", !/Silero|is ready/.test(await text(guide)), await text(guide));
+  await progress("en", "installed");
+  check("the language is", await has(guide, "English is ready. It works without the internet."), await text(guide));
+  await d.kill();
+
   /* What the host can change while the window is open, and the sounds */
   const a = await app("sounds", "linux", { platform: "linux_x11", keyMode: "raw" });
   const page = await a.open();

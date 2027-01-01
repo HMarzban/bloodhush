@@ -1801,7 +1801,7 @@ function renderDesktopKey(state) {
   if (state.keyMode === "desktop_setup") {
     return `
       <div class="notice-bar" role="status">
-        <span class="ui-prose">No key yet. Your desktop gives ${escapeHtml(BRAND.name)} one when you agree.</span>
+        <span class="ui-prose">No key yet. ${escapeHtml(BRAND.name)} can get one from your desktop. If it asks, allow it.</span>
         ${setupKeyButton}
       </div>
     `;
@@ -2023,12 +2023,8 @@ function renderOnboardPermissions(state, localUi) {
 }
 
 function renderOnboardLanguage(state) {
-  const vad = coreStatus(state, "silero_vad");
   return `
-    <div class="row-between">
-      <h3 class="view-title ui-prose">Language</h3>
-      ${isBusyStatus(vad) ? `<span class="badge ltr-isolate">Silero VAD ${vad === "verifying" ? "Verifying…" : `${toPct(state.models.coreProgress?.silero_vad)}%`}</span>` : ""}
-    </div>
+    <h3 class="view-title ui-prose">Language</h3>
     <div class="inset-group">
       ${getOnboardingStarterPacks(state).map((p) => `
         <div class="pack-row" data-onboard-pack="${escapeHtml(p.id)}" title="${packTooltip(p)}">
@@ -2054,7 +2050,7 @@ function renderOnboardReady(state, localUi) {
     <h3 class="view-title ui-prose">${noKey || canSetUp ? "Almost Ready" : "Ready"}</h3>
     ${canSetUp ? `
       <div class="notice-bar" role="status">
-        <span class="ui-prose">One thing is left: a key to start with. Your desktop asks you once.</span>
+        <span class="ui-prose">One thing is left: a key to start with. If your desktop asks, allow it.</span>
         ${setupKeyButton}
       </div>
     ` : ""}

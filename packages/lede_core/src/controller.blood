@@ -1556,7 +1556,7 @@ priv fn start_dictation_internal(
             emit_dictation_error(
                 mut ctrl,
                 "SILERO_VAD_DOWNLOADING",
-                "Finishing required Silero VAD download (~2 MiB) — try again in a few seconds.",
+                "One small part (2 MB) is still being downloaded. Try again in a few seconds.",
                 .Some("open_models"),
             )
         } else {
@@ -1564,7 +1564,7 @@ priv fn start_dictation_internal(
             emit_dictation_error(
                 mut ctrl,
                 "SILERO_VAD_MISSING",
-                "Downloading required Silero VAD engine (~2 MiB) — ready in a few seconds.",
+                "One small part (2 MB) was missing and is being downloaded. Try again in a few seconds.",
                 .Some("open_models"),
             )
         }

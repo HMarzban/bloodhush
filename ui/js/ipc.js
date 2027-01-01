@@ -318,14 +318,10 @@ export function dispatchNotification(method, params) {
         }
         const coreKey = CORE_MODEL_KEYS[params.packId];
         if (coreKey) {
-          const prevCore = s.models.core[coreKey];
           s.models.core[coreKey] = params.status;
           s.models.coreProgress = s.models.coreProgress || {};
           s.models.coreProgress[params.packId] = params.totalBytes ? params.downloadedBytes / params.totalBytes : params.progress || 0;
-          if (params.status === "installed" && prevCore !== "installed") {
-            const def = CORE_MODELS.find((c) => c.id === params.packId);
-            newlyInstalledLabel = def?.name || params.packId;
-          }
+          // A helper that comes along with the language is not news for anybody
         }
         const pack = s.models.packs.find((p) => p.id === params.packId);
         if (pack) {
@@ -344,7 +340,7 @@ export function dispatchNotification(method, params) {
       });
       if (failedLabel) store.pushToast(`${failedLabel}: ${params.error || DOWNLOAD_FAILED}`, "error");
       if (newlyInstalledLabel) {
-        store.pushToast(`${newlyInstalledLabel} is ready for offline dictation.`, "success");
+        store.pushToast(`${newlyInstalledLabel} is ready. It works without the internet.`, "success");
       }
       break;
     }
