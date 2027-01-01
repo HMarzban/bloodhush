@@ -1,7 +1,6 @@
 //! Puts a finished text where the cursor is: clipboard, Ctrl+V, and the old clipboard back.
 //!
-//! All of it runs on a thread of its own. It owns a window that is never seen, because a clipboard without an owner
-//! window refuses data, and it waits there until the old clipboard may come back.
+//! All of it runs on a thread of its own, which also waits until the old clipboard may come back.
 
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Mutex, OnceLock};
@@ -21,8 +20,8 @@ use windows::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, DispatchMessageW, GetForegroundWindow, GetWindowThreadProcessId, HWND_MESSAGE, MSG,
-    PM_REMOVE, PeekMessageW, WINDOW_EX_STYLE, WINDOW_STYLE,
+    CreateWindowExW, DestroyWindow, GetForegroundWindow, GetWindowThreadProcessId, HWND_MESSAGE, WINDOW_EX_STYLE,
+    WINDOW_STYLE,
 };
 use windows::core::{PCWSTR, w};
 
@@ -91,17 +90,27 @@ fn text_format(text: &str) -> (u32, Vec<u8>) {
     (CF_UNICODETEXT, text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect())
 }
 
-struct Clipboard;
+/// The open clipboard. Without an owner window it refuses data. The window goes as soon as it is closed, because the next
+/// program that copies sends a message to the owner and would wait for a thread that sleeps.
+struct Clipboard(HWND);
 
 impl Clipboard {
     /// Another program may hold it for a moment.
-    fn open(owner: HWND) -> Option<Self> {
+    fn open() -> Option<Self> {
+        let owner = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0), w!("STATIC"), PCWSTR::null(), WINDOW_STYLE(0), 0, 0, 0, 0,
+                Some(HWND_MESSAGE), None, None, None,
+            )
+        }
+        .ok()?;
         for turn in 0..25 {
             if unsafe { OpenClipboard(Some(owner)) }.is_ok() {
-                return Some(Self);
+                return Some(Self(owner));
             }
             std::thread::sleep(Duration::from_millis(if turn < 5 { 2 } else { 10 }));
         }
+        let _ = unsafe { DestroyWindow(owner) };
         None
     }
 
@@ -163,7 +172,10 @@ impl Clipboard {
 
 impl Drop for Clipboard {
     fn drop(&mut self) {
-        let _ = unsafe { CloseClipboard() };
+        unsafe {
+            let _ = CloseClipboard();
+            let _ = DestroyWindow(self.0);
+        }
     }
 }
 
@@ -222,8 +234,8 @@ fn press_paste(shift: bool) -> bool {
     keys::send(&inputs)
 }
 
+#[derive(Default)]
 struct Worker {
-    window: HWND,
     waiting: Option<Waiting>,
     behind: Option<Behind>,
 }
@@ -231,7 +243,7 @@ struct Worker {
 impl Worker {
     fn set_plain(&mut self, text: &str) -> bool {
         self.waiting = None;
-        Clipboard::open(self.window).is_some_and(|c| c.write(&vec![text_format(text)]))
+        Clipboard::open().is_some_and(|c| c.write(&vec![text_format(text)]))
     }
 
     fn paste(&mut self, text: &str, restore_ms: u32, flags: u32) -> i32 {
@@ -277,7 +289,7 @@ impl Worker {
                 return LEDE_ERR_INTERNAL;
             }
         } else {
-            let Some(clipboard) = Clipboard::open(self.window) else { return LEDE_ERR_INTERNAL };
+            let Some(clipboard) = Clipboard::open() else { return LEDE_ERR_INTERNAL };
             // A second dictation before the old clipboard came back: what counts is still the old one
             let old = match self.waiting.take() {
                 Some(w) if w.only_if == unsafe { GetClipboardSequenceNumber() } => Some(w.old),
@@ -318,7 +330,7 @@ impl Worker {
         if w.only_if != unsafe { GetClipboardSequenceNumber() } {
             return;
         }
-        if let Some(clipboard) = Clipboard::open(self.window)
+        if let Some(clipboard) = Clipboard::open()
             && w.only_if == unsafe { GetClipboardSequenceNumber() }
         {
             let mut formats = w.old;
@@ -349,11 +361,6 @@ impl Worker {
                     return;
                 }
             }
-            // Windows tells the owner when its clipboard content is replaced
-            let mut msg = MSG::default();
-            while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
-                unsafe { DispatchMessageW(&msg) };
-            }
         }
     }
 }
@@ -373,15 +380,7 @@ fn ask(job: impl FnOnce(Sender<i32>) -> Job) -> i32 {
             }
         }
         let (tx, rx) = mpsc::channel();
-        let started = std::thread::Builder::new().name("paste".into()).spawn(move || unsafe {
-            let window = CreateWindowExW(
-                WINDOW_EX_STYLE(0), w!("STATIC"), PCWSTR::null(), WINDOW_STYLE(0), 0, 0, 0, 0,
-                Some(HWND_MESSAGE), None, None, None,
-            );
-            let Ok(window) = window else { return };
-            Worker { window, waiting: None, behind: None }.run(rx);
-            let _ = DestroyWindow(window);
-        });
+        let started = std::thread::Builder::new().name("paste".into()).spawn(move || Worker::default().run(rx));
         if started.is_err() {
             break;
         }

@@ -6,6 +6,7 @@
 //! - `keys.rs`  the dictation key while another program is in front
 //! - `paste.rs` clipboard and Ctrl+V
 //! - `control.rs` a second start, `--toggle` and `--quit` reach the running copy
+//! - `console.rs` words on a terminal when it was started from one
 //! - `shell.rs` program in front, file dialogs, start with Windows, microphone switch
 //!
 //! Data lies in `%APPDATA%\app.bloodhush.desktop`, everything that can be made again in `%LOCALAPPDATA%`.
@@ -23,6 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::HSTRING;
 
+mod console;
 mod control;
 mod keys;
 mod paste;
