@@ -48,7 +48,7 @@ const uint8_t *lede_internal_icon(int32_t index, size_t *len_out);
     X(gdk_set_allowed_backends) X(gdk_set_program_class) X(gdk_rgba_parse) X(gdk_display_get_default) \
     X(gdk_display_get_default_seat) X(gdk_seat_get_pointer) X(gdk_device_get_position) X(gdk_display_get_monitor_at_point) \
     X(gdk_monitor_get_geometry) X(gdk_monitor_get_workarea) X(gdk_screen_get_default) X(gdk_screen_get_rgba_visual) \
-    X(gdk_window_get_state) X(gdk_property_change) X(gdk_window_raise) X(gdk_atom_intern_static_string) \
+    X(gdk_window_get_state) X(gdk_property_change) X(gdk_window_raise) X(gdk_window_move_resize) X(gdk_atom_intern_static_string) \
     X(gdk_drag_context_list_targets) X(gdk_drag_status) X(gdk_pixbuf_new_from_stream) \
     /* GTK */ \
     X(gtk_disable_setlocale) X(gtk_init_check) X(gtk_window_new) X(gtk_window_set_title) X(gtk_window_set_default_size) \
@@ -728,8 +728,10 @@ static void lede_place_hud(int32_t x, int32_t y) {
         left = room.x + room.width - w - 18;
         top = room.y + (room.height - h) / 2;
     }
-    G.gtk_window_move((GtkWindow *)g_hud.window, left, top);
+    /* GTK moves at once and resizes later; between the two it would jump */
+    if (!lede_xid(&g_hud)) G.gtk_window_move((GtkWindow *)g_hud.window, left, top);
     G.gtk_window_resize((GtkWindow *)g_hud.window, w, h);
+    if (lede_xid(&g_hud)) G.gdk_window_move_resize(G.gtk_widget_get_window(g_hud.window), left, top, w, h);
     /* The window takes clicks only where its shape is */
     cairo_rectangle_int_t hit = { (w - g_show.w) / 2, 0, g_show.click_through ? 0 : g_show.w, g_show.click_through ? 0 : g_show.h };
     cairo_region_t *region = G.cairo_region_create_rectangle(&hit);
