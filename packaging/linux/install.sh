@@ -117,7 +117,10 @@ done < "${here}/${id}.desktop" > "${launcher}"
 refresh_menus
 
 say "Bloodhush is installed. Open it from your app menu."
-if ! ldconfig -p 2>/dev/null | grep -q 'libwebkit2gtk-4\.1\.so\.0'; then
+# The whole list is read first: a grep that stops at the first hit ends ldconfig, and pipefail takes that for "not found".
+# Debian keeps ldconfig where only root looks.
+libraries="$(PATH="${PATH}:/usr/sbin:/sbin" ldconfig -p 2>/dev/null || true)"
+if [[ "${libraries}" != *"libwebkit2gtk-4.1.so.0 "* ]]; then
   say ""
   say "One part is missing for its window, WebKitGTK 4.1. Install it with:"
   if command -v apt >/dev/null; then say "  sudo apt install libwebkit2gtk-4.1-0"
