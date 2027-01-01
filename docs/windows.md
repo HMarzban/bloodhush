@@ -26,7 +26,7 @@ Without an installer: download `bloodhush-windows-x86_64.zip`, right-click it, c
 2. Click into the app where the text should go.
 3. Hold the right **Ctrl** key, speak, and let go. Bloodhush types the text there.
 
-Another key: **Settings**, **Shortcut**. Right Alt is not a good choice on many keyboards, because it types characters such as @ and €.
+Another key: **Settings**, **Shortcuts**. Right Alt is not a good choice on many keyboards, because it types characters such as @ and €.
 
 The **Close** button of the window only hides it. The icon beside the clock opens it again and has **Quit**. Windows may keep the icon behind the arrow **^**. Drag it out to always see it.
 
