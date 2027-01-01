@@ -564,7 +564,7 @@ static struct {
     bool arrived;          /* a piece of a long answer */
     xcb_timestamp_t clock;
     bool clock_told;
-    bool saved;            /* the clipboard manager has our text */
+    bool fetched;          /* somebody has read what we put there last */
 } g_clip = {.mu = PTHREAD_MUTEX_INITIALIZER, .finished = PTHREAD_COND_INITIALIZER, .fd = -1};
 
 #define AT(id) (g_clip.atom[A_##id])
@@ -741,6 +741,7 @@ static void on_request(const xcb_selection_request_event_t *q) {
         ok = serve(c, q->requestor, q->target, prop, g_clip.since, &text);
     }
     if (text) {
+        g_clip.fetched = true;
         g_clip.taken++;
         if (g_clip.active && ((g_clip.active ^ q->requestor) & ~g_clip.x.id_mask) == 0) g_clip.taken_front++;
     }
@@ -860,6 +861,7 @@ static bool clip_own(Content *c) {
     content_drop(g_clip.ours);
     g_clip.ours = c;
     g_clip.since = t;
+    g_clip.fetched = false;
     g_clip.taken = g_clip.taken_front = 0;
     return true;
 }
@@ -2184,6 +2186,20 @@ static bool press_x11(int how) {
     return true;
 }
 
+/* With `by_sym` the desktop may be asked for "the key that types v", and tells whether it was. */
+static bool press_wayland(const RemoteJob *remote, int how, bool *by_sym) {
+    if (!remote->ok) return false;
+    const Keymap *m = keymap();
+    uint8_t v = v_key(m, 0);
+    PressJob p = {.job.run = remote_press_job, .session = remote->session, .shift = how != CTRL_V, .key = (v ? v : KEY_V) - 8};
+    /* XWayland knows the person's layouts, but not which one is in use. It matters only for a Dvorak beside a Qwerty. */
+    for (int i = 1; by_sym && i < m->groups; i++) p.by_sym |= v_key(m, i) != v;
+    if (by_sym) *by_sym = p.by_sym;
+    bus_post(&p.job);
+    CLIP_WAIT(atomic_load(&p.job.done), 0);
+    return p.ok;
+}
+
 typedef struct {
     Job job;
     const char *text;
@@ -2270,21 +2286,9 @@ static void paste_job(Job *job) {
         x.set_selection_owner(g_clip.x.c, g_clip.win, XCB_ATOM_PRIMARY, g_clip.since);
     }
     g_clip.taken = g_clip.taken_front = 0;
-    if (wayland) {
-        PressJob press = {.job.run = remote_press_job, .session = remote.session, .shift = how != CTRL_V};
-        pressed = remote.ok;
-        if (pressed) {
-            const Keymap *m = keymap();
-            uint8_t v = v_key(m, 0);
-            press.key = (v ? v : KEY_V) - 8;
-            for (int i = 1; i < m->groups; i++) press.by_sym |= v_key(m, i) != v; /* a Dvorak beside a Qwerty: the desktop knows which is in use */
-            bus_post(&press.job);
-            CLIP_WAIT(atomic_load(&press.job.done), 0);
-            pressed = press.ok;
-        }
-    } else {
-        pressed = press_x11(how);
-    }
+    bool by_sym = false;
+    if (wayland) pressed = press_wayland(&remote, how, &by_sym);
+    else pressed = press_x11(how);
     TALK("pressed: %d way %d after %llu ms", pressed, how, (unsigned long long)(now() - began));
     if (ours) { /* a field of our own window takes the text too, but where it went only the person can see */
         p->rc = LEDE_INJECT_OWN_WINDOW;
@@ -2292,6 +2296,15 @@ static void paste_job(Job *job) {
     }
     uint64_t patience = now() + TAKEN_MS;
     if (pressed) CLIP_WAIT(wayland ? g_clip.taken : g_clip.taken_front, patience);
+    if (pressed && by_sym && !g_clip.taken) {
+        /* The layout in use has no v, so the desktop pressed nothing at all. Then the place of the key counts. */
+        RemoteJob again = {.job.run = remote_open_job};
+        bus_post(&again.job);
+        CLIP_WAIT(atomic_load(&again.job.done), 0);
+        pressed = press_wayland(&again, how, NULL);
+        patience = now() + TAKEN_MS;
+        if (pressed) CLIP_WAIT(g_clip.taken, patience);
+    }
     bool landed = wayland ? g_clip.taken : g_clip.taken_front;
     TALK("taken: %d after %llu ms", landed, (unsigned long long)(now() - began));
     if (!landed || unsure) {
@@ -2357,7 +2370,12 @@ static void hand_over_job(Job *job) {
         x.get_selection_owner_reply(g_clip.x.c, x.get_selection_owner(g_clip.x.c, AT(MANAGER)), NULL);
     bool manager = r && r->owner;
     free(r);
-    if (!manager) return; /* GNOME has read it already, and keeps it by itself */
+    if (!manager) { /* GNOME reads every new text by itself, and keeps it: a moment for that */
+        uint64_t soon = now() + 300;
+        CLIP_WAIT(g_clip.fetched && !g_clip.transfers, soon);
+        clip_sleep(50); /* and for putting it away */
+        return;
+    }
     g_clip.answered = false;
     x.delete_property(g_clip.x.c, g_clip.win, AT(MINE));
     x.convert_selection(g_clip.x.c, g_clip.win, AT(MANAGER), AT(SAVE_TARGETS), AT(MINE), g_clip.since);
