@@ -106,7 +106,7 @@ Architecture: ${DEB_ARCH}
 Maintainer: ${MAINTAINER}
 Installed-Size: $(du -sk --exclude=DEBIAN "${DEB}" | cut -f1)
 Depends: libc6 (>= ${GLIBC}), libgcc-s1, libasound2t64 | libasound2, libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0
-Recommends: pipewire-alsa | libasound2-plugins, xdg-desktop-portal
+Recommends: libpulse0, pipewire-alsa | libasound2-plugins, xdg-desktop-portal
 Section: utils
 Priority: optional
 Homepage: https://hmarzban.github.io/bloodhush/

@@ -412,6 +412,11 @@ jobs:
         shell: powershell
         run: powershell -ExecutionPolicy Bypass -File tests\windows\smoke.ps1
 
+      - name: The installer, the installed app and its removal
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        shell: powershell
+        run: powershell -ExecutionPolicy Bypass -File tests\windows\smoke.ps1 -Installer
+
       - name: Keep the packages
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         uses: actions/upload-artifact@v7
