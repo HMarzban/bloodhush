@@ -226,6 +226,31 @@ static uint32_t lede_char_before_cursor(pid_t pid) {
     return found;
 }
 
+/* Finder takes text only in the name of a file or in a search field. Other apps are not asked: many that do take text
+   (terminals, browsers, games) name no text field. Without a clear answer of Finder this is NO. */
+static BOOL lede_finder_without_text_field(NSRunningApplication *front) {
+    if (![front.bundleIdentifier isEqualToString:@"com.apple.finder"]) return NO;
+    AXUIElementRef app = AXUIElementCreateApplication(front.processIdentifier);
+    if (!app) return NO;
+    AXUIElementSetMessagingTimeout(app, 0.05f);
+    CFTypeRef field = NULL, role = NULL;
+    BOOL nowhere = NO;
+    AXError asked = AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute, &field);
+    if (asked == kAXErrorNoValue) {
+        nowhere = YES;
+    } else if (asked == kAXErrorSuccess && field && CFGetTypeID(field) == AXUIElementGetTypeID()) {
+        AXUIElementSetMessagingTimeout((AXUIElementRef)field, 0.05f);
+        if (AXUIElementCopyAttributeValue((AXUIElementRef)field, kAXRoleAttribute, &role) == kAXErrorSuccess
+            && role && CFGetTypeID(role) == CFStringGetTypeID()) {
+            nowhere = !CFEqual(role, kAXTextFieldRole) && !CFEqual(role, kAXTextAreaRole) && !CFEqual(role, kAXComboBoxRole);
+        }
+    }
+    if (role) CFRelease(role);
+    if (field) CFRelease(field);
+    CFRelease(app);
+    return nowhere;
+}
+
 static void lede_write_plain_text(NSPasteboard *pb, NSString *text) {
     lede_cancel_restore_timer(YES);
     [pb clearContents];
@@ -291,6 +316,13 @@ int32_t lede_macos_inject_text(const char *utf8_text, uint32_t restore_delay_ms,
             /* Our own search or name field takes the text directly; elsewhere in our window this does nothing. */
             if (plan == LEDE_INJECT_OWN_WINDOW) [NSApp sendAction:@selector(paste:) to:nil from:nil];
             return plan;
+        }
+
+        /* The key is pressed all the same, as ever, but the text stays on the clipboard and the person hears of it. */
+        if (lede_finder_without_text_field(frontApp)) {
+            lede_write_plain_text(pb, text);
+            (void)lede_press_cmd_v();
+            return LEDE_INJECT_OWN_WINDOW;
         }
 
         /* A second dictation right behind the first must not stick to it. Terminals show a prompt there, not text. */
@@ -490,6 +522,17 @@ static NSArray<UTType *> *lede_uttypes_from_csv(const char *csv) {
     return types;
 }
 
+/* macOS leaves our window inactive after the dialog: the next click would only wake it, and keys would be lost. */
+static NSModalResponse lede_run_panel(NSSavePanel *panel) {
+    NSWindow *before = NSApp.keyWindow ?: NSApp.mainWindow;
+    NSModalResponse answer = [panel runModal];
+    if (before.visible) {
+        [before makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+    }
+    return answer;
+}
+
 int32_t lede_macos_dialog_open_files(const char *filter_ext, int32_t allow_multiple,
                                      char *out, size_t out_len, size_t *needed_out) {
     if (needed_out) *needed_out = 0;
@@ -509,7 +552,7 @@ int32_t lede_macos_dialog_open_files(const char *filter_ext, int32_t allow_multi
             panel.allowedContentTypes = allowedTypes;
         }
 
-        if ([panel runModal] != NSModalResponseOK) return 0;
+        if (lede_run_panel(panel) != NSModalResponseOK) return 0;
 
         NSMutableArray<NSString *> *paths = [NSMutableArray array];
         for (NSURL *u in panel.URLs) {
@@ -541,7 +584,7 @@ int32_t lede_macos_dialog_save_file(const char *default_name, char *out, size_t 
                 panel.nameFieldStringValue = name;
             }
         }
-        if ([panel runModal] != NSModalResponseOK) return 0;
+        if (lede_run_panel(panel) != NSModalResponseOK) return 0;
         NSString *p = panel.URL.path;
         if (!p) return 0;
         const char *u = [p UTF8String];
