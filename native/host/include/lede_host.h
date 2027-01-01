@@ -162,8 +162,10 @@ enum {
     LEDE_TRAY_CMD_QUIT             = 4,
     LEDE_TRAY_CMD_DICTATE_DOWN     = 5, /* the desktop's own shortcut went down (GlobalShortcuts portal) */
     LEDE_TRAY_CMD_DICTATE_UP       = 6, /* and was let go */
-    LEDE_TRAY_CMD_END              = 7  /* the system ends the app (SIGTERM, WM_ENDSESSION): saves and ends, never refuses,
+    LEDE_TRAY_CMD_END              = 7, /* the system ends the app (SIGTERM, WM_ENDSESSION): saves and ends, never refuses,
                                            opens no window. Only from this process, never over lede_shim_control_send */
+    LEDE_TRAY_CMD_LOCKED           = 8  /* the screen was locked: a dictation ends, its text goes to History only; a meeting
+                                           goes on. Only from this process too */
 };
 
 /* ---- Who listens for the dictation key while another app is in front ---- */

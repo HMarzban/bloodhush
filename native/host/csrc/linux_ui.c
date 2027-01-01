@@ -36,6 +36,7 @@ const uint8_t *lede_internal_icon(int32_t index, size_t *len_out);
     /* GLib */ \
     X(g_main_context_iteration) X(g_main_context_wakeup) X(g_source_new) X(g_source_attach) X(g_source_set_ready_time) \
     X(g_get_monotonic_time) X(g_set_prgname) X(g_set_application_name) X(g_timeout_add) X(g_source_remove) X(g_idle_add) \
+    X(g_bus_get) X(g_bus_get_finish) X(g_dbus_connection_signal_subscribe) X(g_variant_is_of_type) X(g_variant_get) \
     X(g_unix_signal_add) X(g_free) X(g_strdup_printf) X(g_file_get_contents) X(g_list_free_full) X(g_list_append) \
     X(g_slist_length) X(g_slist_free) X(g_strsplit) X(g_strfreev) X(g_malloc0) \
     /* GObject and GIO */ \
@@ -656,6 +657,29 @@ static gboolean lede_on_terminate(gpointer data) {
     return G_SOURCE_CONTINUE;
 }
 
+/* The screen was locked: a dictation must not go on there, and its text has no place to go. GNOME tells it by the second
+   name, KDE by the first, the others by their own. */
+static void lede_on_locked(GDBusConnection *bus, const gchar *from, const gchar *path, const gchar *face, const gchar *signal,
+                           GVariant *args, gpointer data) {
+    (void)bus; (void)from; (void)path; (void)face; (void)signal; (void)data;
+    gboolean locked = FALSE;
+    if (G.g_variant_is_of_type(args, (const GVariantType *)"(b)")) G.g_variant_get(args, "(b)", &locked);
+    if (!locked || !g_queues) return;
+    lede_internal_push_tray_cmd(g_queues, LEDE_TRAY_CMD_LOCKED);
+    lede_linux_wake();
+}
+
+static void lede_on_bus(GObject *source, GAsyncResult *result, gpointer data) {
+    (void)source; (void)data;
+    static const char *const names[] = { "org.freedesktop.ScreenSaver", "org.gnome.ScreenSaver", "org.cinnamon.ScreenSaver",
+                                         "org.mate.ScreenSaver", "org.xfce.ScreenSaver" };
+    GDBusConnection *bus = G.g_bus_get_finish(result, NULL); /* kept until the end */
+    for (size_t i = 0; bus && i < sizeof names / sizeof *names; i++) {
+        G.g_dbus_connection_signal_subscribe(bus, NULL, names[i], "ActiveChanged", NULL, NULL, G_DBUS_SIGNAL_FLAGS_NONE,
+                                             lede_on_locked, NULL, NULL);
+    }
+}
+
 /* The room for the Studio on a monitor, and no larger least size than that. After a change the monitor is right before the
    work area is, so both are asked */
 static GdkRectangle lede_studio_room(GdkMonitor *monitor) {
@@ -760,6 +784,7 @@ int32_t lede_linux_open_studio(void *queues, const char *ui_dir, int32_t width, 
         G.g_unix_signal_add(SIGTERM, lede_on_terminate, NULL);
         G.g_unix_signal_add(SIGINT, lede_on_terminate, NULL);
         G.g_unix_signal_add(SIGHUP, lede_on_terminate, NULL);
+        G.g_bus_get(G_BUS_TYPE_SESSION, NULL, lede_on_bus, NULL);
 
         /* The window is there before its page: in the page's last colour, or at the very first start in that of the desktop.
            The page too starts in its last theme, before it has read the settings */

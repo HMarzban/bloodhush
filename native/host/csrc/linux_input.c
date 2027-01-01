@@ -1968,7 +1968,7 @@ static void on_locked(GDBusConnection *c, const gchar *from, const gchar *path, 
     (void)c, (void)from, (void)path, (void)face, (void)signal, (void)data;
     gboolean locked = FALSE;
     if (g.g_variant_is_of_type(args, VT("(b)"))) g.g_variant_get(args, "(b)", &locked);
-    if (locked && g_bus.key_held) shortcut_tell(false);
+    if (locked) g_bus.key_held = false; /* not told: an "up" would paste into the lock screen. LEDE_TRAY_CMD_LOCKED ends it */
 }
 
 /* GNOME 50 says "Activated" again and again while the key is held: 500 ms after the press, then every 30 ms. Those belong to

@@ -539,6 +539,8 @@ pub struct LedeController {
     priv dictation_start_app_id: str = ""
     priv pending_rewrite: Option<PendingRewrite> = .None
     priv waiting_pastes: Vec<WaitingPaste> = []
+    /// Why the text that ends now goes to History and into no other app. Empty: it is pasted
+    priv only_saved: str = ""
     /// Anything but exact zeros came from the microphone in this recording. A real one is never that quiet
     priv heard_sound: bool = false
     /// Another press came together with this event, and is not handled yet
@@ -990,7 +992,7 @@ pub fn LedeController.request_quit(
         return false
     }
     // On the Mac a refusal stops a log-out and the dictation goes on. Elsewhere nobody may ask again, so its text comes first
-    if !(ctrl.platform is core_protocol.Platform.Macos) && !save_running_dictation(mut ctrl, now_ms) {
+    if !(ctrl.platform is core_protocol.Platform.Macos) && !save_running_dictation(mut ctrl, SAVED_BEFORE_QUIT, now_ms) {
         return refuse_quit(mut ctrl, NOT_SAVED_QUIT, now_ms)
     }
     let recording = for job in ctrl.file_jobs { if !job.cancelled { break true } } else { false }
@@ -999,7 +1001,7 @@ pub fn LedeController.request_quit(
         return refuse_quit(mut ctrl, "a recording is still being transcribed. Quit again to stop it.", now_ms)
     }
     ctrl.quit_requested = true
-    if save_running_dictation(mut ctrl, now_ms) { return true }
+    if save_running_dictation(mut ctrl, SAVED_BEFORE_QUIT, now_ms) { return true }
     refuse_quit(mut ctrl, NOT_SAVED_QUIT, now_ms)
 }
 
@@ -1009,7 +1011,7 @@ pub fn LedeController.end_now(
     mut ctrl: LedeController,
     now_ms: u64,
 ) needs { std.sys.Fs, std.sys.Clock, DesktopHost, AsrEngine } {
-    let _ = save_running_dictation(mut ctrl, now_ms)
+    let _ = save_running_dictation(mut ctrl, SAVED_BEFORE_QUIT, now_ms)
     ctrl.quit_requested = true
     for job in std.mem.replace(mut ctrl.file_jobs, []) {
         if job.handle is .Some(h) { AsrEngine.file_cancel(h) }
@@ -1028,15 +1030,27 @@ pub fn LedeController.end_now(
     }
 }
 
-/// Ends a running dictation as with Stop and puts its text into History, but into no other app. False when that failed.
+/// The screen was locked. What is in front now is a field for a password, and nobody sees that the microphone is on. So a
+/// dictation ends here, and its text goes to History only. A meeting goes on.
+pub fn LedeController.screen_locked(
+    mut ctrl: LedeController,
+    now_ms: u64,
+) needs { std.sys.Fs, std.sys.Clock, DesktopHost, AsrEngine } {
+    ctrl.waiting_pastes.clear() // they are in History already
+    if ctrl.meeting_mode { return }
+    let _ = save_running_dictation(mut ctrl, "The screen was locked · Saved to History", now_ms)
+}
+
+/// Ends a running dictation as with Stop and puts its text into History, but into no other app. `why` is the notice for
+/// the person. False when that failed.
 priv fn save_running_dictation(
     mut ctrl: LedeController,
+    why: str,
     now_ms: u64,
 ) -> bool needs { std.sys.Fs, std.sys.Clock, DesktopHost, AsrEngine } {
     if !ctrl.dictating && ctrl.pending_rewrite is .None { return true }
-    let quitting = ctrl.quit_requested
-    ctrl.quit_requested = true
-    defer ctrl.quit_requested = quitting
+    ctrl.only_saved = why.clone()
+    defer ctrl.only_saved = ""
     ctrl.dictation.last_error = .None
     if ctrl.dictating {
         let _ = stop_dictation_internal(mut ctrl, true, false, now_ms)
@@ -1046,6 +1060,8 @@ priv fn save_running_dictation(
     }
     ctrl.dictation.last_error is .None
 }
+
+const SAVED_BEFORE_QUIT: str = "Saved to History before quitting"
 
 const NOT_SAVED_QUIT: str = "the last dictation is not saved. Copy its text, then quit again."
 
@@ -2021,13 +2037,13 @@ priv fn finalize_dictation_commit(
 ) -> str needs { std.sys.Fs, std.sys.Clock, DesktopHost } {
     let to_inject = if payload.send_return && payload.cleaned != "" { "${payload.cleaned}\n" } else { payload.cleaned.clone() }
     let silent = payload.raw_text == "" && payload.cleaned == ""
-    let inject_res = if ctrl.quit_requested {
-        // The app is closing: nothing is pressed or copied any more
+    let inject_res = if ctrl.only_saved != "" {
+        // Nothing is pressed or copied
         InjectOutcome {
             injected: false
             clipboard_only: false
             kind: core_protocol.InjectionOutcomeKind.Skipped
-            notice: if payload.cleaned != "" { .Some("Saved to History before quitting") } else { .None }
+            notice: if payload.cleaned != "" { .Some(ctrl.only_saved.clone()) } else { .None }
         }
     } else if silent {
         InjectOutcome {
@@ -2344,7 +2360,7 @@ priv fn stop_dictation_internal(
     }
     let rtl = core_models.is_rtl_language(lang)
 
-    let should_rewrite = !ctrl.quit_requested && (ctrl.store.settings.rewrite_config.enabled || ctrl.rewrite_next_utterance)
+    let should_rewrite = ctrl.only_saved == "" && (ctrl.store.settings.rewrite_config.enabled || ctrl.rewrite_next_utterance)
     ctrl.rewrite_next_utterance = false
     if should_rewrite && cleaned != "" {
         let rc = ctrl.store.settings.rewrite_config.clone()

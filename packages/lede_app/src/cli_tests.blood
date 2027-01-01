@@ -588,6 +588,12 @@ test "The commands of the tray, the desktop's shortcut and a second start reach 
         ShimScript.queue(host_ffi.LEDE_TRAY_CMD_DICTATE_UP, 9_080u64)
         assert serve_events(mut ctrl, 0u32) is .Some(_)
         assert lede_core.FakeHostCtrl.audio_running()
+
+        // A locked screen ends it, and nothing is pasted
+        ShimScript.queue(host_ffi.LEDE_TRAY_CMD_LOCKED, 9_500u64)
+        assert serve_events(mut ctrl, 0u32) is .Some(_)
+        assert !lede_core.FakeHostCtrl.audio_running()
+        assert lede_core.FakeHostCtrl.injected_texts().len() == 2u64
     }
 }
 

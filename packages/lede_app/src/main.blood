@@ -809,6 +809,7 @@ priv fn serve_events(
             host_ffi.LEDE_TRAY_CMD_TOGGLE_DICTATION => ctrl.toggle_dictation(now_ms)
             host_ffi.LEDE_TRAY_CMD_DICTATE_DOWN => ctrl.desktop_key(true, cmd.at_ms, now_ms)
             host_ffi.LEDE_TRAY_CMD_DICTATE_UP => ctrl.desktop_key(false, cmd.at_ms, now_ms)
+            host_ffi.LEDE_TRAY_CMD_LOCKED => ctrl.screen_locked(now_ms)
             _ => {}
         }
     }

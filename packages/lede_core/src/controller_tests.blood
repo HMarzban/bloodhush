@@ -2211,6 +2211,44 @@ test "When the system ends the app, the dictation and the unfinished recordings 
     }
 }
 
+test "When the screen is locked, a dictation goes to History and into no app, and a meeting goes on" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        FakeHostCtrl.set_platform(core_protocol.Platform.LinuxWayland)
+        let ctrl = LedeController.init()?
+        FakeAsrCtrl.set_next_final_text("keep this text")
+        ctrl.toggle_dictation(1_000u64)
+        ctrl.screen_locked(3_000u64)
+        assert !FakeHostCtrl.audio_running()
+        assert load_history_fs_count("keep this text") == 1u64
+        assert FakeHostCtrl.injected_texts().len() == 0u64
+        assert ctrl.clipboard_only_notice is .Some("The screen was locked · Saved to History")
+        assert !ctrl.quit_requested
+
+        // The key was held: its "up" comes after the lock and ends nothing any more
+        ctrl.desktop_key(true, 5_000u64, 5_000u64)
+        assert FakeHostCtrl.audio_running()
+        ctrl.screen_locked(7_000u64)
+        ctrl.desktop_key(false, 7_010u64, 7_010u64)
+        ctrl.tick(7_100u64)
+        assert !FakeHostCtrl.audio_running()
+        assert FakeHostCtrl.injected_texts().len() == 0u64
+
+        // Nothing runs: nothing happens. And the next dictation is pasted again
+        let before = ctrl.store.history.len()
+        ctrl.screen_locked(8_000u64)
+        assert ctrl.store.history.len() == before
+        ctrl.toggle_dictation(9_000u64)
+        ctrl.toggle_dictation(11_000u64)
+        assert FakeHostCtrl.injected_texts().len() == 1u64
+
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictation.start\",\"params\":{\"source\":\"meeting\"}}")
+        assert ctrl.meeting_mode
+        ctrl.screen_locked(20_000u64)
+        assert ctrl.meeting_mode && ctrl.dictating && FakeHostCtrl.audio_running()
+    }
+}
+
 test "A start by key that fails shows its reason: in the display, or in the Studio when there is none" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
         FakeHostCtrl.set_platform(core_protocol.Platform.Windows)

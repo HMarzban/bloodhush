@@ -91,6 +91,7 @@ pub const LEDE_TRAY_CMD_QUIT: u32 = 4u32
 pub const LEDE_TRAY_CMD_DICTATE_DOWN: u32 = 5u32
 pub const LEDE_TRAY_CMD_DICTATE_UP: u32 = 6u32
 pub const LEDE_TRAY_CMD_END: u32 = 7u32
+pub const LEDE_TRAY_CMD_LOCKED: u32 = 8u32
 
 // ---- Who listens for the dictation key while another app is in front ----
 pub const LEDE_KEYS_NONE: i32 = 0i32
