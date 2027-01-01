@@ -110,7 +110,7 @@ Recommends: pipewire-alsa | libasound2-plugins, xdg-desktop-portal
 Section: utils
 Priority: optional
 Homepage: https://hmarzban.github.io/bloodhush/
-Description: voice dictation that stays on this computer
+Description: Voice dictation that stays on this computer
  Bloodhush turns speech into text without a network. Speak, and the text goes
  to the app you were writing in, or to the clipboard. It also turns recordings
  into text. Languages are downloaded one by one, and no account is needed.

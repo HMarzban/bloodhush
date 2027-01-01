@@ -337,34 +337,27 @@ static gboolean note_hidden(gpointer data) {
 }
 
 /* ---- The thread ---- */
+/* One folder for every start, left where it is: nothing piles up after a crash, and the logout clears it */
 static bool write_icons(void) {
     const char *run = getenv("XDG_RUNTIME_DIR");
     bool own = run && *run == '/' && strlen(run) < 120;
-    int n = own ? snprintf(g_icons, sizeof(g_icons), "%s/bloodhush-tray-%d", run, (int)getpid())
-                : snprintf(g_icons, sizeof(g_icons), "/tmp/bloodhush-tray-%d-%d", (int)getuid(), (int)getpid());
+    int n = own ? snprintf(g_icons, sizeof(g_icons), "%s/bloodhush-tray", run)
+                : snprintf(g_icons, sizeof(g_icons), "/tmp/bloodhush-tray-%d", (int)getuid());
     if (n <= 0 || (size_t)n >= sizeof(g_icons)) return false;
     struct stat st;
     if (mkdir(g_icons, 0700) != 0 && errno != EEXIST) return false;
     if (lstat(g_icons, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != getuid()) return false;
     for (int32_t i = 0; i < STATE_COUNT; i++) {
         if (!STATES[i].svg) continue;
-        char path[280];
+        char path[280], fresh[300];
         snprintf(path, sizeof(path), "%s/%s.svg", g_icons, STATES[i].name);
-        FILE *f = fopen(path, "we");
+        snprintf(fresh, sizeof(fresh), "%s.%d", path, (int)getpid());
+        FILE *f = fopen(fresh, "we");
         if (!f) return false;
         fputs(STATES[i].svg, f);
-        if (fclose(f) != 0) return false;
+        if (fclose(f) != 0 || rename(fresh, path) != 0) return false;
     }
     return true;
-}
-
-static void remove_icons(void) {
-    for (int32_t i = 0; i < STATE_COUNT; i++) {
-        char path[280];
-        snprintf(path, sizeof(path), "%s/%s.svg", g_icons, STATES[i].name);
-        unlink(path);
-    }
-    rmdir(g_icons);
 }
 
 static bool load(void) {
@@ -423,7 +416,6 @@ static void *tray_main(void *arg) {
         g_bus = NULL;
         T.g_dbus_node_info_unref(node);
     }
-    remove_icons();
     atomic_store(&g_shown, false);
     T.g_main_context_pop_thread_default(ctx);
     T.g_main_context_unref(ctx);

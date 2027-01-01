@@ -17,9 +17,10 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use super::LinuxPlatform;
+use super::input::desktop_key_pressed;
 use crate::platform::PlatformOps;
 use crate::shim::{ShimQueues, lede_internal_push_tray_cmd};
-use crate::{LEDE_ERR_DEVICE_UNAVAIL, LEDE_ERR_INVALID_ARG, LEDE_ERR_IO, LEDE_OK};
+use crate::{LEDE_ERR_DEVICE_UNAVAIL, LEDE_ERR_INVALID_ARG, LEDE_ERR_IO, LEDE_OK, LEDE_TRAY_CMD_TOGGLE_DICTATION};
 
 const APP_ID: &str = "app.bloodhush.desktop";
 const LAST_COMMAND: u32 = 6; // LEDE_TRAY_CMD_DICTATE_UP
@@ -153,8 +154,13 @@ fn serve(listener: &UnixListener, closing: &AtomicBool, queues: &Arc<ShimQueues>
                     if !token.is_empty() {
                         set_activation_token(&token);
                     }
-                    unsafe { lede_internal_push_tray_cmd(Arc::as_ptr(queues) as *mut c_void, cmd) };
-                    LinuxPlatform::wake_main_loop();
+                    if cmd == LEDE_TRAY_CMD_TOGGLE_DICTATION {
+                        // A held shortcut runs `--toggle` again and again: the key's side makes one press of it
+                        desktop_key_pressed(queues);
+                    } else {
+                        unsafe { lede_internal_push_tray_cmd(Arc::as_ptr(queues) as *mut c_void, cmd) };
+                        LinuxPlatform::wake_main_loop();
+                    }
                     let _ = (&stream).write_all(b"ok\n");
                 }
             }
@@ -288,10 +294,10 @@ mod tests {
         let server = Server::open(&dir, "s", Arc::clone(&q)).unwrap();
         assert_eq!(fs::metadata(dir.join("s")).unwrap().mode() & 0o777, 0o600);
         let began = Instant::now();
-        assert_eq!(send(&dir, "s", 2, ""), LEDE_OK);
+        assert_eq!(send(&dir, "s", 3, ""), LEDE_OK);
         assert!(began.elapsed() < Duration::from_millis(50), "{:?}", began.elapsed());
         assert_eq!(send(&dir, "s", 4, ""), LEDE_OK);
-        assert_eq!(heard(&q), [2, 4]);
+        assert_eq!(heard(&q), [3, 4]);
         drop(server);
         assert!(!dir.join("s").exists());
         assert_eq!(send(&dir, "s", 1, ""), LEDE_ERR_DEVICE_UNAVAIL);
