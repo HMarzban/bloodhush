@@ -28,8 +28,9 @@ if ($Installer) {
     $Dir = Join-Path $Temp "bloodhush-windows-x86_64"
 }
 
-Add-Type @'
-using System; using System.Text; using System.Runtime.InteropServices;
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type -ReferencedAssemblies System.Drawing @'
+using System; using System.Drawing; using System.Text; using System.Runtime.InteropServices;
 public static class Win {
   public delegate bool Each(IntPtr w, IntPtr l);
   [DllImport("user32")] static extern bool EnumWindows(Each e, IntPtr l);
@@ -38,6 +39,26 @@ public static class Win {
   [DllImport("user32")] public static extern bool IsWindowVisible(IntPtr w);
   [DllImport("user32")] public static extern bool PostMessage(IntPtr w, uint m, IntPtr a, IntPtr b);
   [DllImport("user32")] public static extern int GetWindowLong(IntPtr w, int i);
+  [StructLayout(LayoutKind.Sequential)] public struct Box { public int L, T, R, B; }
+  [DllImport("user32")] static extern bool GetWindowRect(IntPtr w, out Box b);
+  [DllImport("dwmapi")] static extern int DwmGetWindowAttribute(IntPtr w, int what, out int value, int size);
+  /// Visible and not cloaked, which is how a window waits for its page
+  public static bool Seen(IntPtr w) {
+    int cloaked; return w != IntPtr.Zero && IsWindowVisible(w) && (DwmGetWindowAttribute(w, 14, out cloaked, 4) != 0 || cloaked == 0); }
+  static int Far(Color a, Color b) { return Math.Abs(a.R - b.R) + Math.Abs(a.G - b.G) + Math.Abs(a.B - b.B); }
+  /// Pixels in the left fifth of the window (the list of pages) that are not plain ground. Without the page there are none.
+  public static int Drawn(IntPtr w) {
+    Box b; if (!GetWindowRect(w, out b)) return 0;
+    using (var p = new Bitmap((b.R - b.L) / 5, b.B - b.T - 90)) {
+      using (var g = Graphics.FromImage(p)) g.CopyFromScreen(b.L + 14, b.T + 50, 0, 0, p.Size);
+      int n = 0; var ground = p.GetPixel(0, p.Height - 1);
+      for (int y = 0; y < p.Height; y += 2) for (int x = 0; x < p.Width; x += 2) if (Far(p.GetPixel(x, y), ground) > 24) n++;
+      return n; } }
+  /// The title bar has the colour of the page. 0 is black and 765 is white.
+  public static int TitleBar(IntPtr w) {
+    Box b; GetWindowRect(w, out b);
+    using (var p = new Bitmap(1, 1)) { using (var g = Graphics.FromImage(p)) g.CopyFromScreen((b.L + b.R) / 2, b.T + 14, 0, 0, p.Size);
+      return Far(p.GetPixel(0, 0), Color.Black); } }
   public static IntPtr Find(uint pid, string cls) {
     IntPtr found = IntPtr.Zero;
     EnumWindows((w, l) => { uint p; GetWindowThreadProcessId(w, out p); var s = new StringBuilder(99); GetClassName(w, s, 99);
@@ -68,7 +89,6 @@ function Run([string]$Program, [string[]]$Words) {
 $Shots = Join-Path $PSScriptRoot "..\..\out\shots"
 New-Item -ItemType Directory -Force $Shots | Out-Null
 function Save-Picture([string]$Name) {
-    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
     $All = [Windows.Forms.SystemInformation]::VirtualScreen
     $Picture = New-Object Drawing.Bitmap $All.Width, $All.Height
     $Pen = [Drawing.Graphics]::FromImage($Picture)
@@ -93,17 +113,20 @@ try {
     $Watch = [Diagnostics.Stopwatch]::StartNew()
     $App = Start-Process $Exe -PassThru -WorkingDirectory $Temp
     $Id = [uint32]$App.Id
-    $Shown = Wait-For { $w = [Win]::Find($Id, "Bloodhush"); $w -ne [IntPtr]::Zero -and [Win]::IsWindowVisible($w) }
-    Check "a window after $($Watch.ElapsedMilliseconds) ms" $Shown
+    $Shown = Wait-For { [Win]::Seen([Win]::Find($Id, "Bloodhush")) }
+    Check "a window after $($Watch.ElapsedMilliseconds) ms, at the first start ever" $Shown
     $Window = [Win]::Find($Id, "Bloodhush")
+    Save-Picture "first"
+    $Before = [Win]::TitleBar($Window)
+    $Drawn = Wait-For { [Win]::Drawn($Window) -gt 200 }
+    Check "its page drawn after $($Watch.ElapsedMilliseconds) ms" $Drawn
     Check "no console window" ([Win]::Find($Id, "ConsoleWindowClass") -eq [IntPtr]::Zero)
-    Check "the page runs" (Wait-For { Test-Path (Join-Path $env:LOCALAPPDATA "app.bloodhush.desktop\*.json") })
     Check "WebView2 keeps its data in the local folder" (Wait-For { Test-Path (Join-Path $env:LOCALAPPDATA "app.bloodhush.desktop\webview") })
-    # The page is there when the title bar has its colour: it is remembered in this file when the window closes
-    Start-Sleep -Seconds 3
+    Start-Sleep -Seconds 1
+    Check "it opened in the colours that it kept" ([Math]::Abs([Win]::TitleBar($Window) - $Before) -lt 60)
     Save-Picture "window"
 
-    # Without a language the display says what is missing; with a microphone and a language it listens
+    # Without a language the page or the display says what is missing; with a microphone and a language it listens
     Run $Com "--toggle" | Out-Null
     $Seen = Wait-For { $w = [Win]::Find($Id, "BloodhushDisplay"); $w -ne [IntPtr]::Zero -and [Win]::IsWindowVisible($w) } 5000
     Start-Sleep -Milliseconds 700
@@ -121,6 +144,14 @@ try {
     Check "closing hides the window" (Wait-For { -not [Win]::IsWindowVisible($Window) })
     Start-Sleep -Milliseconds 500
     Check "and the app goes on" (-not $App.HasExited)
+    Run $Com "--toggle" | Out-Null
+    $Told = Wait-For { [Win]::Seen($Window) -or [Win]::Seen([Win]::Find($Id, "BloodhushDisplay")) } 5000
+    Start-Sleep -Milliseconds 700
+    Save-Picture "toggle-while-closed"
+    Write-Host "      the key $(if ($Told) { 'says' } else { 'does not say' }) what is missing while the window is closed"
+    Run $Com "--toggle" | Out-Null
+    [Win]::PostMessage($Window, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+    Wait-For { -not [Win]::IsWindowVisible($Window) } | Out-Null
 
     $Second = Start-Process $Exe -PassThru -WorkingDirectory $Temp
     Check "a second start ends by itself" ($Second.WaitForExit(15000))
@@ -130,6 +161,16 @@ try {
     Run $Com "--quit" | Out-Null
     Check "--quit ends the app" ($App.WaitForExit(15000))
     Check "no process is left behind" (Wait-For { -not (Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -like "*$Temp*" }) })
+
+    foreach ($Turn in 1..3) {
+        $Watch = [Diagnostics.Stopwatch]::StartNew()
+        $App = Start-Process $Exe -PassThru -WorkingDirectory $Temp
+        $Id = [uint32]$App.Id
+        $Drawn = Wait-For { $w = [Win]::Find($Id, "Bloodhush"); [Win]::Seen($w) -and [Win]::Drawn($w) -gt 200 }
+        Check "a later start: drawn after $($Watch.ElapsedMilliseconds) ms" $Drawn
+        Run $Com "--quit" | Out-Null
+        $App.WaitForExit(15000) | Out-Null
+    }
 
     if ($Installer) {
         $Entry = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{7C1B6E0B-6B0D-4F5E-9E43-5B1F5D0A7B11}_is1"

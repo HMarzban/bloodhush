@@ -19,10 +19,12 @@ use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POI
 use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice2, IDCompositionDesktopDevice, IDCompositionTarget, IDCompositionVisual2, IDCompositionVisual3,
 };
-use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_CLOAK, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
-    CreateSolidBrush, DeleteObject, FillRect, GetMonitorInfoW, HDC, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
-    ScreenToClient,
+    BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET, DT_CENTER, DT_NOPREFIX,
+    DT_SINGLELINE, DeleteObject, DrawTextW, EndPaint, FW_NORMAL, FillRect, GetMonitorInfoW, HDC, InvalidateRect,
+    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, OUT_DEFAULT_PRECIS, PAINTSTRUCT, ScreenToClient, SelectObject,
+    SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleHandleW};
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
@@ -45,6 +47,9 @@ use crate::{LEDE_ERR_INTERNAL, LEDE_ERR_UNSUPPORTED, LEDE_OK, LEDE_TRAY_CMD_QUIT
 
 const RUN_JOBS: u32 = WM_APP + 1;
 const TIMER_REVEAL: usize = 1;
+const TIMER_OPEN: usize = 2;
+/// So long the window waits for its page, to come with it. After that it comes alone and says that the app starts.
+const OPEN_AT_THE_LATEST: u32 = 400;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 const ANCHOR_NOTCH: i32 = 1;
@@ -69,14 +74,29 @@ static LAST_FRONT: AtomicIsize = AtomicIsize::new(0);
 
 /* ---- What is remembered between two starts ---- */
 
+/// The themes of the page, in the order of the file that remembers the last one.
+const THEMES: [&str; 5] = ["light", "dark", "oled", "blood", "cyberpunk"];
+
+/// Theme and colour of the page, for everything that is there before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Look {
-    dark: bool,
+pub struct Look {
+    theme: usize,
     color: [u8; 3],
 }
 
 impl Look {
-    const FIRST: Self = Self { dark: true, color: [10, 10, 10] };
+    /// Before the app was ever open the page follows Windows, and so does the window.
+    fn of_windows() -> Self {
+        if shell::apps_are_light() { Self { theme: 0, color: [245, 245, 247] } } else { Self { theme: 1, color: [10, 10, 10] } }
+    }
+
+    pub fn theme(self) -> &'static str {
+        THEMES[self.theme]
+    }
+
+    fn is_dark(self) -> bool {
+        self.theme != 0
+    }
 
     /// "dark:rgb(10, 10, 10)"
     fn parse(word: &str) -> Option<Self> {
@@ -91,7 +111,7 @@ impl Look {
         if color == [0, 0, 0] && theme == "light" {
             return None; // transparent, asked before the style was there
         }
-        Some(Self { dark: theme != "light", color })
+        Some(Self { theme: THEMES.iter().position(|t| *t == theme)?, color })
     }
 
     fn colorref(self) -> COLORREF {
@@ -108,16 +128,18 @@ struct Remembered {
 }
 
 impl Remembered {
-    const NOTHING: Self = Self { place: None, look: Look::FIRST, told_tray: false };
+    fn nothing() -> Self {
+        Self { place: None, look: Look::of_windows(), told_tray: false }
+    }
 
     fn parse(text: &str) -> Self {
         let n: Vec<i32> = text.split_whitespace().filter_map(|w| w.parse().ok()).collect();
-        let &[left, top, right, bottom, max, dark, r, g, b, told] = n.as_slice() else { return Self::NOTHING };
+        let &[left, top, right, bottom, max, theme, r, g, b, told] = n.as_slice() else { return Self::nothing() };
         let rect = RECT { left, top, right, bottom };
         let sane = right - left >= 200 && bottom - top >= 200 && right - left < 20000 && bottom - top < 20000;
         Self {
             place: sane.then_some((rect, max != 0)),
-            look: Look { dark: dark != 0, color: [r, g, b].map(|c| c.clamp(0, 255) as u8) },
+            look: Look { theme: (theme.max(0) as usize).min(THEMES.len() - 1), color: [r, g, b].map(|c| c.clamp(0, 255) as u8) },
             told_tray: told != 0,
         }
     }
@@ -127,7 +149,7 @@ impl Remembered {
         let [red, green, blue] = self.look.color;
         format!(
             "{} {} {} {} {} {} {red} {green} {blue} {}\n",
-            r.left, r.top, r.right, r.bottom, u8::from(max), u8::from(self.look.dark), u8::from(self.told_tray)
+            r.left, r.top, r.right, r.bottom, u8::from(max), self.look.theme, u8::from(self.told_tray)
         )
     }
 }
@@ -197,6 +219,8 @@ pub struct Ui {
     environment: RefCell<Option<ICoreWebView2Environment>>,
     studio: Cell<Option<HWND>>,
     studio_page: Page,
+    /// The page of the Studio has drawn itself. Until then it lies below the window, out of sight.
+    drawn: Cell<bool>,
     hud: OnceCell<Hud>,
     tray: RefCell<Option<Tray>>,
 }
@@ -353,7 +377,7 @@ fn run(queues: usize, pages: &Path, ready: mpsc::Sender<bool>) {
         let focus_guard = SetWindowsHookExW(WH_CBT, Some(keep_focus_away), None, GetCurrentThreadId());
         let folder = super::local_dir();
         let remembered =
-            std::fs::read_to_string(folder.join("window")).map_or(Remembered::NOTHING, |t| Remembered::parse(&t));
+            std::fs::read_to_string(folder.join("window")).map_or_else(|_| Remembered::nothing(), |t| Remembered::parse(&t));
         let ui = Rc::new_cyclic(|me| Ui {
             me: me.clone(),
             root,
@@ -364,6 +388,7 @@ fn run(queues: usize, pages: &Path, ready: mpsc::Sender<bool>) {
             environment: RefCell::new(None),
             studio: Cell::new(None),
             studio_page: Page::new(Kind::Studio),
+            drawn: Cell::new(false),
             hud: OnceCell::new(),
             tray: RefCell::new(None),
         });
@@ -415,10 +440,12 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, event: u32, window: HWND, _
         keys::desktop_changed();
         return;
     }
-    lede_internal_bump_active_app_gen();
     if !shell::belongs_to_the_shell(window) {
         LAST_FRONT.store(window.0 as isize, Ordering::Release);
     }
+    lede_internal_bump_active_app_gen();
+    // The display names the kind of program, also while nothing else happens
+    crate::platform::wake_main_loop();
 }
 
 fn monitor_at_pointer() -> (RECT, RECT, f64) {
@@ -459,6 +486,13 @@ impl Ui {
         if let Some(look) = word.strip_prefix("look:").and_then(Look::parse) {
             self.remembered.borrow_mut().look = look;
             self.apply_look();
+        } else if word == "drawn" && kind == Kind::Studio {
+            self.drawn.set(true);
+            self.place_studio_page();
+            if self.studio.get() == Some(unsafe { GetForegroundWindow() }) {
+                self.studio_page.take_focus();
+            }
+            self.uncover_studio();
         } else if let Some(turn) = word.strip_prefix("settled:")
             && kind == Kind::Hud
             && let Some(hud) = self.hud.get()
@@ -523,13 +557,8 @@ impl Ui {
                 let Some(ui) = weak.upgrade() else { return Ok(()) };
                 let made = rc.and_then(|()| controller.ok_or_else(windows::core::Error::empty)).and_then(|c| unsafe {
                     ui.paint_behind(&c);
-                    let mut r = RECT::default();
-                    GetClientRect(window, &mut r)?;
-                    c.SetBounds(r)?;
                     web::attach(&ui, &ui.studio_page, c.clone(), &maker)?;
-                    if GetForegroundWindow() == window {
-                        let _ = c.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
-                    }
+                    ui.place_studio_page();
                     Ok(())
                 });
                 if let Err(e) = made {
@@ -602,10 +631,14 @@ impl Ui {
         }
     }
 
+    pub fn theme(&self) -> &'static str {
+        self.remembered.borrow().look.theme()
+    }
+
     fn apply_look(&self) {
         let look = self.remembered.borrow().look;
         if let Some(window) = self.studio.get() {
-            let dark = windows::core::BOOL::from(look.dark);
+            let dark = windows::core::BOOL::from(look.is_dark());
             let color = look.colorref();
             unsafe {
                 let _ = DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const dark).cast(), 4);
@@ -637,6 +670,7 @@ impl Ui {
             let Ok(window) = window else { return LEDE_ERR_INTERNAL };
             self.studio.set(Some(window));
             self.apply_look();
+            self.cloak_studio(true);
             self.studio_page.show(true);
             let mut first = SW_SHOWNORMAL;
             if let Some((rect, maximized)) = self.remembered.borrow().place {
@@ -655,6 +689,7 @@ impl Ui {
             unsafe {
                 let _ = ShowWindow(window, first);
                 let _ = SetForegroundWindow(window);
+                SetTimer(Some(self.root), TIMER_OPEN, OPEN_AT_THE_LATEST, None);
             }
             self.make_controllers();
             control::listen(self.queues as *mut _);
@@ -662,6 +697,60 @@ impl Ui {
             self.show_studio(true);
         }
         LEDE_OK
+    }
+
+    /// A cloaked window is open for Windows and for the page, which draws in it, but nobody sees it yet.
+    fn cloak_studio(&self, cloaked: bool) {
+        let cloaked = windows::core::BOOL::from(cloaked);
+        if let Some(window) = self.studio.get() {
+            let _ = unsafe { DwmSetWindowAttribute(window, DWMWA_CLOAK, (&raw const cloaked).cast(), 4) };
+        }
+    }
+
+    fn uncover_studio(&self) {
+        let _ = unsafe { KillTimer(Some(self.root), TIMER_OPEN) };
+        self.cloak_studio(false);
+    }
+
+    fn place_studio_page(&self) {
+        let (Some(window), Some(c)) = (self.studio.get(), self.studio_page.controller()) else { return };
+        unsafe {
+            let mut r = RECT::default();
+            if IsIconic(window).as_bool() || GetClientRect(window, &mut r).is_err() {
+                return;
+            }
+            if !self.drawn.get() {
+                (r.top, r.bottom) = (r.bottom, r.bottom * 2);
+            }
+            let _ = c.SetBounds(r);
+        }
+    }
+
+    /// The picture until the page is there: the mark of the app and one word, in the colours of the page.
+    fn paint_waiting(&self, window: HWND, dc: HDC) {
+        let look = self.remembered.borrow().look;
+        let dpi = dpi_of(window) as i32;
+        let px = |n: i32| n * dpi / 96;
+        unsafe {
+            let mut r = RECT::default();
+            let _ = GetClientRect(window, &mut r);
+            let own = GetModuleHandleW(None).map(HINSTANCE::from).unwrap_or_default();
+            let (x, y) = ((r.right - px(48)) / 2, r.bottom / 2 - px(48));
+            if let Ok(icon) = LoadImageW(Some(own), PCWSTR(1 as *const u16), IMAGE_ICON, px(48), px(48), LR_SHARED) {
+                let _ = DrawIconEx(dc, x, y, HICON(icon.0), px(48), px(48), 0, None, DI_NORMAL);
+            }
+            let font = CreateFontW(
+                -px(14), 0, 0, 0, FW_NORMAL.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY, 0, w!("Segoe UI"),
+            );
+            let before = SelectObject(dc, font.into());
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, COLORREF(if look.is_dark() { 0x00b0_b0b0 } else { 0x0060_6060 }));
+            r.top = y + px(64);
+            DrawTextW(dc, &mut "Starting…".encode_utf16().collect::<Vec<_>>(), &mut r, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX);
+            SelectObject(dc, before);
+            let _ = DeleteObject(font.into());
+        }
     }
 
     pub fn show_studio(&self, visible: bool) -> i32 {
@@ -1033,6 +1122,10 @@ unsafe extern "system" fn root_proc(window: HWND, msg: u32, wparam: WPARAM, lpar
             }
             return LRESULT(0);
         }
+        WM_TIMER if wparam.0 == TIMER_OPEN => {
+            with_ui(|ui| ui.uncover_studio());
+            return LRESULT(0);
+        }
         WM_TIMER if wparam.0 == TIMER_REVEAL => {
             let _ = unsafe { KillTimer(Some(window), TIMER_REVEAL) };
             with_ui(|ui| ui.hud.get().map(Hud::reveal));
@@ -1079,7 +1172,7 @@ unsafe extern "system" fn studio_proc(window: HWND, msg: u32, wparam: WPARAM, lp
                 return LRESULT(0);
             }
             WM_ERASEBKGND => {
-                let look = with_ui(|ui| ui.remembered.borrow().look).unwrap_or(Look::FIRST);
+                let look = with_ui(|ui| ui.remembered.borrow().look).unwrap_or_else(Look::of_windows);
                 let mut r = RECT::default();
                 let _ = GetClientRect(window, &mut r);
                 let brush = CreateSolidBrush(look.colorref());
@@ -1087,15 +1180,21 @@ unsafe extern "system" fn studio_proc(window: HWND, msg: u32, wparam: WPARAM, lp
                 let _ = DeleteObject(brush.into());
                 return LRESULT(1);
             }
+            WM_PAINT => {
+                with_ui(|ui| {
+                    if !ui.drawn.get() {
+                        let mut p = PAINTSTRUCT::default();
+                        ui.paint_waiting(window, BeginPaint(window, &mut p));
+                        let _ = EndPaint(window, &p);
+                    }
+                });
+            }
             WM_SIZE => {
                 with_ui(|ui| {
                     ui.studio_page.show(wparam.0 as u32 != SIZE_MINIMIZED && IsWindowVisible(window).as_bool());
-                    if let Some(c) = ui.studio_page.controller()
-                        && wparam.0 as u32 != SIZE_MINIMIZED
-                    {
-                        let mut r = RECT::default();
-                        let _ = GetClientRect(window, &mut r);
-                        let _ = c.SetBounds(r);
+                    ui.place_studio_page();
+                    if !ui.drawn.get() {
+                        let _ = InvalidateRect(Some(window), None, true);
                     }
                 });
             }
@@ -1112,7 +1211,7 @@ unsafe extern "system" fn studio_proc(window: HWND, msg: u32, wparam: WPARAM, lp
                 });
             }
             WM_SETFOCUS => {
-                with_ui(|ui| ui.studio_page.controller().map(|c| c.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)));
+                with_ui(|ui| ui.studio_page.take_focus());
                 return LRESULT(0);
             }
             WM_GETMINMAXINFO => {
@@ -1235,8 +1334,8 @@ mod tests {
 
     #[test]
     fn the_title_bar_takes_the_colour_of_the_page() {
-        assert_eq!(Look::parse("dark:rgb(10, 10, 10)"), Some(Look::FIRST));
+        assert_eq!(Look::parse("dark:rgb(10, 10, 10)"), Some(Look { theme: 1, color: [10, 10, 10] }));
         assert_eq!(Look::parse("light:rgba(0, 0, 0, 0)"), None);
-        assert_eq!(Look::parse("light:rgb(250, 249, 245)").map(|l| l.dark), Some(false));
+        assert_eq!(Look::parse("light:rgb(250, 249, 245)").map(Look::is_dark), Some(false));
     }
 }

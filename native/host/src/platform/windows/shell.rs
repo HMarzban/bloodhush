@@ -46,6 +46,11 @@ fn reg_text(root: HKEY, key: &str, value: &str) -> Option<String> {
     rc.is_ok().then(|| from_wide(&buf))
 }
 
+/// The choice "app mode" in the settings of Windows. Light is what Windows comes with.
+pub fn apps_are_light() -> bool {
+    reg_number(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme") != Some(0)
+}
+
 pub fn reg_number(key: &str, value: &str) -> Option<u32> {
     let mut n = [0u8; 4];
     let mut bytes = 4u32;

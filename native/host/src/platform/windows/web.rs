@@ -30,7 +30,13 @@ const PRIVATE: char = '\u{1}';
 /// Runs before the page. Words to the page come as web messages, and go to the function that the page defines.
 const COMMON_SCRIPT: &str = r"
 window.__LEDE_ON_MESSAGE__ ||= function () {};
-document.documentElement && (document.documentElement.dataset.nativePlatform = 'windows');
+// The page starts in the theme it had last, before it has read the settings
+const dress = () => {
+  const d = document.documentElement;
+  if (d) Object.assign(d.dataset, { nativePlatform: 'windows', theme: '@THEME@' });
+  return d;
+};
+dress() || new MutationObserver((_, o) => dress() && o.disconnect()).observe(document, { childList: true });
 chrome.webview.addEventListener('message', (e) => window.__LEDE_ON_MESSAGE__(e.data));
 // The menu of the browser (Reload, Print) has no place in an app. In a text field it stays.
 addEventListener('contextmenu', (e) => {
@@ -46,7 +52,16 @@ const STUDIO_SCRIPT: &str = r"
     const d = document.documentElement;
     if (d) chrome.webview.postMessage('\u0001look:' + d.dataset.theme + ':' + getComputedStyle(document.body || d).backgroundColor);
   };
+  // Drawn is the page when it knows its settings and two frames have passed
+  let told = false;
+  const drawn = () => {
+    if (!told) requestAnimationFrame(() => requestAnimationFrame(() => chrome.webview.postMessage('\u0001drawn')));
+    told = true;
+  };
   addEventListener('DOMContentLoaded', () => {
+    // The page has asked for its settings by now, so the next word to it is the answer
+    chrome.webview.addEventListener('message', drawn, { once: true });
+    setTimeout(drawn, 1000);
     new MutationObserver(tell).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     tell();
   });
@@ -137,6 +152,13 @@ impl Page {
         if let Some(web) = self.web() {
             let done = ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(())));
             let _ = unsafe { web.ExecuteScript(&HSTRING::from(script), &done) };
+        }
+    }
+
+    /// The keys go to the page, and there to what the page itself has chosen.
+    pub fn take_focus(&self) {
+        if let Some(c) = self.controller() {
+            let _ = unsafe { c.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
         }
     }
 
@@ -350,7 +372,7 @@ pub fn attach(ui: &Rc<Ui>, page: &Page, controller: ICoreWebView2Controller, env
             &mut token,
         )?;
 
-        let mut script = COMMON_SCRIPT.to_owned();
+        let mut script = COMMON_SCRIPT.replace("@THEME@", ui.theme());
         if kind == Kind::Studio {
             let exts = std::ffi::CStr::from_ptr(crate::media::lede_internal_supported_media_exts_csv());
             script.push_str(&STUDIO_SCRIPT.replace("@EXTS@", exts.to_str().unwrap_or("wav")));
