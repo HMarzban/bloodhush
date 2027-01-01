@@ -331,7 +331,7 @@ static gboolean note_hidden(gpointer data) {
     T.g_variant_builder_add(&hints, "{sv}", "desktop-entry", T.g_variant_new("s", LEDE_LINUX_APP_ID));
     T.g_dbus_connection_call(g_bus, name, path, name, "Notify",
         T.g_variant_new("(susssasa{sv}i)", "Bloodhush", 0u, LEDE_LINUX_APP_ID, "Bloodhush is still running",
-                        "Open it again to get its window back. To end it, press Quit in the window.", &actions, &hints, -1),
+                        "Open it again to see its window. Quit is in Settings.", &actions, &hints, -1),
         NULL, G_DBUS_CALL_FLAGS_NONE, 5000, NULL, on_noted, NULL);
     return FALSE;
 }

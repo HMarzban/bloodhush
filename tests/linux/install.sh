@@ -61,10 +61,20 @@ fi
 
 # ---- remove, with the copy that the installer left ----
 mkdir -p "$HOME/.config/autostart"; touch "$HOME/.config/autostart/app.bloodhush.desktop.desktop"
+export GSETTINGS_BACKEND=keyfile # the settings of this HOME, without a session
+keys=org.gnome.settings-daemon.plugins.media-keys; at=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings
+has_gnome=$(gsettings list-keys $keys 2>/dev/null | grep -x custom-keybindings)
+if [ -n "$has_gnome" ]; then
+  gsettings set $keys custom-keybindings "['$at/custom0/', '$at/bloodhush/']"
+  gsettings set $keys.custom-keybinding:$at/bloodhush/ command "\"'$share/bloodhush/bloodhush' --toggle\""
+fi
 said=$(bash "$share/bloodhush/install.sh" --uninstall 2>&1); rc=$?
 check "it removes itself" test "$rc" = 0 || echo "$said"
 check "and says where the texts are" says "still in $own" "$said"
 check "which are untouched" test "$(cd "$own" && find . -type f -exec md5sum {} + | sort | grep -v lock)" = "$before"
 left=$(find "$HOME" -path "$own" -prune -o \( -type f -o -type l \) -print | grep -i bloodhush)
+if [ -n "$has_gnome" ]; then
+  check "its key in GNOME is gone, the others stay" test "$(gsettings get $keys custom-keybindings)" = "['$at/custom0/']"
+else echo "     no GNOME here: its key is not checked"; fi
 check "nothing else is left" test -z "$left" || echo "$left"
 exit "$failed"

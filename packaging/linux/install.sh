@@ -48,6 +48,17 @@ remove_files() {
   if [[ "$(readlink "${command_link}" 2>/dev/null)" == "${app}/bloodhush" ]]; then rm -f "${command_link}"; fi
 }
 
+# The key that Bloodhush set up in GNOME would call a program that is gone. Other keys stay.
+forget_key() {
+  local keys="org.gnome.settings-daemon.plugins.media-keys" path list
+  command -v gsettings >/dev/null || return 0
+  path="/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/bloodhush/"
+  list="$(gsettings get "${keys}" custom-keybindings 2>/dev/null)" || return 0
+  [[ "${list}" == *"'${path}'"* && "$(gsettings get "${keys}.custom-keybinding:${path}" command)" == *"${app}/bloodhush"* ]] || return 0
+  list="${list//"'${path}', "/}"; list="${list//", '${path}'"/}"; list="${list//"'${path}'"/}"
+  gsettings set "${keys}" custom-keybindings "${list}" && gsettings reset-recursively "${keys}.custom-keybinding:${path}" || true
+}
+
 if [[ "$(id -u)" == 0 ]]; then
   say "Run this as yourself, without sudo: it installs for one user." >&2
   exit 1
@@ -56,6 +67,7 @@ fi
 case "${1:-}" in
   --uninstall)
     end_running
+    forget_key
     remove_files
     rm -f "${config}/autostart/${id}.desktop"
     refresh_menus
