@@ -130,6 +130,17 @@ if [ -n "$models" ]; then
   began=$(date +%s%N)
   check "--toggle again writes down what was said" within 20 heard || texts
   echo "     text after $(ms "$began") ms"
+
+  # The lock screen: nobody can stop the microphone there, and there is nothing to paste into
+  texts_now=$(texts | wc -l)
+  saved() { [ "$(texts | wc -l)" -gt "$texts_now" ]; }
+  sleep 1.2 # a start that comes sooner can count as the repeat of a held key
+  "$app" --toggle
+  check "it listens again" within 5 listening
+  paplay --device=voice "$here/clip.wav"
+  gdbus emit --session --object-path /org/gnome/ScreenSaver --signal org.gnome.ScreenSaver.ActiveChanged true
+  check "a locked screen ends the dictation, and its text is kept" within 10 saved
+  check "and the microphone is off" within 5 eval '! listening'
 else
   echo "skip the dictation: no folder with languages given"
 fi
@@ -152,6 +163,22 @@ check "--quit ends it" within 10 gone; wait "$pid"; rc=$?
 check "without an error" test "$rc" = 0
 check "and leaves only the icons in the runtime folder" test "$(ls -d "$XDG_RUNTIME_DIR"/bloodhush*)" = "$XDG_RUNTIME_DIR/bloodhush-tray"
 check "no browser was asked at any time" test ! -e "$dir/browser" || cat "$dir/browser"
+
+# ---- a log-out on Wayland: the screen goes away before anybody tells the app ----
+items=$(wc -l < "$dir/items")
+start
+within 20 window
+within 5 eval '[ "$(wc -l < "$dir/items")" -gt "$items" ]'; item=$(tail -n 1 "$dir/items")
+if [ -n "$models" ]; then
+  texts_now=$(texts | wc -l)
+  "$app" --toggle
+  check "it listens" within 5 listening
+  paplay --device=voice "$here/clip.wav"
+fi
+kill -9 "${helpers[0]}"
+check "without a screen it ends" within 10 gone; wait "$pid"; rc=$?
+check "in order" test "$rc" = 0
+[ -z "$models" ] || check "and the running dictation is kept" saved
 
 [ "$failed" = 0 ] || { echo "---- what the app said"; cat "$dir/log"; }
 exit "$failed"
