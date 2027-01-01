@@ -319,7 +319,7 @@ export function mountShortcutRecorder(container, binding, { platform, onSave, on
         <button type="button" class="recorder-capture-btn" data-role="capture-btn" aria-pressed="${recording}">
           <span class="row">
             ${icon("keyboard", { size: 15 })}
-            <span class="ui-prose">${recording ? "Listening for keys or mouse 4/5… (Esc cancels, Backspace clears)" : "Click to record physical shortcut"}</span>
+            <span class="ui-prose">${recording ? `Listening for keys or mouse 4/5… (Esc cancels, Backspace clears)${platform === "macos" ? ". Fn cannot be recorded." : ""}` : "Click to record physical shortcut"}</span>
           </span>
           ${renderKeycaps(draftKeys, draftMode, platform)}
         </button>

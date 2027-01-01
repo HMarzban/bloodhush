@@ -656,6 +656,7 @@ async function kept() {
   await go(page, "history");
   const rows = () => page.locator(".history-row").count();
   const shows = async (n, what) => { await page.waitForFunction(([want]) => document.querySelectorAll(".history-row").length === want, [n]).catch(() => {}); check(what, await rows() === n, `${await rows()} rows`); };
+  await page.locator("[data-action=history-more]").waitFor();
   for (const size of [{ width: 1100, height: 760 }, { width: 900, height: 640 }, { width: 1440, height: 1000 }]) {
     await page.setViewportSize(size);
     const [over, unused] = await page.evaluate(() => {
@@ -710,6 +711,18 @@ async function keyTest() {
   const page = await a.open();
   await go(page, "settings/shortcuts");
   const button = page.locator('[data-role="test-toggle"]');
+  const capture = page.locator('[data-role="capture-btn"]');
+  await capture.click();
+  check("nothing about Fn where there is none", !(await capture.innerText()).includes("Fn"));
+  await page.keyboard.press("Escape");
+  a.calls.length = 0;
+  const mac = await app("fn", "macos", { platform: "macos", keyMode: "raw" });
+  const macPage = await mac.open();
+  await go(macPage, "settings/shortcuts");
+  await macPage.locator('[data-role="capture-btn"]').click();
+  check("on the Mac the field says that Fn cannot be recorded", (await macPage.locator('[data-role="capture-btn"]').innerText()).includes("Fn cannot be recorded."));
+  await mac.kill();
+
   await button.click();
   check("the app is told to leave the key alone", a.called("shortcut.beginCapture").length === 1 && a.called("shortcut.endCapture").length === 0);
   await page.keyboard.down("ControlRight");
