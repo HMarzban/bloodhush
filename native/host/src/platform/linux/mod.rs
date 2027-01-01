@@ -77,6 +77,7 @@ impl PlatformOps for LinuxPlatform {
     }
 
     fn shutdown_platform(handle: &mut Self::Handle) {
+        control::stop(); // its thread pushes into the queues
         ui::shutdown(handle);
         Self::wake_main_loop();
     }

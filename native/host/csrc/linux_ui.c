@@ -8,26 +8,80 @@
 #include <dlfcn.h>
 #include <locale.h>
 #include <math.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include <gdk/gdkx.h>
+#include <glib-unix.h>
 #include <gtk/gtk.h>
 #include <webkit2/webkit2.h>
 
 #include "linux_internal.h"
 
+/* In src/platform/linux/ui.rs */
+bool lede_internal_ui_file(const char *ui_dir, const char *uri, char *path_out, size_t path_len, const char **mime_out);
+char *lede_internal_drop_script(const char *uri_list, size_t len); /* NULL: no recording among them */
+void lede_internal_free(char *text);
+const uint8_t *lede_internal_icon(int32_t index, size_t *len_out);
+
 /* ---- The libraries, loaded when the first window is wanted ---- */
 #define LEDE_FNS(X) \
+    /* GLib */ \
     X(g_main_context_iteration) X(g_main_context_wakeup) X(g_source_new) X(g_source_attach) X(g_source_set_ready_time) \
-    X(g_get_monotonic_time) X(g_set_prgname) X(g_set_application_name) \
-    X(gdk_set_allowed_backends) X(gdk_set_program_class) X(gtk_disable_setlocale) X(gtk_init_check) \
-    X(g_type_check_instance_is_a) X(gtk_widget_get_window)
+    X(g_get_monotonic_time) X(g_set_prgname) X(g_set_application_name) X(g_timeout_add) X(g_source_remove) X(g_idle_add) \
+    X(g_unix_signal_add) X(g_free) X(g_strdup_printf) X(g_file_get_contents) X(g_list_free_full) X(g_list_append) \
+    X(g_slist_length) X(g_slist_free) X(g_strsplit) X(g_strfreev) X(g_malloc0) \
+    /* GObject and GIO */ \
+    X(g_signal_connect_data) X(g_object_new) X(g_object_unref) X(g_object_set) X(g_type_check_instance_is_a) \
+    X(g_memory_input_stream_new_from_data) \
+    /* cairo */ \
+    X(cairo_region_create_rectangle) X(cairo_region_destroy) \
+    /* GDK */ \
+    X(gdk_set_allowed_backends) X(gdk_set_program_class) X(gdk_rgba_parse) X(gdk_display_get_default) \
+    X(gdk_display_get_default_seat) X(gdk_seat_get_pointer) X(gdk_device_get_position) X(gdk_display_get_monitor_at_point) \
+    X(gdk_monitor_get_geometry) X(gdk_monitor_get_workarea) X(gdk_screen_get_default) X(gdk_screen_get_rgba_visual) \
+    X(gdk_window_get_state) X(gdk_property_change) X(gdk_window_raise) X(gdk_atom_intern_static_string) \
+    X(gdk_drag_context_list_targets) X(gdk_drag_status) X(gdk_pixbuf_new_from_stream) \
+    /* GTK */ \
+    X(gtk_disable_setlocale) X(gtk_init_check) X(gtk_window_new) X(gtk_window_set_title) X(gtk_window_set_default_size) \
+    X(gtk_window_set_geometry_hints) X(gtk_window_set_position) X(gtk_window_set_icon_list) X(gtk_window_set_startup_id) \
+    X(gtk_window_present_with_time) X(gtk_window_deiconify) X(gtk_window_iconify) X(gtk_window_maximize) \
+    X(gtk_window_unmaximize) X(gtk_window_begin_move_drag) X(gtk_window_move) X(gtk_window_resize) \
+    X(gtk_window_set_type_hint) X(gtk_window_set_accept_focus) X(gtk_window_set_focus_on_map) X(gtk_window_set_decorated) \
+    X(gtk_window_set_keep_above) X(gtk_window_set_skip_taskbar_hint) X(gtk_container_add) X(gtk_widget_show) \
+    X(gtk_widget_hide) X(gtk_widget_realize) X(gtk_widget_get_window) X(gtk_widget_get_visible) X(gtk_widget_destroy) \
+    X(gtk_widget_set_visual) X(gtk_widget_set_app_paintable) X(gtk_widget_queue_draw) \
+    X(gtk_widget_input_shape_combine_region) X(gtk_drag_get_data) X(gtk_drag_finish) X(gtk_selection_data_get_data) \
+    X(gtk_selection_data_get_length) X(gtk_file_chooser_native_new) X(gtk_native_dialog_run) \
+    X(gtk_file_chooser_set_select_multiple) X(gtk_file_chooser_set_do_overwrite_confirmation) \
+    X(gtk_file_chooser_set_current_name) X(gtk_file_chooser_add_filter) X(gtk_file_chooser_get_filenames) \
+    X(gtk_file_chooser_get_filename) X(gtk_file_filter_new) X(gtk_file_filter_set_name) X(gtk_file_filter_add_pattern) \
+    /* libsoup and WebKitGTK */ \
+    X(soup_message_headers_new) X(soup_message_headers_append) X(webkit_web_context_new_ephemeral) \
+    X(webkit_web_context_register_uri_scheme) X(webkit_web_context_set_cache_model) \
+    X(webkit_web_context_get_security_manager) X(webkit_security_manager_register_uri_scheme_as_secure) \
+    X(webkit_security_manager_register_uri_scheme_as_cors_enabled) X(webkit_uri_scheme_request_get_uri) \
+    X(webkit_uri_scheme_request_finish_with_response) X(webkit_uri_scheme_response_new) \
+    X(webkit_uri_scheme_response_set_status) X(webkit_uri_scheme_response_set_content_type) \
+    X(webkit_uri_scheme_response_set_http_headers) X(webkit_user_content_manager_new) \
+    X(webkit_user_content_manager_add_script) X(webkit_user_script_new) X(webkit_user_script_unref) \
+    X(webkit_user_content_manager_register_script_message_handler) X(webkit_javascript_result_get_js_value) \
+    X(jsc_value_is_string) X(jsc_value_to_string) X(jsc_value_to_json) X(webkit_settings_new) \
+    X(webkit_website_policies_new_with_policies) X(webkit_web_view_get_type) X(webkit_web_view_set_background_color) \
+    X(webkit_web_view_load_uri) X(webkit_web_view_evaluate_javascript) X(webkit_web_view_call_async_javascript_function) \
+    X(webkit_web_view_call_async_javascript_function_finish) X(webkit_policy_decision_ignore) \
+    X(webkit_navigation_policy_decision_get_navigation_action) X(webkit_navigation_action_get_request) \
+    X(webkit_uri_request_get_uri) X(webkit_hit_test_result_context_is_editable) \
+    X(webkit_hit_test_result_context_is_selection) X(webkit_context_menu_get_items) X(webkit_context_menu_remove) \
+    X(webkit_context_menu_item_get_stock_action) X(webkit_context_menu_get_n_items)
 
 /* Only there when GTK was built for X11 */
-#define LEDE_X11_FNS(X) X(gdk_x11_window_get_type) X(gdk_x11_window_get_xid)
+#define LEDE_X11_FNS(X) \
+    X(gdk_x11_window_get_type) X(gdk_x11_window_get_xid) X(gdk_x11_get_server_time) X(gdk_x11_window_set_user_time) \
+    X(gdk_x11_get_default_xdisplay) X(gdk_x11_get_default_root_xwindow) X(gdk_x11_get_xatom_by_name) X(XSendEvent) X(XFlush)
 
 static struct {
 #define X(name) __typeof__(name) *name;
@@ -39,9 +93,22 @@ static void *g_lib; /* WebKitGTK; dlsym also finds what it depends on: GTK, GDK,
 static int32_t g_load = LEDE_UI_NOT_TRIED;
 static int32_t g_gtk = LEDE_UI_NOT_TRIED;
 static char g_reason[256];
+/* One window of the app and the page in it */
+typedef struct {
+    GtkWidget *window;
+    GtkWidget *page;
+    const char *uri;
+    uint64_t reloads[3]; /* when its page was loaded again after a crash */
+} LedeView;
+
+static LedeView g_studio = { .uri = "bloodhush://app/index.html" };
+static LedeView g_hud = { .uri = "bloodhush://app/hud.html" };
+static WebKitWebContext *g_web;
+static void *g_queues; /* for lede_internal_push_*; NULL after the end */
+static char *g_ui_dir;
+
 static _Atomic bool g_awake; /* somebody called lede_linux_wake since the last pump */
 static _Atomic bool g_pumping;
-static GtkWidget *g_studio, *g_hud;
 
 static int32_t lede_load(void) {
     if (g_load != LEDE_UI_NOT_TRIED) return g_load;
@@ -129,11 +196,645 @@ int32_t lede_linux_pump(uint32_t timeout_ms) {
     return 0;
 }
 
-/* ---- Our own windows ---- */
-static unsigned long lede_xid(GtkWidget *w) {
-    GdkWindow *win = w ? G.gtk_widget_get_window(w) : NULL;
-    if (!win || !G.gdk_x11_window_get_xid || !G.g_type_check_instance_is_a((GTypeInstance *)win, G.gdk_x11_window_get_type())) return 0;
+/* ---- Small things ---- */
+#define LEDE_ON(object, signal, handler) \
+    G.g_signal_connect_data((object), (signal), G_CALLBACK(handler), NULL, NULL, (GConnectFlags)0)
+
+static GdkWindowState lede_state(const LedeView *v) {
+    GdkWindow *win = v->window ? G.gtk_widget_get_window(v->window) : NULL;
+    return win ? G.gdk_window_get_state(win) : GDK_WINDOW_STATE_WITHDRAWN;
+}
+
+static bool lede_is_seen(const LedeView *v) {
+    return v->window && G.gtk_widget_get_visible(v->window)
+        && !(lede_state(v) & (GDK_WINDOW_STATE_ICONIFIED | GDK_WINDOW_STATE_WITHDRAWN));
+}
+
+static unsigned long lede_xid(const LedeView *v) {
+    GdkWindow *win = v->window ? G.gtk_widget_get_window(v->window) : NULL;
+    if (!win || !G.gdk_x11_window_get_type) return 0;
+    if (!G.g_type_check_instance_is_a((GTypeInstance *)win, G.gdk_x11_window_get_type())) return 0;
     return G.gdk_x11_window_get_xid(win);
 }
 
-unsigned long lede_linux_own_window(void) { return lede_xid(g_studio); }
+unsigned long lede_linux_own_window(void) { return lede_xid(&g_studio); }
+
+static void lede_eval(const LedeView *v, const char *js) {
+    if (v->page) {
+        G.webkit_web_view_evaluate_javascript((WebKitWebView *)v->page, js, -1, NULL, NULL, NULL, NULL, NULL);
+    }
+}
+
+/* ---- bloodhush://app/... from the ui folder ---- */
+static void lede_on_request(WebKitURISchemeRequest *request, gpointer data) {
+    (void)data;
+    static const char *const headers[][2] = {
+        { "Cache-Control", "no-cache" },
+        { "Content-Security-Policy",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
+          "object-src 'none'; base-uri 'none'; frame-ancestors 'none'" },
+        { "X-Content-Type-Options", "nosniff" },
+        { "X-Frame-Options", "DENY" },
+    };
+    const char *uri = G.webkit_uri_scheme_request_get_uri(request);
+    char path[4096];
+    const char *mime = NULL;
+    char *bytes = NULL;
+    gsize len = 0;
+    bool found = uri && g_ui_dir && lede_internal_ui_file(g_ui_dir, uri, path, sizeof(path), &mime)
+        && G.g_file_get_contents(path, &bytes, &len, NULL);
+    GInputStream *body = found ? G.g_memory_input_stream_new_from_data(bytes, (gssize)len, G.g_free)
+                               : G.g_memory_input_stream_new_from_data("Not Found", 9, NULL);
+    WebKitURISchemeResponse *response = G.webkit_uri_scheme_response_new(body, found ? (gint64)len : 9);
+    G.webkit_uri_scheme_response_set_status(response, found ? 200 : 404, NULL);
+    if (!found) mime = "text/plain; charset=utf-8";
+    /* WebKit compares this one letter by letter: a style sheet called "text/css; charset=utf-8" is refused */
+    char plain[64];
+    snprintf(plain, sizeof(plain), "%.*s", (int)strcspn(mime, ";"), mime);
+    G.webkit_uri_scheme_response_set_content_type(response, plain);
+    SoupMessageHeaders *h = G.soup_message_headers_new(SOUP_MESSAGE_HEADERS_RESPONSE);
+    G.soup_message_headers_append(h, "Content-Type", mime);
+    for (size_t i = 0; i < G_N_ELEMENTS(headers); i++) G.soup_message_headers_append(h, headers[i][0], headers[i][1]);
+    G.webkit_uri_scheme_response_set_http_headers(response, h); /* takes h */
+    G.webkit_uri_scheme_request_finish_with_response(request, response);
+    G.g_object_unref(response);
+    G.g_object_unref(body);
+}
+
+/* ---- The page ---- */
+static const char LEDE_BOOT[] =
+    "window.__LEDE_IPC__ = function (msg) {"
+    "  window.webkit.messageHandlers.bloodhush.postMessage(typeof msg === 'string' ? msg : JSON.stringify(msg));"
+    "};"
+    "if (!window.__LEDE_ON_MESSAGE__) window.__LEDE_ON_MESSAGE__ = function () {};";
+
+/* The desktop draws the title bar, and is told how light the page is under it */
+static const char LEDE_BOOT_STUDIO[] =
+    "(function () {"
+    "  function name() {"
+    "    if (document.documentElement) document.documentElement.dataset.nativePlatform = 'linux';"
+    "    return document.documentElement;"
+    "  }"
+    "  if (!name()) document.addEventListener('DOMContentLoaded', name, { once: true });"
+    "  document.addEventListener('DOMContentLoaded', function () {"
+    "    var last = '';"
+    "    function ground() {"
+    "      var c = getComputedStyle(document.body).backgroundColor;"
+    "      if (c !== last) window.webkit.messageHandlers.bloodhushGround.postMessage(last = c);"
+    "    }"
+    "    new MutationObserver(ground).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });"
+    "    ground();"
+    "  }, { once: true });"
+    "})();";
+
+static void lede_on_message(WebKitUserContentManager *manager, WebKitJavascriptResult *result, gpointer data) {
+    (void)manager; (void)data;
+    JSCValue *value = G.webkit_javascript_result_get_js_value(result);
+    char *text = G.jsc_value_is_string(value) ? G.jsc_value_to_string(value) : G.jsc_value_to_json(value, 0);
+    if (text && g_queues) lede_internal_push_ipc(g_queues, text, strlen(text));
+    G.g_free(text);
+}
+
+/* What is seen before the page is drawn, and at the edge while the window is made larger; and the title bar of the desktop,
+   which GNOME and its relatives draw dark for a window that says so */
+static void lede_set_ground(const GdkRGBA *c) {
+    G.webkit_web_view_set_background_color((WebKitWebView *)g_studio.page, c);
+    GdkWindow *win = lede_xid(&g_studio) ? G.gtk_widget_get_window(g_studio.window) : NULL;
+    if (!win) return;
+    const char *variant = 0.3 * c->red + 0.6 * c->green + 0.1 * c->blue < 0.5 ? "dark" : "light";
+    G.gdk_property_change(win, G.gdk_atom_intern_static_string("_GTK_THEME_VARIANT"), G.gdk_atom_intern_static_string("UTF8_STRING"),
+                          8, GDK_PROP_MODE_REPLACE, (const guchar *)variant, (gint)strlen(variant));
+}
+
+static void lede_on_ground(WebKitUserContentManager *manager, WebKitJavascriptResult *result, gpointer data) {
+    (void)manager; (void)data;
+    char *text = G.jsc_value_to_string(G.webkit_javascript_result_get_js_value(result));
+    GdkRGBA c;
+    if (text && G.gdk_rgba_parse(&c, text) && c.alpha == 1.0) lede_set_ground(&c);
+    G.g_free(text);
+}
+
+/* Nothing but the app's own pages opens in its windows */
+static gboolean lede_on_policy(WebKitWebView *page, WebKitPolicyDecision *decision, WebKitPolicyDecisionType type, gpointer data) {
+    (void)page; (void)data;
+    if (type == WEBKIT_POLICY_DECISION_TYPE_RESPONSE) return FALSE;
+    WebKitNavigationAction *action =
+        G.webkit_navigation_policy_decision_get_navigation_action((WebKitNavigationPolicyDecision *)decision);
+    const char *uri = G.webkit_uri_request_get_uri(G.webkit_navigation_action_get_request(action));
+    if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION && uri && !strncmp(uri, "bloodhush://app/", 16)) return FALSE;
+    G.webkit_policy_decision_ignore(decision);
+    return TRUE;
+}
+
+/* Cut, copy and paste where there is text, and no browser menu */
+static gboolean lede_on_menu(WebKitWebView *page, WebKitContextMenu *menu, GdkEvent *event, WebKitHitTestResult *hit, gpointer data) {
+    (void)page; (void)event; (void)data;
+    if (!G.webkit_hit_test_result_context_is_editable(hit) && !G.webkit_hit_test_result_context_is_selection(hit)) return TRUE;
+    for (GList *next, *i = G.webkit_context_menu_get_items(menu); i; i = next) {
+        next = i->next;
+        WebKitContextMenuAction action = G.webkit_context_menu_item_get_stock_action((WebKitContextMenuItem *)i->data);
+        if (action < WEBKIT_CONTEXT_MENU_ACTION_COPY || action > WEBKIT_CONTEXT_MENU_ACTION_SELECT_ALL) {
+            G.webkit_context_menu_remove(menu, (WebKitContextMenuItem *)i->data);
+        }
+    }
+    return G.webkit_context_menu_get_n_items(menu) == 0;
+}
+
+static gboolean lede_on_page_event(GtkWidget *page, GdkEvent *event, gpointer data) {
+    (void)page; (void)data;
+    return event->type == GDK_TOUCHPAD_PINCH; /* an app is not zoomed by two fingers */
+}
+
+/* A page that crashes again and again stays down: 3 times in 10 seconds at most */
+static void lede_on_crash(WebKitWebView *page, WebKitWebProcessTerminationReason reason, gpointer data) {
+    (void)reason;
+    LedeView *v = data;
+    uint64_t now = lede_internal_now_ms();
+    int oldest = 0;
+    for (int i = 1; i < 3; i++) if (v->reloads[i] < v->reloads[oldest]) oldest = i;
+    if (v->reloads[oldest] && now - v->reloads[oldest] <= 10000) return;
+    v->reloads[oldest] = now;
+    G.webkit_web_view_load_uri(page, v->uri);
+}
+
+static void lede_make_page(LedeView *v, const char *extra) {
+    WebKitUserContentManager *bridge = G.webkit_user_content_manager_new();
+    LEDE_ON(bridge, "script-message-received::bloodhush", lede_on_message);
+    LEDE_ON(bridge, "script-message-received::bloodhushGround", lede_on_ground);
+    G.webkit_user_content_manager_register_script_message_handler(bridge, "bloodhush");
+    G.webkit_user_content_manager_register_script_message_handler(bridge, "bloodhushGround");
+    for (int i = 0; i < 2; i++) {
+        const char *source = i ? extra : LEDE_BOOT;
+        if (!source) continue;
+        WebKitUserScript *script = G.webkit_user_script_new(source, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+                                                            WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
+        G.webkit_user_content_manager_add_script(bridge, script);
+        G.webkit_user_script_unref(script);
+    }
+    if (!g_web) {
+        g_web = G.webkit_web_context_new_ephemeral();
+        G.webkit_web_context_set_cache_model(g_web, WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER);
+        G.webkit_web_context_register_uri_scheme(g_web, "bloodhush", lede_on_request, NULL, NULL);
+        WebKitSecurityManager *rules = G.webkit_web_context_get_security_manager(g_web);
+        G.webkit_security_manager_register_uri_scheme_as_secure(rules, "bloodhush");
+        G.webkit_security_manager_register_uri_scheme_as_cors_enabled(rules, "bloodhush");
+    }
+    WebKitSettings *settings = G.webkit_settings_new();
+    G.g_object_set(settings, "enable-page-cache", FALSE, "enable-webgl", FALSE, "enable-html5-database", FALSE,
+                   "enable-media-stream", FALSE, "enable-fullscreen", FALSE, "default-charset", "utf-8", NULL);
+    WebKitWebsitePolicies *policies = G.webkit_website_policies_new_with_policies("autoplay", WEBKIT_AUTOPLAY_ALLOW, NULL);
+    v->page = G.g_object_new(G.webkit_web_view_get_type(), "web-context", g_web, "user-content-manager", bridge,
+                             "settings", settings, "website-policies", policies, NULL);
+    G.g_object_unref(policies);
+    G.g_object_unref(settings);
+    G.g_object_unref(bridge);
+    LEDE_ON(v->page, "decide-policy", lede_on_policy);
+    LEDE_ON(v->page, "context-menu", lede_on_menu);
+    LEDE_ON(v->page, "event", lede_on_page_event);
+    G.g_signal_connect_data(v->page, "web-process-terminated", G_CALLBACK(lede_on_crash), v, NULL, (GConnectFlags)0);
+}
+
+/* ---- Dropped recordings: the page gets their real paths, which WebKit would hide from it ---- */
+static struct {
+    GdkDragContext *context; /* the drag that was asked for its files */
+    char *script;            /* what the page is told when they are dropped; NULL when there is no recording among them */
+    bool answered;
+    guint forget;
+} g_drag;
+
+static void lede_drag_end(void) {
+    if (g_drag.forget) G.g_source_remove(g_drag.forget);
+    g_drag.forget = 0;
+    if (g_drag.script) lede_eval(&g_studio, "document.getElementById('file-dropzone')?.classList.remove('is-dragover')");
+    lede_internal_free(g_drag.script);
+    g_drag.context = NULL;
+    g_drag.script = NULL;
+    g_drag.answered = false;
+}
+
+static gboolean lede_forget_drag(gpointer data) {
+    (void)data;
+    g_drag.forget = 0;
+    lede_drag_end();
+    return G_SOURCE_REMOVE;
+}
+
+static bool lede_has_files(GdkDragContext *context) {
+    GdkAtom files = G.gdk_atom_intern_static_string("text/uri-list");
+    for (GList *i = G.gdk_drag_context_list_targets(context); i; i = i->next) if (i->data == (gpointer)files) return true;
+    return false;
+}
+
+static gboolean lede_on_drag_motion(GtkWidget *page, GdkDragContext *context, gint x, gint y, guint time, gpointer data) {
+    (void)x; (void)y; (void)data;
+    if (!lede_has_files(context)) return FALSE; /* text goes its usual way */
+    if (g_drag.context != context) {
+        lede_drag_end();
+        g_drag.context = context;
+        G.gtk_drag_get_data(page, context, G.gdk_atom_intern_static_string("text/uri-list"), time);
+    }
+    G.gdk_drag_status(context, g_drag.script || !g_drag.answered ? GDK_ACTION_COPY : 0, time);
+    return TRUE;
+}
+
+static void lede_on_drag_data(GtkWidget *page, GdkDragContext *context, gint x, gint y, GtkSelectionData *selection, guint info,
+                              guint time, gpointer data) {
+    (void)page; (void)x; (void)y; (void)info; (void)time; (void)data;
+    if (g_drag.context != context || g_drag.answered) return;
+    g_drag.answered = true;
+    gint len = G.gtk_selection_data_get_length(selection);
+    if (len > 0) g_drag.script = lede_internal_drop_script((const char *)G.gtk_selection_data_get_data(selection), (size_t)len);
+    if (g_drag.script) lede_eval(&g_studio, "document.getElementById('file-dropzone')?.classList.add('is-dragover')");
+}
+
+static void lede_on_drag_leave(GtkWidget *page, GdkDragContext *context, guint time, gpointer data) {
+    (void)page; (void)time; (void)data;
+    /* GTK also says "leave" right before "drop", so what was learned is forgotten a moment later */
+    if (g_drag.context == context && !g_drag.forget) g_drag.forget = G.g_idle_add(lede_forget_drag, NULL);
+}
+
+static gboolean lede_on_drag_drop(GtkWidget *page, GdkDragContext *context, gint x, gint y, guint time, gpointer data) {
+    (void)page; (void)x; (void)y; (void)data;
+    if (!lede_has_files(context)) return FALSE;
+    bool take = g_drag.context == context && g_drag.script;
+    if (take) lede_eval(&g_studio, g_drag.script);
+    G.gtk_drag_finish(context, take, FALSE, time);
+    lede_drag_end();
+    return TRUE;
+}
+
+/* ---- Studio ---- */
+static gboolean lede_on_studio_close(GtkWidget *window, GdkEvent *event, gpointer data) {
+    (void)event; (void)data;
+    G.gtk_widget_hide(window);
+    return TRUE;
+}
+
+static gboolean lede_set_icon(gpointer data) {
+    (void)data;
+    GList *icons = NULL;
+    for (int i = 0; i < 2; i++) {
+        size_t len = 0;
+        const uint8_t *png = lede_internal_icon(i, &len);
+        GInputStream *in = G.g_memory_input_stream_new_from_data(png, (gssize)len, NULL);
+        GdkPixbuf *icon = G.gdk_pixbuf_new_from_stream(in, NULL, NULL);
+        G.g_object_unref(in);
+        if (icon) icons = G.g_list_append(icons, icon);
+    }
+    G.gtk_window_set_icon_list((GtkWindow *)g_studio.window, icons);
+    G.g_list_free_full(icons, G.g_object_unref);
+    return G_SOURCE_REMOVE;
+}
+
+/* The monitor the person looks at: where the pointer is */
+static GdkMonitor *lede_monitor(void) {
+    GdkDisplay *display = G.gdk_display_get_default();
+    gint x = 0, y = 0;
+    G.gdk_device_get_position(G.gdk_seat_get_pointer(G.gdk_display_get_default_seat(display)), NULL, &x, &y);
+    return G.gdk_display_get_monitor_at_point(display, x, y);
+}
+
+/* The clock of the X server, which the desktop compares wishes by */
+static guint32 lede_now(void) {
+    return lede_xid(&g_studio) ? G.gdk_x11_get_server_time(G.gtk_widget_get_window(g_studio.window)) : GDK_CURRENT_TIME;
+}
+
+/* To the front, with the keyboard. Desktops refuse that to a window whose wish is older than the person's last click, so the
+   wish gets the time of now; and it is repeated the way a taskbar asks, which is always granted. */
+static void lede_present(LedeView *v, const char *startup_id) {
+    GtkWindow *window = (GtkWindow *)v->window;
+    guint32 now = GDK_CURRENT_TIME;
+    G.gtk_widget_realize(v->window);
+    unsigned long xid = lede_xid(v);
+    if (xid) {
+        now = lede_now();
+        G.gdk_x11_window_set_user_time(G.gtk_widget_get_window(v->window), now);
+    }
+    if (startup_id && startup_id[0]) G.gtk_window_set_startup_id(window, startup_id);
+    G.gtk_window_deiconify(window);
+    G.gtk_window_present_with_time(window, now);
+    if (xid) {
+        Display *x = G.gdk_x11_get_default_xdisplay();
+        XEvent ask = { .xclient = { .type = ClientMessage, .window = xid, .format = 32,
+                                    .message_type = G.gdk_x11_get_xatom_by_name("_NET_ACTIVE_WINDOW"),
+                                    .data.l = { 2, now, 0, 0, 0 } } };
+        G.XSendEvent(x, G.gdk_x11_get_default_root_xwindow(), False, SubstructureRedirectMask | SubstructureNotifyMask, &ask);
+        G.XFlush(x);
+    }
+}
+
+static gboolean lede_on_terminate(gpointer data) {
+    (void)data;
+    if (g_queues) lede_internal_push_tray_cmd(g_queues, LEDE_TRAY_CMD_QUIT); /* a running dictation is saved first */
+    lede_linux_wake();
+    return G_SOURCE_CONTINUE;
+}
+
+int32_t lede_linux_open_studio(void *queues, const char *ui_dir, int32_t width, int32_t height, const char *title,
+                               const char *startup_id) {
+    if (lede_linux_gtk_ready() != LEDE_UI_READY) return LEDE_ERR_UNSUPPORTED;
+    if (!g_studio.window) {
+        g_queues = queues;
+        g_ui_dir = G.g_strdup_printf("%s", ui_dir);
+        G.g_unix_signal_add(SIGTERM, lede_on_terminate, NULL);
+        G.g_unix_signal_add(SIGINT, lede_on_terminate, NULL);
+        G.g_unix_signal_add(SIGHUP, lede_on_terminate, NULL);
+
+        lede_make_page(&g_studio, LEDE_BOOT_STUDIO);
+
+        GtkWindow *window = (GtkWindow *)(g_studio.window = G.gtk_window_new(GTK_WINDOW_TOPLEVEL));
+        G.gtk_window_set_title(window, title && title[0] ? title : "Bloodhush");
+        GdkRectangle room = { 0, 0, 1024, 768 };
+        GdkMonitor *monitor = lede_monitor();
+        if (monitor) G.gdk_monitor_get_workarea(monitor, &room);
+        room.height -= 40; /* for the title bar */
+        GdkGeometry least = { .min_width = MIN(860, room.width), .min_height = MIN(560, room.height) };
+        G.gtk_window_set_geometry_hints(window, NULL, &least, GDK_HINT_MIN_SIZE);
+        G.gtk_window_set_default_size(window, MIN(width > 0 ? width : 1080, room.width), MIN(height > 0 ? height : 720, room.height));
+        G.gtk_window_set_position(window, GTK_WIN_POS_CENTER);
+        G.gtk_container_add((GtkContainer *)window, g_studio.page);
+        LEDE_ON(window, "delete-event", lede_on_studio_close);
+        LEDE_ON(g_studio.page, "drag-motion", lede_on_drag_motion);
+        LEDE_ON(g_studio.page, "drag-leave", lede_on_drag_leave);
+        LEDE_ON(g_studio.page, "drag-drop", lede_on_drag_drop);
+        LEDE_ON(g_studio.page, "drag-data-received", lede_on_drag_data);
+        G.webkit_web_view_load_uri((WebKitWebView *)g_studio.page, g_studio.uri);
+        G.gtk_widget_show(g_studio.page);
+        G.gtk_widget_realize(g_studio.window);
+        lede_set_ground(&(GdkRGBA){ 0.0392, 0.0392, 0.0392, 1.0 });
+        G.g_idle_add(lede_set_icon, NULL);
+    }
+    lede_present(&g_studio, startup_id);
+    return LEDE_OK;
+}
+
+int32_t lede_linux_show_studio(int32_t visible, const char *startup_id) {
+    if (!g_studio.window) return LEDE_ERR_UNSUPPORTED;
+    if (visible) lede_present(&g_studio, startup_id);
+    else G.gtk_widget_hide(g_studio.window);
+    return LEDE_OK;
+}
+
+int32_t lede_linux_window_action(int32_t action) {
+    if (!g_studio.window) return LEDE_ERR_UNSUPPORTED;
+    GtkWindow *window = (GtkWindow *)g_studio.window;
+    switch (action) {
+        case LEDE_WIN_ACTION_START_DRAG: {
+            gint x = 0, y = 0;
+            G.gdk_device_get_position(G.gdk_seat_get_pointer(G.gdk_display_get_default_seat(G.gdk_display_get_default())), NULL, &x, &y);
+            G.gtk_window_begin_move_drag(window, 1, x, y, lede_now());
+            return LEDE_OK;
+        }
+        case LEDE_WIN_ACTION_TOGGLE_ZOOM:
+            if (lede_state(&g_studio) & GDK_WINDOW_STATE_MAXIMIZED) G.gtk_window_unmaximize(window);
+            else G.gtk_window_maximize(window);
+            return LEDE_OK;
+        case LEDE_WIN_ACTION_MINIMIZE: G.gtk_window_iconify(window); return LEDE_OK;
+        case LEDE_WIN_ACTION_CLOSE_TO_TRAY: G.gtk_widget_hide(g_studio.window); return LEDE_OK;
+        default: return LEDE_ERR_INVALID_ARG;
+    }
+}
+
+/* ---- The floating display (HUD) ---- */
+static struct {
+    int32_t anchor; /* LEDE_HUD_ANCHOR_* */
+    int w, h;       /* the size the page asked for */
+    bool wanted;
+    bool click_through;
+    bool drawn;     /* the page has drawn its new state since the window came up */
+    guint turn, timer;
+} g_show = { .w = 368, .h = 48 };
+
+/* The page of the notch keeps its size and its place, so that nothing in it moves when its shape opens */
+#define LEDE_NOTCH_PAGE_W 560
+#define LEDE_NOTCH_PAGE_H 180
+
+static void lede_place_hud(int32_t x, int32_t y) {
+    GdkMonitor *monitor = lede_monitor();
+    if (!monitor) return;
+    GdkRectangle all, room;
+    G.gdk_monitor_get_geometry(monitor, &all);
+    G.gdk_monitor_get_workarea(monitor, &room);
+    bool notch = g_show.anchor == LEDE_HUD_ANCHOR_MACBOOK_NOTCH;
+    int w = notch ? MAX(g_show.w, LEDE_NOTCH_PAGE_W) : g_show.w, h = notch ? MAX(g_show.h, LEDE_NOTCH_PAGE_H) : g_show.h;
+    int left = room.x + (room.width - w) / 2, top = room.y + room.height - h - 28;
+    if (notch) {
+        left = all.x + (all.width - w) / 2;
+        top = all.y;
+    } else if (x >= 0 && y >= 0 && (x || y)) {
+        left = x;
+        top = y;
+    } else if (g_show.anchor == LEDE_HUD_ANCHOR_BOTTOM_END) {
+        left = room.x + room.width - w - 24;
+        top = room.y + room.height - h - 24;
+    } else if (g_show.anchor == LEDE_HUD_ANCHOR_SIDE_DOCK) {
+        left = room.x + room.width - w - 18;
+        top = room.y + (room.height - h) / 2;
+    }
+    G.gtk_window_move((GtkWindow *)g_hud.window, left, top);
+    G.gtk_window_resize((GtkWindow *)g_hud.window, w, h);
+    /* The window takes clicks only where its shape is */
+    cairo_rectangle_int_t hit = { (w - g_show.w) / 2, 0, g_show.click_through ? 0 : g_show.w, g_show.click_through ? 0 : g_show.h };
+    cairo_region_t *region = G.cairo_region_create_rectangle(&hit);
+    G.gtk_widget_input_shape_combine_region(g_hud.window, region);
+    G.cairo_region_destroy(region);
+}
+
+static void lede_tell_hud(void) {
+    char js[640];
+    snprintf(js, sizeof(js),
+             "(function(d){window.__LEDE_NOTCH__={hasNotch:false,width:0,height:0,anchor:%d};"
+             "if(d){d.style.setProperty('--bloodhush-notch-width','200px');d.style.setProperty('--bloodhush-notch-height','32px');"
+             "d.setAttribute('data-has-notch','false');d.setAttribute('data-hud-anchor','%d');}"
+             "if(window.__HUD_SIZED__)window.__HUD_SIZED__(%d,%d);})(document.documentElement)",
+             g_show.anchor, g_show.anchor, g_show.w, g_show.h);
+    lede_eval(&g_hud, js);
+}
+
+static void lede_on_hud_load(WebKitWebView *page, WebKitLoadEvent event, gpointer data) {
+    (void)page; (void)data;
+    if (event == WEBKIT_LOAD_FINISHED) lede_tell_hud();
+}
+
+/* Until the page has drawn the new state its last picture is the text of the dictation before, so nothing is drawn at all */
+static gboolean lede_on_hud_draw(GtkWidget *page, cairo_t *cr, gpointer data) {
+    (void)page; (void)cr; (void)data;
+    return !g_show.drawn;
+}
+
+static void lede_reveal_hud(void) {
+    if (g_show.timer) G.g_source_remove(g_show.timer);
+    g_show.timer = 0;
+    g_show.drawn = true;
+    G.gtk_widget_queue_draw(g_hud.page);
+}
+
+static gboolean lede_on_hud_late(gpointer data) {
+    (void)data;
+    g_show.timer = 0;
+    lede_reveal_hud();
+    return G_SOURCE_REMOVE;
+}
+
+static void lede_on_hud_settled(GObject *page, GAsyncResult *result, gpointer turn) {
+    JSCValue *value = G.webkit_web_view_call_async_javascript_function_finish((WebKitWebView *)page, result, NULL);
+    if (value) G.g_object_unref(value);
+    if (GPOINTER_TO_UINT(turn) == g_show.turn && !g_show.drawn) lede_reveal_hud();
+}
+
+static void lede_show_hud(void) {
+    if (!G.gtk_widget_get_visible(g_hud.window)) {
+        g_show.drawn = false;
+        g_show.turn++;
+        G.gtk_widget_show(g_hud.window);
+        G.webkit_web_view_call_async_javascript_function(
+            (WebKitWebView *)g_hud.page, "if (window.__HUD_SETTLED__) await window.__HUD_SETTLED__();", -1, NULL, NULL, NULL,
+            NULL, lede_on_hud_settled, GUINT_TO_POINTER(g_show.turn));
+        g_show.timer = G.g_timeout_add(250, lede_on_hud_late, NULL);
+    }
+    G.gdk_window_raise(G.gtk_widget_get_window(g_hud.window));
+}
+
+static void lede_hide_hud(void) {
+    if (g_show.timer) G.g_source_remove(g_show.timer);
+    g_show.timer = 0;
+    g_show.turn++;
+    G.gtk_widget_hide(g_hud.window);
+    lede_eval(&g_hud, "document.documentElement.dispatchEvent(new PointerEvent('pointerleave'))");
+}
+
+static void lede_on_monitors(GdkScreen *screen, gpointer data) {
+    (void)screen; (void)data;
+    if (g_show.wanted) lede_place_hud(-1, -1);
+}
+
+/* Makes the window and loads its page. It stays unseen until lede_linux_set_hud. */
+int32_t lede_linux_open_hud(int32_t x, int32_t y, int32_t width, int32_t height) {
+    if (!g_studio.window) return LEDE_ERR_UNSUPPORTED;
+    if (width > 0) g_show.w = width;
+    if (height > 0) g_show.h = height;
+    if (!g_hud.window) {
+        lede_make_page(&g_hud, NULL);
+        G.webkit_web_view_set_background_color((WebKitWebView *)g_hud.page, &(GdkRGBA){ 0, 0, 0, 0 });
+        /* Under X11 a popup is no business of the window manager: it stands where it is put, above full-screen windows too,
+           and never gets the keyboard. Wayland has no such window for an app, so there it is a small plain one. */
+        bool x11 = lede_xid(&g_studio) != 0;
+        GtkWindow *window = (GtkWindow *)(g_hud.window = G.gtk_window_new(x11 ? GTK_WINDOW_POPUP : GTK_WINDOW_TOPLEVEL));
+        G.gtk_window_set_title(window, "Bloodhush HUD");
+        G.gtk_window_set_type_hint(window, GDK_WINDOW_TYPE_HINT_NOTIFICATION);
+        G.gtk_window_set_accept_focus(window, FALSE);
+        G.gtk_window_set_focus_on_map(window, FALSE);
+        G.gtk_window_set_decorated(window, FALSE);
+        G.gtk_window_set_keep_above(window, TRUE);
+        G.gtk_window_set_skip_taskbar_hint(window, TRUE);
+        GdkVisual *clear = G.gdk_screen_get_rgba_visual(G.gdk_screen_get_default());
+        if (clear) G.gtk_widget_set_visual(g_hud.window, clear);
+        G.gtk_widget_set_app_paintable(g_hud.window, TRUE);
+        G.gtk_container_add((GtkContainer *)window, g_hud.page);
+        LEDE_ON(window, "delete-event", lede_on_studio_close);
+        LEDE_ON(g_hud.page, "load-changed", lede_on_hud_load);
+        LEDE_ON(g_hud.page, "draw", lede_on_hud_draw);
+        LEDE_ON(G.gdk_screen_get_default(), "monitors-changed", lede_on_monitors);
+        LEDE_ON(G.gdk_screen_get_default(), "size-changed", lede_on_monitors);
+        G.webkit_web_view_load_uri((WebKitWebView *)g_hud.page, g_hud.uri);
+        G.gtk_widget_show(g_hud.page);
+        G.gtk_widget_realize(g_hud.window);
+    }
+    lede_place_hud(x, y);
+    return LEDE_OK;
+}
+
+int32_t lede_linux_set_hud(int32_t visible, int32_t click_through, int32_t x, int32_t y, int32_t width, int32_t height) {
+    if (!g_hud.window) return LEDE_ERR_UNSUPPORTED;
+    if (width > 0) g_show.w = width;
+    if (height > 0) g_show.h = height;
+    g_show.wanted = visible != 0;
+    g_show.click_through = click_through != 0;
+    lede_place_hud(x, y);
+    if (visible) {
+        lede_show_hud();
+        lede_tell_hud();
+    } else {
+        lede_hide_hud();
+    }
+    return LEDE_OK;
+}
+
+int32_t lede_linux_hud_set_anchor(int32_t anchor) {
+    if (anchor < LEDE_HUD_ANCHOR_BOTTOM_CENTER || anchor > LEDE_HUD_ANCHOR_SIDE_DOCK) return LEDE_ERR_INVALID_ARG;
+    g_show.anchor = anchor;
+    if (g_hud.window) {
+        lede_place_hud(-1, -1);
+        lede_tell_hud();
+    }
+    return LEDE_OK;
+}
+
+/* ---- Messages to the pages ---- */
+int32_t lede_linux_send(int32_t target, const char *js) {
+    bool seen_only = (target & LEDE_TARGET_VISIBLE_ONLY) != 0;
+    int32_t to = target & ~LEDE_TARGET_VISIBLE_ONLY;
+    if (to != LEDE_TARGET_HUD && (!seen_only || lede_is_seen(&g_studio))) lede_eval(&g_studio, js);
+    if (to != LEDE_TARGET_STUDIO && (!seen_only || lede_is_seen(&g_hud))) lede_eval(&g_hud, js);
+    return LEDE_OK;
+}
+
+/* ---- File dialogs ---- */
+static GtkFileChooserNative *lede_dialog(const char *title, GtkFileChooserAction action, const char *accept) {
+    GtkWindow *parent = lede_is_seen(&g_studio) ? (GtkWindow *)g_studio.window : NULL;
+    return G.gtk_file_chooser_native_new(title, parent, action, accept, "_Cancel");
+}
+
+/* `patterns`: "*.wav\n*.mp3", or "". The answer is for lede_linux_free; NULL when the person chose nothing. */
+char **lede_linux_choose_files(const char *patterns, int32_t many) {
+    if (lede_linux_gtk_ready() != LEDE_UI_READY) return NULL;
+    GtkFileChooserNative *dialog = lede_dialog("Open Recordings", GTK_FILE_CHOOSER_ACTION_OPEN, "_Open");
+    GtkFileChooser *chooser = (GtkFileChooser *)dialog;
+    G.gtk_file_chooser_set_select_multiple(chooser, many != 0);
+    if (patterns[0]) {
+        GtkFileFilter *filter = G.gtk_file_filter_new();
+        G.gtk_file_filter_set_name(filter, "Recordings");
+        char **list = G.g_strsplit(patterns, "\n", -1);
+        for (char **p = list; *p; p++) G.gtk_file_filter_add_pattern(filter, *p);
+        G.g_strfreev(list);
+        G.gtk_file_chooser_add_filter(chooser, filter);
+    }
+    char **paths = NULL;
+    if (G.gtk_native_dialog_run((GtkNativeDialog *)dialog) == GTK_RESPONSE_ACCEPT) {
+        GSList *files = G.gtk_file_chooser_get_filenames(chooser);
+        guint n = G.g_slist_length(files), at = 0;
+        paths = G.g_malloc0((n + 1) * sizeof(char *));
+        for (GSList *i = files; i; i = i->next) paths[at++] = i->data;
+        G.g_slist_free(files);
+    }
+    G.g_object_unref(dialog);
+    return paths;
+}
+
+char **lede_linux_choose_save(const char *name) {
+    if (lede_linux_gtk_ready() != LEDE_UI_READY) return NULL;
+    GtkFileChooserNative *dialog = lede_dialog("Save", GTK_FILE_CHOOSER_ACTION_SAVE, "_Save");
+    GtkFileChooser *chooser = (GtkFileChooser *)dialog;
+    G.gtk_file_chooser_set_do_overwrite_confirmation(chooser, TRUE);
+    G.gtk_file_chooser_set_current_name(chooser, name);
+    char **paths = NULL;
+    if (G.gtk_native_dialog_run((GtkNativeDialog *)dialog) == GTK_RESPONSE_ACCEPT) {
+        paths = G.g_malloc0(2 * sizeof(char *));
+        paths[0] = G.gtk_file_chooser_get_filename(chooser);
+    }
+    G.g_object_unref(dialog);
+    return paths;
+}
+
+void lede_linux_free(char **paths) {
+    if (paths) G.g_strfreev(paths);
+}
+
+/* ---- The end ---- */
+void lede_linux_shutdown(void) {
+    g_queues = NULL;
+    if (g_gtk != LEDE_UI_READY) return;
+    if (g_hud.window) G.gtk_widget_destroy(g_hud.window);
+    if (g_studio.window) G.gtk_widget_destroy(g_studio.window);
+    g_hud.window = g_hud.page = g_studio.window = g_studio.page = NULL;
+}
