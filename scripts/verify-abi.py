@@ -369,11 +369,11 @@ def main() -> int:
     download_rs = root / "native/host/src/download.rs"
     media_rs = root / "native/host/src/media.rs"
     proto_blood = root / "packages/core_protocol/src/protocol.blood"
-    plat_mod = root / "native/host/src/platform/mod.rs"
+    plat_dir = root / "native/host/src/platform"
+    plat_mod = plat_dir / "mod.rs"
     plat_impls = {
-        "macos": root / "native/host/src/platform/macos.rs",
-        "linux": root / "native/host/src/platform/linux/mod.rs",
-        "windows": root / "native/host/src/platform/windows.rs",
+        name: next(p for p in (plat_dir / f"{name}.rs", plat_dir / name / "mod.rs") if p.exists())
+        for name in ("macos", "linux", "windows")
     }
 
     # 1. Header == staged header (and COPY, not symlink)
