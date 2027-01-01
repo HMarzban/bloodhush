@@ -546,6 +546,8 @@ pub struct LedeController {
     priv only_saved: str = ""
     /// Anything but exact zeros came from the microphone in this recording. A real one is never that quiet
     priv heard_sound: bool = false
+    /// Since when it could have come: not before the microphone is open and the person has answered the system's question
+    priv could_hear_since_ms: Option<u64> = .None
     /// Another press came together with this event, and is not handled yet
     priv press_follows: bool = false
     priv perm_unchanged_polls: u32 = 0u32
@@ -1771,6 +1773,7 @@ priv fn start_dictation_internal(
     ctrl.eou_commit_pending = false
     ctrl.stall_recovery_attempted = false
     ctrl.heard_sound = false
+    ctrl.could_hear_since_ms = .None
     ctrl.dictation.lid_suggestion = .None
     ctrl.dictation.detected_lang = if lang_setting == "auto" { .None } else { .Some(lang_setting.clone()) }
 
@@ -1927,14 +1930,24 @@ const NO_SOUND: str = "No sound comes from the microphone. Connect it, turn it o
 /// Until then the silence may only be a microphone that wakes up
 const NO_SOUND_AFTER_MS: u64 = 2_000u64
 
+priv fn no_sound_came(ctrl: LedeController, now_ms: u64) -> bool {
+    !ctrl.heard_sound && ctrl.could_hear_since_ms is .Some(since) && now_ms >= since + NO_SOUND_AFTER_MS
+}
+
 /// Nothing but exact zeros: there is no microphone behind this recording, or it is muted. Said while the person speaks, not
-/// after ten minutes, and taken back when sound comes.
-priv fn tick_no_sound(mut ctrl: LedeController, pcm: [f32], elapsed: u64) needs { DesktopHost } {
+/// after ten minutes, and taken back when sound comes. While macOS asks whether the app may use the microphone, and while
+/// that question holds up the start, nobody can be heard: this time does not count.
+priv fn tick_no_sound(mut ctrl: LedeController, pcm: [f32], elapsed: u64, now_ms: u64) needs { DesktopHost } {
     if !ctrl.heard_sound {
         ctrl.heard_sound = for s in pcm { if s != 0.0f32 { break true } } else { false }
     }
     let told = ctrl.clipboard_only_notice == .Some(NO_SOUND)
-    let tell = !ctrl.heard_sound && elapsed >= NO_SOUND_AFTER_MS
+    if ctrl.permissions.microphone is core_protocol.PermissionState.NotDetermined {
+        ctrl.could_hear_since_ms = .None
+    } else if ctrl.could_hear_since_ms is .None {
+        ctrl.could_hear_since_ms = .Some(now_ms)
+    }
+    let tell = no_sound_came(ctrl, now_ms)
     if tell == told { return }
     if tell && ctrl.clipboard_only_notice is .Some(_) { return }
     ctrl.clipboard_only_notice = if tell { .Some(NO_SOUND) } else { .None }
@@ -2079,7 +2092,7 @@ priv fn finalize_dictation_commit(
             injected: false
             clipboard_only: false
             kind: core_protocol.InjectionOutcomeKind.Skipped
-            notice: .Some(if ctrl.heard_sound || payload.elapsed < NO_SOUND_AFTER_MS { "No words were heard" } else { NO_SOUND })
+            notice: .Some(if no_sound_came(ctrl, now_ms) { NO_SOUND } else { "No words were heard" })
         }
     } else if to_inject == "" {
         InjectOutcome { injected: false, clipboard_only: false, kind: core_protocol.InjectionOutcomeKind.Skipped, notice: .None }
@@ -3842,7 +3855,9 @@ priv fn tick_permissions(mut ctrl: LedeController, now_ms: u64) needs { DesktopH
         && perm_is_resolved(ctrl.permissions.input_monitoring) {
         return
     }
-    let interval = perm_poll_interval_ms(ctrl.perm_unchanged_polls)
+    // The person is looking at the question for the microphone right now
+    let asked = ctrl.dictating && ctrl.permissions.microphone is core_protocol.PermissionState.NotDetermined
+    let interval = if asked { 1_000u64 } else { perm_poll_interval_ms(ctrl.perm_unchanged_polls) }
     if ctrl.last_perm_poll_ms != 0u64 && now_ms < ctrl.last_perm_poll_ms + interval {
         return
     }
@@ -4187,7 +4202,7 @@ priv fn tick_audio_and_asr(
     }
 
     let pcm = DesktopHost.audio_read_pcm(1600u64)
-    tick_no_sound(mut ctrl, pcm.view_of(), elapsed)
+    tick_no_sound(mut ctrl, pcm.view_of(), elapsed, now_ms)
     if pcm.len() > 0u64 {
         let rest: Vec<f32> = if ctrl.lid_pending {
             // Live Auto-LID: buffer <= 3 s, gate on Silero speech, decide on p >= 0.70.

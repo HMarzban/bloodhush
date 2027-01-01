@@ -2688,6 +2688,7 @@ test "A recording of pure silence says that no sound came, while the person stil
         let ctrl = LedeController.init()?
         FakeAsrCtrl.set_next_final_text("")
         ctrl.toggle_dictation(1_000u64)
+        ctrl.tick(1_016u64)
         FakeHostCtrl.push_pcm_samples([0.0f32, 0.0f32])
         ctrl.tick(2_000u64)
         assert ctrl.clipboard_only_notice is .None
@@ -2699,6 +2700,7 @@ test "A recording of pure silence says that no sound came, while the person stil
 
         // The smallest sound takes it back
         ctrl.toggle_dictation(10_000u64)
+        ctrl.tick(10_016u64)
         ctrl.tick(12_500u64)
         assert ctrl.clipboard_only_notice is .Some(_)
         FakeHostCtrl.push_pcm_samples([0.0f32, 0.0001f32])
@@ -2708,6 +2710,45 @@ test "A recording of pure silence says that no sound came, while the person stil
         let taken_back = for m in FakeHostCtrl.outbound_messages() { if m.contains("\"clipboardOnlyNotice\":\"\"") { break true } } else { false }
         assert taken_back
         ctrl.toggle_dictation(14_000u64)
+        assert ctrl.clipboard_only_notice == .Some("No words were heard")
+    }
+}
+
+test "The time in which macOS asks for the microphone is not silence" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        FakeAsrCtrl.set_next_final_text("")
+        let perms = ctrl.permissions
+        perms.microphone = core_protocol.PermissionState.NotDetermined
+        FakeHostCtrl.set_permissions(perms)
+        ctrl.tick(500u64)
+        ctrl.permissions = perms
+
+        // Nothing but zeros while the question is open
+        ctrl.toggle_dictation(1_000u64)
+        for s in 1u64..10u64 {
+            FakeHostCtrl.push_pcm_samples([0.0f32, 0.0f32])
+            ctrl.tick(1_000u64 + s * 1_000u64)
+            assert ctrl.clipboard_only_notice is .None
+        }
+
+        // Allow: the app sees it within a second, and the two seconds begin there
+        perms.microphone = core_protocol.PermissionState.Granted
+        FakeHostCtrl.set_permissions(perms)
+        ctrl.tick(11_000u64)
+        assert ctrl.permissions.microphone == core_protocol.PermissionState.Granted
+        ctrl.tick(12_900u64)
+        assert ctrl.clipboard_only_notice is .None
+        ctrl.tick(13_100u64)
+        assert ctrl.clipboard_only_notice is .Some(n) && n.contains("No sound comes")
+        ctrl.toggle_dictation(14_000u64)
+
+        // The question may also hold up the start itself: the first look at the recording comes long after the key
+        ctrl.toggle_dictation(20_000u64)
+        ctrl.tick(28_000u64)
+        assert ctrl.clipboard_only_notice is .None
+        ctrl.toggle_dictation(28_500u64)
         assert ctrl.clipboard_only_notice == .Some("No words were heard")
     }
 }
