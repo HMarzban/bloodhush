@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+### Added
+
+- Linux: windows, floating display and file dialogs with GTK 3 and WebKitGTK 4.1 (`csrc/linux_ui.c`), loaded with `dlopen` when a window is wanted, so that the command line needs neither.
+- Linux: the key through XInput2 on X11, the GlobalShortcuts portal, or a shortcut of GNOME. Pasting with XTest or the RemoteDesktop portal, and a clipboard without other tools (`csrc/linux_input.c`).
+- Linux: an icon for the top bar over D-Bus (`csrc/linux_tray.c`), one running copy over a Unix socket, launch at login.
+- Linux: the real microphones through PulseAudio's library when it is there, also with PipeWire, otherwise one entry for each card of ALSA.
+- Windows: windows with WebView2, the key with a keyboard hook, pasting with `SendInput`, tray, launch at login, one running copy over a named pipe.
+- C ABI: `lede_shim_key_mode`, `lede_shim_key_setup`, `lede_shim_key_label`, `lede_shim_control_send`, `lede_shim_tell`.
+
+### Fixed
+
+- Windows: no crash (`0xc0000005`) when the thread that asked first for sound devices has ended. On a computer without any, COM unloaded the library that the next question jumped into.
+- Linux: opening the microphone takes 7 to 9 ms instead of 19 to 34, measured in a virtual machine.
+
 ## [1.0.1] - 2027-01-01
 
 ### Fixed

@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+### Added
+
+- `lede_app`: on Linux and Windows the app is a window or it ends with a reason. It never opens a browser. `--ui-server` stays for developers.
+- `lede_app`: `--toggle` and `--quit` reach the running app. A running app that does not answer is told from none, and a second start says so after two seconds.
+- `lede_core`: the key of the desktop (a portal or `--toggle`) works as hold or as tap, with the time of the press and not of its arrival. The snapshot carries `keyMode` and `keyLabel`.
+- `host_ffi`: names for all keys of a keyboard on Linux and Windows, and the right Ctrl as the first key there.
+- `lede_app`: the program has its icon on Windows.
+
+### Fixed
+
+- `lede_app`: the pages come from the place of the program. `./ui` counts only in a developer's folder, and without pages the app says so and ends with 1.
+- All packages: paths follow the rules of the system they run on. On Windows the pages were not found, and a recording would have been listed with its whole path.
+- `lede_core`: the live line of the floating display shows its newest words, also on the Mac.
+- `lede_core`: the first notice speaks of the language and not of a helper model.
+- `lede_core`: a chosen microphone counts at once, unless a dictation still uses another.
+
 ## [1.0.1] - 2027-01-01
 
 ### Fixed

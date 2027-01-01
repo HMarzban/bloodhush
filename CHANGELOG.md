@@ -6,6 +6,11 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Chan
 
 ### Added
 
+- **Linux: an app of its own.** Bloodhush opens in its own window and no longer in the browser. It has the floating display, an icon in the top bar, a key that works in every app, and it puts the text at the cursor, with Wayland and with X11. The [Linux guide](docs/linux.md) says what each desktop needs.
+- **Windows: the first release.** The same app for Windows 11 and Windows 10, with an installer and as a zip. It is not signed, so Windows asks once. The [Windows guide](docs/windows.md) has the steps.
+- A package for Ubuntu and Debian, `bloodhush-linux-x86_64.deb`. The archive stays for other systems, and its installer now updates and removes too.
+- Linux: the microphones appear with their names, and each can be chosen.
+- `bloodhush --toggle` starts and stops a dictation, for a key of your own in the settings of a desktop. `bloodhush --quit` ends the running app. Both are for Linux and Windows.
 - A film of 49 seconds, at the top of the README.
 - Guides for [macOS](docs/install-macos.md), [Linux](docs/linux.md) and the [command line](docs/command-line.md).
 
@@ -17,6 +22,11 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Chan
 
 ### Fixed
 
+- **Linux: the app starts on every x86_64 processor.** 1.0.1 and 1.0.0 ended at once on processors without AVX2, such as Intel's before 2013 and some cheap newer ones.
+- Linux: the app runs on Ubuntu 22.04 and Debian 12. Before, it needed Ubuntu 24.04 or Debian 13.
+- **Security: the app takes its pages only from its own place.** Before, a folder `ui` in the folder it was started in won, and a stranger's page there could control the app. This was so on every system. An app opened by a double click on the Mac was not affected.
+- The first click on Stop counts, also while the live text changes.
+- "Bloodhush did not answer in time" no longer appears while a file dialog is open.
 - The website on paper, its light theme: after a reload the drawings were too pale to see.
 
 ## [1.0.1] - 2027-01-01

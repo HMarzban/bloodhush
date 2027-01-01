@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Added
+
+- Linux and Windows: the pages for the app's own window, with the guide, the permissions and the words of each system.
+- `tests/ui/native.mjs` clicks through the pages as they are on Linux and Windows.
+
+### Fixed
+
+- Calls that wait for a person, such as a file dialog, have no time limit.
+- A click is no longer lost when the page is drawn anew between pressing and letting go.
+- With the theme System or Light, no dark picture flashes at the start.
+- After the page was loaded again, the floating display does not show the last result once more.
+- The label of the Kinetic Orb is centred in right-to-left layout.
+
 ## [1.0.1] - 2027-01-01
 
 ### Fixed

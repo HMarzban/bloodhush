@@ -7,8 +7,10 @@ Bloodhush is one program. Without a command it opens the app. With a command it 
 | Installation | Program |
 | --- | --- |
 | macOS, in Applications | `/Applications/Bloodhush.app/Contents/MacOS/bloodhush` |
+| Linux, with the `.deb` | `bloodhush` |
 | Linux, unpacked | `./bloodhush` in the unpacked folder |
 | Linux, after `./install.sh` | `~/.local/bin/bloodhush` |
+| Windows, with the installer | `%LOCALAPPDATA%\Programs\Bloodhush\bloodhush.com` |
 | Built from source | `./out/bloodhush` |
 
 The examples below use the program built from source. On another installation, use its path from the table.
@@ -22,7 +24,9 @@ The examples below use the program built from source. On another installation, u
 | `--transcribe <file>` | [Transcribes a recording](#transcribe-a-recording) to standard output |
 | `--doctor` | Prints [diagnostics](#diagnostics) and changes nothing |
 | `--self-test` | Checks the engine, the native library and the model catalog |
-| `--ui-server` | Serves the interface on `127.0.0.1` and prints its address |
+| `--toggle` | Starts a dictation in the running app, or ends it. For a key of your own on Linux and Windows. |
+| `--quit` | Ends the running app, on Linux and Windows. A dictation is saved first. |
+| `--ui-server` | For developers: serves the interface on `127.0.0.1` and prints its address |
 | `--version`, `-V` | Prints the version |
 | `--help`, `-h` | Prints the usage |
 
@@ -53,7 +57,7 @@ Models go to the folder `models` inside the [data folder](../README.md#privacy-a
 ./out/bloodhush --transcribe talk.wav --lang en --context "TinyASR, Blood"
 ```
 
-On macOS the file can have any of the [supported input formats](../README.md#features). On Linux it must be WAV. The text goes to standard output. Errors and the detected language go to standard error.
+On macOS the file can have any of the [supported input formats](../README.md#features). On Linux and Windows it must be WAV. The text goes to standard output. Errors and the detected language go to standard error.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
