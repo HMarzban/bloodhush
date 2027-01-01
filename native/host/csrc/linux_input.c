@@ -33,6 +33,10 @@
 
 /* src/platform/linux/input.rs: ends the wait of the main loop, whichever it is */
 void lede_linux_input_wake(void);
+enum { CTRL_V = 0, CTRL_SHIFT_V = 1, SHIFT_INSERT = 2, CTRL_V_UNSURE = 3 };
+int32_t lede_linux_how_to_paste(const char *app); /* src/platform/linux/input.rs */
+/* src/paste_policy.rs */
+bool lede_internal_needs_space(uint32_t before, uint32_t first);
 
 static const bool g_talk =
 #ifdef LEDE_INPUT_TALK
@@ -45,6 +49,23 @@ static const bool g_talk =
     fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } } while (0)
 
 static uint64_t now(void) { return lede_internal_now_ms(); }
+
+static uint32_t first_char(const char *s) {
+    const unsigned char *b = (const unsigned char *)s;
+    int more = b[0] >= 0xf0 ? 3 : b[0] >= 0xe0 ? 2 : b[0] >= 0xc0 ? 1 : 0;
+    uint32_t c = more ? b[0] & (0x3fu >> more) : b[0];
+    for (int i = 1; i <= more; i++) {
+        if ((b[i] & 0xc0) != 0x80) return 0;
+        c = c << 6 | (b[i] & 0x3f);
+    }
+    return c;
+}
+
+static uint32_t last_char(const char *s) {
+    size_t n = strlen(s);
+    while (n && ((unsigned char)s[n - 1] & 0xc0) == 0x80) n--;
+    return n ? first_char(s + n - 1) : 0;
+}
 
 static void wake_fd(int fd) {
     uint64_t one = 1;
@@ -269,6 +290,7 @@ static struct {
     int fd;
     _Atomic bool stop;
     void *_Atomic rust;
+    _Atomic uint64_t moved_at; /* the last key or click that can write or move the cursor */
 } g_keys = {.mu = PTHREAD_MUTEX_INITIALIZER, .fd = -1};
 
 static bool bit(const uint8_t *set, unsigned i) { return (set[(i >> 3) & 31] >> (i & 7)) & 1; }
@@ -315,6 +337,12 @@ static bool writes_nothing(unsigned key) {
     }
 }
 
+/* F keys, the locks, Print, Pause, Menu: they leave the text and the cursor alone. */
+static bool moves_nothing(unsigned key) {
+    return key == 66 || key == 77 || key == 78 || key == 107 || key == 127 || key == 135 || key == 95 || key == 96
+        || (key >= 67 && key <= 76) || (key >= 191 && key <= 202);
+}
+
 static bool is_down(const Keys *k, unsigned key) {
     for (int i = 0; i < MAX_KEYBOARDS; i++)
         if (bit(k->board[i].down, key)) return true;
@@ -349,6 +377,7 @@ static void key_changed(Keys *k, unsigned key, bool down) {
         put_bit(k->told, key, false);
         return;
     }
+    if (!(k->mods & ~(uint32_t)(LEDE_MOD_LSHIFT | LEDE_MOD_RSHIFT | LEDE_MOD_RALT)) && !moves_nothing(key)) atomic_store(&g_keys.moved_at, t);
     if (k->mods || writes_nothing(key) || (k->mods_at && t - k->mods_at <= 600)) {
         put_bit(k->told, key, true);
         tell(LEDE_KEY_DOWN, key, k->mods);
@@ -415,6 +444,7 @@ static void *keys_main(void *arg) {
                 memcpy(&flags, b + 24, 4);
                 bool repeat = type == 13 && (flags & (1u << 16));
                 if ((type == 13 || type == 14) && !repeat) raw_key(k, source, key, type == 13);
+                if (type == 15 && (key < 4 || key > 7)) atomic_store(&g_keys.moved_at, now()); /* 4 to 7 is the wheel */
             } else if ((b[0] & 0x7f) == XCB_MAPPING_NOTIFY) {
                 Keymap m;
                 if (x_keymap(&k->x, &m)) k->map = m;
@@ -450,8 +480,8 @@ int32_t lede_linux_keys_start(void *rust_ctx) {
             if (r) memcpy(version, r + 8, 4);
             free(r);
             if (version[0] > 2 || (version[0] == 2 && version[1] >= 1)) {
-                uint32_t want[5] = {0, k->x.root, 1, 1 | (1u << 16), (1u << 13) | (1u << 14)};
-                ((uint8_t *)want)[1] = 46; /* XISelectEvents: raw press and release, all master keyboards */
+                uint32_t want[5] = {0, k->x.root, 1, 1 | (1u << 16), (1u << 13) | (1u << 14) | (1u << 15)};
+                ((uint8_t *)want)[1] = 46; /* XISelectEvents: raw press and release, and clicks, of all masters */
                 x_request(&k->x, k->x.xinput, want, sizeof want, false);
                 x_keymap(&k->x, &k->map);
                 if (g_keys.fd < 0) g_keys.fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
@@ -564,6 +594,9 @@ static struct {
     bool arrived;          /* a piece of a long answer */
     xcb_timestamp_t clock;
     bool clock_told;
+    uint32_t behind;       /* the last character we pasted, where and when (X11) */
+    xcb_window_t behind_window;
+    uint64_t behind_at;
     bool fetched;          /* somebody has read what we put there last */
 } g_clip = {.mu = PTHREAD_MUTEX_INITIALIZER, .finished = PTHREAD_COND_INITIALIZER, .fd = -1};
 
@@ -952,6 +985,7 @@ static Content *clip_snapshot(void) {
     for (int i = wanted - 1; c && i >= 0; i--) {
         uint8_t *data = clip_read(want[i], until, &type, &format, &len);
         bool fits = data && (sum += len) <= SNAPSHOT_LIMIT;
+        TALK("kept: %u as %u, %zu bytes, answered %d", want[i], data ? type : 0, data ? len : 0, g_clip.answered);
         if (fits && want[i] == text) content_add(c, AT(UTF8), AT(UTF8), 8, data, len);
         else if (fits) content_add(c, want[i], type, format ? format : 8, data, len);
         free(data);
@@ -1094,6 +1128,7 @@ static struct {
     bool asking_paste, asking_key;
     char key_session[200];
     char a11y_front[2][200]; /* where the app in front was last time */
+    char a11y_focus[2][200]; /* and the text with the cursor */
     GSettings *list, *ours;
     char ours_path[256];
     GSettings *keyboard;
@@ -1864,13 +1899,18 @@ static void key_setup_job(BusJob *j) {
 /* ------------------------------------------------------------------------------------------------ bus: the app in front */
 
 #define A11Y "org.a11y.atspi.Accessible"
+#define A11Y_TEXT "org.a11y.atspi.Text"
 
 typedef struct {
     BusJob job;
     bool found;
     char name[256], title[256];
     uint32_t pid;
+    bool want_before;
+    uint32_t before;  /* the character left of the cursor, 0 when the app does not tell */
 } FrontJob;
+
+typedef struct { int nodes; uint64_t until; uint32_t found; } Search;
 
 static bool a11y_ready(void) {
     if (g_bus.a11y && !g.g_dbus_connection_is_closed(g_bus.a11y)) return true;
@@ -1886,15 +1926,96 @@ static bool a11y_ready(void) {
     return g_bus.a11y != NULL;
 }
 
-static bool a11y_active(const char *app, const char *window) {
-    GVariant *r = bus_call(g_bus.a11y, app, window, A11Y, "GetState", NULL, 40);
-    if (!r) return false;
+static uint32_t a11y_state(const char *app, const char *path) {
+    GVariant *r = bus_call(g_bus.a11y, app, path, A11Y, "GetState", NULL, 40);
+    if (!r) return 0;
     GVariant *bits = g.g_variant_get_child_value(r, 0);
     uint32_t low = 0;
     if (g.g_variant_n_children(bits)) g.g_variant_get_child(bits, 0, "u", &low);
     g.g_variant_unref(bits);
     g.g_variant_unref(r);
-    return low & (1u << 1); /* ATSPI_STATE_ACTIVE */
+    return low;
+}
+
+/* One character, never more: 0 at the start of a text, -1 when this is no text. What is selected will be replaced. */
+static int64_t a11y_before(const char *app, const char *path) {
+    GVariant *v = bus_property(g_bus.a11y, app, path, A11Y_TEXT, "CaretOffset", 40);
+    if (!v) return -1;
+    int32_t at = -1;
+    if (g.g_variant_is_of_type(v, VT("i"))) g.g_variant_get(v, "i", &at);
+    g.g_variant_unref(v);
+    if (at < 0) return -1;
+    GVariant *r = bus_call(g_bus.a11y, app, path, A11Y_TEXT, "GetSelection", g.g_variant_new("(i)", 0), 40);
+    if (r) {
+        int32_t from = 0, to = 0;
+        g.g_variant_get(r, "(ii)", &from, &to);
+        if (from != to && from >= 0 && to >= 0) at = from < to ? from : to;
+        g.g_variant_unref(r);
+    }
+    if (!at) return 0;
+    uint32_t c = 0;
+    r = bus_call(g_bus.a11y, app, path, A11Y_TEXT, "GetText", g.g_variant_new("(ii)", at - 1, at), 40);
+    if (r) {
+        const char *one = "";
+        g.g_variant_get(r, "(&s)", &one);
+        c = first_char(one);
+        g.g_variant_unref(r);
+    }
+    return c;
+}
+
+static bool a11y_look(Search *s, const char *app, const char *path, int depth) {
+    if (++s->nodes > 400 || depth > 40 || now() >= s->until) return false;
+    uint32_t state = a11y_state(app, path);
+    if (state & (1u << 12)) { /* ATSPI_STATE_FOCUSED */
+        int64_t c = a11y_before(app, path);
+        if (c >= 0) {
+            s->found = (uint32_t)c;
+            snprintf(g_bus.a11y_focus[0], sizeof g_bus.a11y_focus[0], "%s", app);
+            snprintf(g_bus.a11y_focus[1], sizeof g_bus.a11y_focus[1], "%s", path);
+            return true;
+        }
+    }
+    if (depth && !(state & (1u << 25))) return false; /* ATSPI_STATE_SHOWING */
+    GVariant *r = bus_call(g_bus.a11y, app, path, A11Y, "GetChildren", NULL, 40);
+    GVariant *list = r ? g.g_variant_get_child_value(r, 0) : NULL;
+    bool found = false;
+    gsize n = list ? g.g_variant_n_children(list) : 0;
+    if (n > 8) {
+        uint32_t role = 0;
+        GVariant *what = bus_call(g_bus.a11y, app, path, A11Y, "GetRole", NULL, 40);
+        if (what) {
+            g.g_variant_get(what, "(u)", &role);
+            g.g_variant_unref(what);
+        }
+        if (role == 34 || role == 54 || role == 63) n = 0; /* menu bar, status bar, tool bar: hundreds of parts, no text */
+    }
+    for (gsize i = 0; i < n && !found && now() < s->until; i++) {
+        const char *owner, *child;
+        g.g_variant_get_child(list, i, "(&s&o)", &owner, &child);
+        found = owner[0] && a11y_look(s, owner, child, depth + 1);
+    }
+    if (list) g.g_variant_unref(list);
+    if (r) g.g_variant_unref(r);
+    return found;
+}
+
+/* A second dictation right behind the first must not stick to it. Where the cursor was last time comes first. */
+static uint32_t a11y_before_cursor(void) {
+    if (g_bus.a11y_focus[0][0] && !strcmp(g_bus.a11y_focus[0], g_bus.a11y_front[0])
+        && (a11y_state(g_bus.a11y_focus[0], g_bus.a11y_focus[1]) & (1u << 12))) {
+        int64_t c = a11y_before(g_bus.a11y_focus[0], g_bus.a11y_focus[1]);
+        if (c >= 0) return (uint32_t)c;
+    }
+    g_bus.a11y_focus[0][0] = 0;
+    Search s = {.until = now() + 80};
+    a11y_look(&s, g_bus.a11y_front[0], g_bus.a11y_front[1], 0);
+    TALK("looked at %d parts of the window for the cursor", s.nodes);
+    return s.found;
+}
+
+static bool a11y_active(const char *app, const char *window) {
+    return a11y_state(app, window) & (1u << 1); /* ATSPI_STATE_ACTIVE */
 }
 
 static void a11y_text(const char *app, const char *path, char *out, size_t size) {
@@ -1912,8 +2033,10 @@ static bool a11y_window(FrontJob *f, const char *app, const char *window) {
         g.g_variant_get(r, "(u)", &f->pid);
         g.g_variant_unref(r);
     }
-    snprintf(g_bus.a11y_front[0], sizeof g_bus.a11y_front[0], "%s", app);
-    snprintf(g_bus.a11y_front[1], sizeof g_bus.a11y_front[1], "%s", window);
+    if (app != g_bus.a11y_front[0]) { /* it was the one in front last time */
+        snprintf(g_bus.a11y_front[0], sizeof g_bus.a11y_front[0], "%s", app);
+        snprintf(g_bus.a11y_front[1], sizeof g_bus.a11y_front[1], "%s", window);
+    }
     return f->found = true;
 }
 
@@ -1952,6 +2075,7 @@ static void front_job(BusJob *j) {
     exe[n > 0 ? n : 0] = 0;
     char *base = strrchr(exe, '/');
     snprintf(f->name, sizeof f->name, "%s", base ? base + 1 : exe);
+    if (f->want_before && lede_linux_how_to_paste(f->name) == CTRL_V) f->before = a11y_before_cursor();
 }
 
 /* ------------------------------------------------------------------------------------------------ bus: jobs */
@@ -2136,8 +2260,6 @@ static void active_job(Job *j) {
 }
 
 /* How a program wants a paste. Most take Ctrl+V; terminals give that to the shell. */
-enum { CTRL_V = 0, CTRL_SHIFT_V = 1, SHIFT_INSERT = 2, CTRL_V_UNSURE = 3 };
-int32_t lede_linux_how_to_paste(const char *app); /* src/platform/linux/input.rs */
 
 static void fake_key(uint8_t key, bool down) {
     uint8_t req[36] = {0};
@@ -2225,16 +2347,24 @@ static void paste_job(Job *job) {
         p->rc = !g_clip.ours ? LEDE_ERR_IO : ours ? LEDE_INJECT_OWN_WINDOW : wayland ? LEDE_INJECT_COPIED_WAYLAND : LEDE_INJECT_CLIPBOARD_ONLY;
         return;
     }
-    /* Opening the keyboard of the portal takes about 20 ms: time enough for everything else */
     RemoteJob remote = {.job.run = remote_open_job};
-    FrontJob other = {.job.run = front_job};
+    FrontJob other = {.job.run = front_job, .want_before = !(p->flags & LEDE_INJECT_FLAG_TERMINAL_SHIFT)};
+    uint32_t before = 0;
     if (wayland) {
-        bus_post(&remote.job);
         if (!front.any) bus_post(&other.job);
+        bus_post(&remote.job);
+        if (!front.any) CLIP_WAIT(atomic_load(&other.job.done), 0);
+        before = other.before;
+    } else if (other.want_before && g_clip.behind && g_clip.behind_window == g_clip.active && atomic_load(&g_keys.moved_at) <= g_clip.behind_at) {
+        before = g_clip.behind; /* nobody wrote, clicked or went elsewhere since our last text */
     }
+    const char *text = p->text;
+    char *spaced = NULL;
+    if (!ours && lede_internal_needs_space(before, first_char(text)) && asprintf(&spaced, " %s", text) > 0) text = spaced;
+    g_clip.behind = 0;
 
     if (ours || keep) {
-        leave_on_clipboard(p->text);
+        leave_on_clipboard(text);
     } else {
         if (!(g_clip.restore_at && g_clip.before && g_clip.ours)) { /* otherwise the last paste is not over: keep what was there before it */
             forget_before();
@@ -2242,14 +2372,14 @@ static void paste_job(Job *job) {
             if (g_clip.ours) g_clip.ours->refs++;
         }
         g_clip.restore_at = 0;
-        Content *before = g_clip.before;
+        Content *old = g_clip.before;
         g_clip.before = NULL; /* SelectionClear must not take it */
-        clip_own(text_content(p->text, before != NULL));
-        g_clip.before = before;
+        clip_own(text_content(text, old != NULL));
+        g_clip.before = old;
     }
+    free(spaced);
     if (!g_clip.ours) {
         if (wayland) CLIP_WAIT(atomic_load(&remote.job.done), 0);
-        if (wayland && !front.any) CLIP_WAIT(atomic_load(&other.job.done), 0);
         if (remote.ok) {
             PressJob only_close = {.job.run = remote_press_job, .session = remote.session};
             bus_post(&only_close.job);
@@ -2267,7 +2397,6 @@ static void paste_job(Job *job) {
         uint64_t soon = now() + 120;
         CLIP_WAIT(g_clip.taken, soon);
         CLIP_WAIT(atomic_load(&remote.job.done), 0);
-        if (!front.any) CLIP_WAIT(atomic_load(&other.job.done), 0);
         if (other.found) how = lede_linux_how_to_paste(other.name);
         /* Nobody tells a Wayland app which keys are held. The shortcut of the desktop was pressed a moment ago: give the
          * fingers time to leave it. */
@@ -2316,6 +2445,11 @@ static void paste_job(Job *job) {
     if (g_clip.before) {
         uint32_t d = p->delay < 50 ? 50 : p->delay > 5000 ? 5000 : p->delay;
         g_clip.restore_at = now() + d;
+    }
+    if (!wayland && atomic_load(&g_keys.rust)) { /* only while the keys are heard is it known what happens after this */
+        g_clip.behind = last_char(p->text);
+        g_clip.behind_window = g_clip.active;
+        g_clip.behind_at = now();
     }
     p->rc = LEDE_OK;
 }
