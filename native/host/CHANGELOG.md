@@ -10,6 +10,7 @@
 - Linux: the real microphones through PulseAudio's library when it is there, also with PipeWire, otherwise one entry for each card of ALSA.
 - Windows: windows with WebView2, the key with a keyboard hook, pasting with `SendInput`, tray, launch at login, one running copy over a named pipe.
 - C ABI: `lede_shim_key_mode`, `lede_shim_key_setup`, `lede_shim_key_label`, `lede_shim_control_send`, `lede_shim_tell`.
+- `lede_shim_hotkey_hold_back` works on X11 too, and returns a bit for each chord that another program has already.
 
 ### Fixed
 
@@ -19,6 +20,8 @@
 - Windows: keys that write something leave the key thread without their name, as on Linux, unless Ctrl, Alt or Win is held.
 - Windows: the app's own shortcuts with Ctrl, Alt or Win do not reach the app in front. "System default" is in the list of microphones. A window remembered from a larger screen opens inside the one that is there.
 - Windows: the keys do nothing on the lock screen. Linux on X11: the same.
+- Linux on X11: the letter of a chord no longer lands in the text. The chord is grabbed on the screen, and with Super also on the window in front, because GNOME passes the key on past every grab on the screen.
+- Dropped files and folders reach the page also when they are no recordings, so that it can say so.
 - Linux: a log-out saves the running dictation also when the display server goes away first.
 - Linux: the window gives its memory back after many dictations. WebKit cleaned up only near 1 GB; the limit is lower now.
 - macOS: a lock of the screen (`com.apple.screenIsLocked`) sends `LEDE_TRAY_CMD_LOCKED` and forgets the held keys. The state is asked once more right before a paste. A display that only sleeps changes nothing.

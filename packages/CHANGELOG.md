@@ -8,6 +8,9 @@
 - `lede_app`: `--toggle` and `--quit` reach the running app. A running app that does not answer is told from none, and a second start says so after two seconds.
 - `lede_core`: the key of the desktop (a portal or `--toggle`) works as hold or as tap, with the time of the press and not of its arrival. The snapshot carries `keyMode` and `keyLabel`.
 - `host_ffi`: names for all keys of a keyboard on Linux and Windows, and the right Ctrl as the first key there.
+- `core_shortcuts`: `check_binding` refuses keys for writing and the key of another action. `shortcut.save` asks it too, so nothing else can store such a key.
+- `core_store`: `tellOfKey`, set once when the settings of 1.0.1 are taken over on Linux or Windows. The snapshot has it as `keyNews`, and `shortcut.newsRead` ends it.
+- `lede_core`: the snapshot carries `shortcutsTaken`, the actions whose chord another program has as well (X11).
 - `lede_app`: the program has its icon on Windows.
 
 ### Fixed

@@ -6,6 +6,8 @@
 
 - Linux and Windows: the pages for the app's own window, with the guide, the permissions and the words of each system.
 - `tests/ui/native.mjs` clicks through the pages as they are on Linux and Windows.
+- A bar that tells somebody from 1.0.1 of the key and of Auto-Paste, until it is closed.
+- Files: the box names the formats this system reads, and what cannot be read is refused in words.
 
 ### Fixed
 
@@ -15,6 +17,9 @@
 - After the page was loaded again, the floating display does not show the last result once more.
 - The label of the Kinetic Orb is centred in right-to-left layout.
 - Files: a finished recording shows its text.
+- Shortcuts: on X11 the app tells the recorder which keys are down, because the desktop keeps Super from the page. Super + Shift + D was saved as Shift + D.
+- Shortcuts: "Not saved" says why. A recording goes on, and the reason stays, when the page is drawn again.
+- With Repeat Keys off on GNOME, Settings says what holding the key needs.
 - The guide keeps the keyboard inside and closes with Esc. It is ready only with a language.
 - The window and the floating display share the chosen language.
 - Style: the preview and the colour slider show what will be.

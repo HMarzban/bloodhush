@@ -11,6 +11,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Chan
 - A package for Ubuntu and Debian, `bloodhush-linux-x86_64.deb`. The archive stays for other systems, and its installer now updates and removes too.
 - Linux: the microphones appear with their names, and each can be chosen.
 - `bloodhush --toggle` starts and stops a dictation, for a key of your own in the settings of a desktop. `bloodhush --quit` ends the running app. Both are for Linux and Windows.
+- Linux: who comes from 1.0.1 is told once that there is a key now, and Auto-Paste, with a button for each. Nothing is set up without a click.
 - A film of 49 seconds, at the top of the README.
 - Guides for [macOS](docs/install-macos.md), [Linux](docs/linux.md) and the [command line](docs/command-line.md).
 
@@ -36,6 +37,9 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Chan
 - The search in History looks at every entry, not only at the newest 50.
 - Errors are in plain words and say what to do. A missing language is called by its name.
 - "Test Shortcut" no longer starts a dictation.
+- **Settings, Shortcuts refuses a key that you need for writing,** such as A or Shift + D, and a key that another action has already, and says which one. Before, both counted as "Clean", on the Mac too.
+- A file that Bloodhush cannot read is named when you drop it, with the formats it can read. Before, nothing happened.
+- When another app comes to the front before the text is ready, the notice says so in plain words, and how to paste it.
 - When the settings file was damaged and had to be made anew, the app says so.
 - "Bloodhush did not answer in time" no longer appears while a file dialog is open.
 - The website on paper, its light theme: after a reload the drawings were too pale to see.
