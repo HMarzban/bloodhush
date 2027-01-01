@@ -300,13 +300,13 @@ jobs:
       - name: The installed app on a desktop of its own
         if: ${{ !cancelled() && steps.deb.outcome == 'success' }}
         run: |
-          bloodhush --download-model en-ru-uk --model-dir /tmp/models
+          bloodhush --download-model all-core --model-dir /tmp/models
           SMOKE_SHOTS="$PWD/out/shots" bash tests/linux/smoke.sh bloodhush /tmp/models
 
       - name: On processors without AVX and without AVX2
         if: ${{ !cancelled() && steps.deb.outcome == 'success' }}
         run: |
-          bloodhush --download-model en-ru-uk --model-dir /tmp/models > /dev/null
+          bloodhush --download-model all-core --model-dir /tmp/models > /dev/null
           for cpu in Nehalem IvyBridge; do
             echo "== $cpu"
             qemu-x86_64-static -cpu "$cpu" /usr/bin/bloodhush --self-test
