@@ -2249,6 +2249,37 @@ test "When the screen is locked, a dictation goes to History and into no app, an
     }
 }
 
+test "Keys that were held when the screen was locked count no more, and the first press after it works" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        FakeHostCtrl.set_platform(core_protocol.Platform.Macos)
+        let ctrl = LedeController.init()?
+        FakeAsrCtrl.set_next_final_text("keep this text")
+        // Ctrl+Cmd+Q locks the Mac, and nobody tells that Q goes up
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "KeyQ", timestamp_ms: 900u64 })
+        ctrl.tick(900u64)
+        ctrl.screen_locked(1_000u64)
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "AltRight", timestamp_ms: 5_000u64 })
+        ctrl.tick(5_000u64)
+        assert FakeHostCtrl.audio_running()
+
+        // The same with the dictation key itself: the lock ends the dictation, and the next press starts a new one
+        ctrl.screen_locked(7_000u64)
+        assert !FakeHostCtrl.audio_running()
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "AltRight", timestamp_ms: 9_000u64 })
+        ctrl.tick(9_000u64)
+        assert FakeHostCtrl.audio_running()
+        ctrl.screen_locked(10_000u64)
+
+        // A press that was not read before the lock starts nothing behind it
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "AltRight", timestamp_ms: 11_000u64 })
+        ctrl.screen_locked(11_050u64)
+        ctrl.tick(11_100u64)
+        assert !FakeHostCtrl.audio_running()
+        assert FakeHostCtrl.injected_texts().len() == 0u64
+    }
+}
+
 test "A start by key that fails shows its reason: in the display, or in the Studio when there is none" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
         FakeHostCtrl.set_platform(core_protocol.Platform.Windows)

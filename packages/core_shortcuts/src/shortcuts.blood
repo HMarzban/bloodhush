@@ -99,6 +99,14 @@ pub fn ShortcutFsm.reset_session(mut fsm: ShortcutFsm) {
     fsm.chord_latched_action = ""
 }
 
+/// Nobody will tell that the keys held now are let go, so none of them counts any more. A recording that goes on stays.
+pub fn ShortcutFsm.forget_keys(mut fsm: ShortcutFsm) {
+    fsm.active_keys.clear()
+    fsm.dt_phase = DoubleTapPhase.Idle
+    fsm.dt_key = ""
+    fsm.chord_latched_action = ""
+}
+
 pub fn is_modifier_key(code: str) -> bool {
     match code {
         "AltLeft" | "AltRight" | "ControlLeft" | "ControlRight"

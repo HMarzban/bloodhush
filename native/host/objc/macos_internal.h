@@ -17,11 +17,13 @@ void        lede_ensure_nsapp(void);
 void        lede_macos_wake_main_loop(void); /* coalesced dispatch_async_f -> g_wake_event (0x4C44) */
 void        lede_macos_set_app_nap_active(int32_t active);
 int32_t     lede_macos_has_workspace_observer(void);
+bool        lede_macos_screen_is_locked(void); /* main thread; asks macOS, and ends a dictation when it is */
 const char *lede_internal_supported_media_exts_csv(void); /* exported by native/host/src/media.rs */
 void        lede_internal_bump_active_app_gen(void);      /* exported by native/host/src/shim.rs */
-int32_t     lede_internal_paste_plan(bool own_window, bool this_app, bool any_app); /* src/paste_policy.rs, like the next two */
+int32_t     lede_internal_paste_plan(bool own_window, bool this_app, bool any_app); /* src/paste_policy.rs, like the next three */
 int32_t     lede_internal_paste_permission(bool all_apps, bool any_app);
 bool        lede_internal_needs_space(uint32_t before, uint32_t first);
+bool        lede_internal_screen_is_locked(int64_t since, int64_t now, bool before);
 void        lede_internal_push_audio_16k(const float *samples, size_t count, void *user_ctx);
 
 /* macos_audio.m (W1-N2 — thin hardware adapter; all policy & CaptureHealth live in Rust audio.rs) */

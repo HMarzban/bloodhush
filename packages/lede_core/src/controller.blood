@@ -1041,6 +1041,8 @@ pub fn LedeController.screen_locked(
     now_ms: u64,
 ) needs { std.sys.Fs, std.sys.Clock, DesktopHost, AsrEngine } {
     ctrl.waiting_pastes.clear() // they are in History already
+    let _ = DesktopHost.poll_key_events() // pressed before the lock, and not read yet
+    ctrl.fsm.forget_keys()
     if ctrl.meeting_mode { return }
     let _ = save_running_dictation(mut ctrl, "The screen was locked · Saved to History", now_ms)
 }

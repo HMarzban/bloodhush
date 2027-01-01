@@ -292,6 +292,8 @@ int32_t lede_macos_inject_text(const char *utf8_text, uint32_t restore_delay_ms,
     @autoreleasepool {
         NSString *text = [NSString stringWithUTF8String:utf8_text];
         if (!text) return LEDE_ERR_INVALID_ARG;
+        /* In front is a field for a password. LEDE_TRAY_CMD_LOCKED comes next and drops what waits: it is in History. */
+        if (lede_macos_screen_is_locked()) return LEDE_INJECT_LATER;
         NSPasteboard *pb = [NSPasteboard generalPasteboard];
 
         /* 0. Secure Input active (password/sudo/1Password): never synthesize keystrokes;

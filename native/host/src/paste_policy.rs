@@ -38,6 +38,13 @@ pub extern "C" fn lede_internal_paste_permission(all_apps: bool, any_app: bool) 
     }
 }
 
+/// Whether a password is wanted to get back to the screen. `since` is when macOS began or will begin to want it, 0 for not
+/// at all: while the display only sleeps it lies ahead. `before` is the last answer: a clock that is set back opens no lock.
+#[unsafe(no_mangle)]
+pub extern "C" fn lede_internal_screen_is_locked(since: i64, now: i64, before: bool) -> bool {
+    since != 0 && (before || since <= now)
+}
+
 /// Scripts that write words without spaces between them.
 fn without_spaces(c: char) -> bool {
     matches!(u32::from(c),
@@ -66,6 +73,20 @@ pub extern "C" fn lede_internal_needs_space(before: u32, first: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_display_that_only_sleeps_is_not_locked() {
+        const NOW: i64 = 1_798_830_506;
+        let locked = |since, before| lede_internal_screen_is_locked(since, NOW, before);
+        assert!(!locked(0, false));
+        assert!(!locked(0, true), "unlocked");
+        assert!(locked(NOW, false), "Lock Screen, or password at once");
+        assert!(!locked(NOW + 300, false), "password after 5 minutes");
+        assert!(lede_internal_screen_is_locked(NOW + 300, NOW + 300, false), "and now they are over");
+        assert!(!locked(NOW + (1 << 31), false), "password never");
+        assert!(locked(1, false), "locked, and no time told");
+        assert!(locked(NOW + 2, true), "the clock was set back behind the lock");
+    }
 
     #[test]
     fn the_four_states_of_choose_apps() {

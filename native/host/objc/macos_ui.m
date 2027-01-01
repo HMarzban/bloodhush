@@ -63,6 +63,8 @@ static int g_headless_woke = 0;
 static void lede_headless_src_perform(void *info) { (void)info; }
 
 static _Atomic int g_app_nap_active = 0;
+/* Behind the lock screen the keys still come here, and nobody sees that the microphone is on */
+static _Atomic int g_screen_locked = 0;
 static pthread_mutex_t g_app_nap_mu = PTHREAD_MUTEX_INITIALIZER;
 static id<NSObject> g_app_nap_activity = nil;
 
@@ -402,9 +404,59 @@ static NSArray<NSString *> *lede_extract_dropped_audio_paths(id<NSDraggingInfo> 
 @property (nonatomic, strong) NSMutableArray<NSValue *> *waitingQuits;
 - (void)takeQuitEvents;
 - (void)refuseQuit;
+- (void)watchScreenLock;
+- (BOOL)checkScreenLock;
 @end
 
+/* When the lock began or will begin, in seconds since 1970; 0 when the screen is not locked. A display that only sleeps is
+   called locked too, with the moment from which the password is wanted: now, in 5 minutes, or 68 years ahead for "Never"
+   (macOS 27.3). About 0.1 ms. */
+static int64_t lede_locked_since(void) {
+    NSDictionary *session = CFBridgingRelease(CGSessionCopyCurrentDictionary());
+    if (![session[@"CGSSessionScreenIsLocked"] boolValue]) return 0;
+    return MAX([session[@"CGSSessionScreenLockedTime"] longLongValue], 1);
+}
+
 @implementation LedeAppDelegate
+/* Main thread. The key listener is told first, so that no press comes after the command. */
+- (void)setScreenLocked:(BOOL)locked {
+    if (atomic_exchange(&g_screen_locked, locked) == (int)locked || !locked || !self.rustCtx) return;
+    /* A key that is held now is let go behind the lock, where nobody tells us */
+    lede_internal_push_key_event(self.rustCtx, LEDE_KEY_FLAGS, 0, 0, 0, lede_internal_now_ms());
+    lede_internal_push_tray_cmd(self.rustCtx, LEDE_TRAY_CMD_LOCKED);
+    lede_macos_wake_main_loop();
+}
+- (BOOL)checkScreenLock {
+    int64_t since = lede_locked_since(), now = time(NULL);
+    BOOL locked = lede_internal_screen_is_locked(since, now, atomic_load(&g_screen_locked) != 0);
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(checkScreenLock) object:nil];
+    /* No second notification comes when the password is wanted from now on */
+    if (!locked && since > now && since - now < 86400) {
+        [self performSelector:@selector(checkScreenLock) withObject:nil afterDelay:(NSTimeInterval)(since - now)
+                      inModes:@[NSRunLoopCommonModes]];
+    }
+    [self setScreenLocked:locked];
+    return locked;
+}
+- (void)onOtherUser:(NSNotification *)note {
+    (void)note;
+    [self setScreenLocked:YES];
+}
+- (void)onScreenLock:(NSNotification *)note {
+    (void)note;
+    [self checkScreenLock];
+}
+- (void)watchScreenLock {
+    for (NSString *name in @[@"com.apple.screenIsLocked", @"com.apple.screenIsUnlocked"]) {
+        /* At once: AppKit holds these back while another app is in front */
+        [[NSDistributedNotificationCenter defaultCenter] addObserver:self selector:@selector(onScreenLock:) name:name object:nil
+                                                  suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
+    }
+    NSNotificationCenter *workspace = [[NSWorkspace sharedWorkspace] notificationCenter];
+    [workspace addObserver:self selector:@selector(onOtherUser:) name:NSWorkspaceSessionDidResignActiveNotification object:nil];
+    [workspace addObserver:self selector:@selector(onScreenLock:) name:NSWorkspaceSessionDidBecomeActiveNotification object:nil];
+    [self checkScreenLock];
+}
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag {
     (void)sender;
     (void)flag;
@@ -622,6 +674,12 @@ static CGEventRef lede_event_tap_cb(CGEventTapProxy proxy, CGEventType type,
     else if (type == kCGEventFlagsChanged) kind = LEDE_KEY_FLAGS;
     else return event;
 
+    /* Should the word of the unlocking ever get lost, the key works again all the same */
+    if (atomic_load_explicit(&g_screen_locked, memory_order_acquire)) {
+        if (lede_locked_since() != 0) return event;
+        atomic_store(&g_screen_locked, 0);
+    }
+
     uint16_t kc = (uint16_t)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
     uint32_t mods = lede_cg_flags_to_mods(CGEventGetFlags(event));
     uint32_t prev_mods = tap_st->prev_mods;
@@ -801,6 +859,10 @@ void lede_ensure_nsapp(void) {
     atomic_store_explicit(&g_nsapp_ready, 1, memory_order_release);
 }
 
+bool lede_macos_screen_is_locked(void) {
+    return [NSApp.delegate isKindOfClass:LedeAppDelegate.class] && [(LedeAppDelegate *)NSApp.delegate checkScreenLock];
+}
+
 int32_t lede_macos_has_workspace_observer(void) {
     return atomic_load_explicit(&g_workspace_observer_active, memory_order_acquire) != 0 ? 1 : 0;
 }
@@ -889,6 +951,7 @@ static void lede_bind_app_delegate(LedeMacState *st) {
     if (st->app_delegate && NSApp && NSApp.delegate != st->app_delegate) {
         NSApp.delegate = st->app_delegate;
         [st->app_delegate takeQuitEvents];
+        [st->app_delegate watchScreenLock];
     }
     if (!st->workspace_observer && NSApp) {
         st->workspace_observer = [[[NSWorkspace sharedWorkspace] notificationCenter]
@@ -1769,6 +1832,9 @@ void lede_macos_shutdown(void *ptr) {
         if (st->tray_target) st->tray_target.rustCtx = NULL;
         if (st->app_delegate) {
             st->app_delegate.rustCtx = NULL;
+            [NSObject cancelPreviousPerformRequestsWithTarget:st->app_delegate];
+            [[NSDistributedNotificationCenter defaultCenter] removeObserver:st->app_delegate];
+            [[[NSWorkspace sharedWorkspace] notificationCenter] removeObserver:st->app_delegate];
             st->app_delegate.quitFlag = NULL;
             st->app_delegate.studioWindow = nil;
             if (NSApp && NSApp.delegate == st->app_delegate) {
