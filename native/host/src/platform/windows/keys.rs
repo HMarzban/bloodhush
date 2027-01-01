@@ -1,0 +1,442 @@
+//! The dictation key while any app is in front: a low level keyboard hook on a thread of its own that only queues.
+//!
+//! Windows drops a hook that answers late, so the hook keeps no lock for long and never waits for the app. Three things
+//! need care here:
+//! - **Keys that never come up.** On the lock screen, a UAC question or an elevated window the hook is deaf. Everything
+//!   that was down is let go when the desktop changes, and a held key is compared with the keyboard twice a second.
+//! - **AltGr** arrives as a Left Ctrl that nobody pressed, followed by Right Alt. That Ctrl is left out.
+//! - **A lone Alt or Win** opens a menu when it is let go, which would swallow the paste. While the app works, a key
+//!   without a meaning is pressed in between.
+
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, mpsc};
+use std::thread::JoinHandle;
+
+use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::Threading::{
+    GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
+    SendInput, VIRTUAL_KEY,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION,
+    KBDLLHOOKSTRUCT, KillTimer, LLKHF_EXTENDED, LLKHF_UP, MSG, PostThreadMessageW, SetTimer, SetWindowsHookExW,
+    UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_APP, WM_QUIT, WM_TIMER,
+};
+
+use crate::shim::{lede_internal_push_key_event, monotonic_elapsed_ms};
+use crate::{LEDE_ERR_INTERNAL, LEDE_OK};
+
+const KEY_DOWN: u8 = 1;
+const KEY_UP: u8 = 2;
+const KEY_FLAGS: u8 = 3;
+
+/// Marks the keys this app presses itself, so that the hook does not take them for the person's.
+pub const OWN_INPUT: usize = 0x4248_5553;
+
+const RELEASE_ALL: u32 = WM_APP + 1;
+const MASK_LONE_MODIFIER: u32 = WM_APP + 2;
+const REHOOK: u32 = WM_APP + 3;
+
+static QUEUES: AtomicIsize = AtomicIsize::new(0);
+static THREAD_ID: AtomicU32 = AtomicU32::new(0);
+/// The app records or transcribes: every key counts, and a lone Alt must not open a menu.
+static WORKING: AtomicBool = AtomicBool::new(false);
+/// When a key was last pressed that can move the cursor or write, for the space between two dictations.
+static LAST_TYPED_MS: AtomicU64 = AtomicU64::new(0);
+static THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+
+/// The modifier bit (`LEDE_MOD_*`) of a side specific virtual key.
+fn modifier_bit(vk: u16) -> Option<u32> {
+    Some(match vk {
+        0xA0 => 1 << 0,
+        0xA1 => 1 << 1,
+        0xA2 => 1 << 2,
+        0xA3 => 1 << 3,
+        0xA4 => 1 << 4,
+        0xA5 => 1 << 5,
+        0x5B => 1 << 6,
+        0x5C => 1 << 7,
+        _ => return None,
+    })
+}
+
+const MODIFIER_KEYS: [u16; 8] = [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C];
+
+/// A shortcut names the place of a key, as the page does (`KeyboardEvent.code`), not its letter: on a French keyboard
+/// the key right of Tab is `KeyQ` although it writes an a. So the scan code is turned into the virtual key that a US
+/// keyboard has there. Keys without a letter keep theirs.
+fn physical_vk(vk: u16, scan: u16, extended: bool) -> u16 {
+    if extended {
+        return vk;
+    }
+    const ROWS: [(u16, &[u8]); 3] = [(0x10, b"QWERTYUIOP"), (0x1E, b"ASDFGHJKL"), (0x2C, b"ZXCVBNM")];
+    for (first, letters) in ROWS {
+        if scan >= first && usize::from(scan - first) < letters.len() {
+            return u16::from(letters[usize::from(scan - first)]);
+        }
+    }
+    match scan {
+        0x02..=0x0A => 0x30 + scan - 1, // 1 to 9
+        0x0B => 0x30,
+        0x29 => 0xC0, // left of the 1
+        0x0C => 0xBD,
+        0x0D => 0xBB,
+        0x1A => 0xDB,
+        0x1B => 0xDD,
+        0x27 => 0xBA,
+        0x28 => 0xDE,
+        0x2B => 0xDC,
+        0x33 => 0xBC,
+        0x34 => 0xBE,
+        0x35 => 0xBF,
+        0x56 => 0xE2, // between Left Shift and Z on European keyboards
+        _ => vk,
+    }
+}
+
+/// Keys that write nothing may be a shortcut all alone. Plain typing is never looked at while the app rests.
+fn means_something_alone(vk: u16) -> bool {
+    matches!(vk, 0x03 | 0x09 | 0x0D | 0x13 | 0x14 | 0x1B | 0x21..=0x24 | 0x2D | 0x2E | 0x60..=0x6F | 0x70..=0x87 | 0x90 | 0x91 | 0xC0 | 0xE2)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Out {
+    kind: u8,
+    repeat: bool,
+    vk: u16,
+    mods: u32,
+}
+
+/// What is held, and what the app was told about it. No system calls, so that every order of events can be tested.
+#[derive(Default)]
+struct Keyboard {
+    mods: u32,
+    /// Keys whose press was told to the app, so that their release is told as well.
+    told: Vec<u16>,
+    last_mods_ms: u64,
+}
+
+impl Keyboard {
+    /// One event of the keyboard. `held` tells whether the system thinks that a modifier is down right now.
+    fn event(&mut self, vk: u16, down: bool, working: bool, now_ms: u64, held: impl Fn(u16) -> bool) -> Vec<Out> {
+        let mut out = Vec::new();
+        let own = modifier_bit(vk);
+        let stale: u32 = MODIFIER_KEYS
+            .iter()
+            .filter(|&&m| m != vk && !held(m))
+            .filter_map(|&m| modifier_bit(m))
+            .fold(0, |all, bit| all | bit);
+        if self.mods & stale != 0 {
+            self.mods &= !stale;
+            out.push(Out { kind: KEY_FLAGS, repeat: false, vk: 0, mods: self.mods });
+        }
+        if let Some(bit) = own {
+            let mods = if down { self.mods | bit } else { self.mods & !bit };
+            if mods != self.mods {
+                self.mods = mods;
+                self.last_mods_ms = now_ms;
+                out.push(Out { kind: KEY_FLAGS, repeat: false, vk, mods });
+            }
+            return out;
+        }
+        let known = self.told.iter().position(|&k| k == vk);
+        if !down {
+            if let Some(at) = known {
+                self.told.swap_remove(at);
+                out.push(Out { kind: KEY_UP, repeat: false, vk, mods: self.mods });
+            }
+            return out;
+        }
+        // A key right after a modifier tells the double tap that this was no double tap
+        let near_modifier = self.last_mods_ms != 0 && now_ms.saturating_sub(self.last_mods_ms) <= 600;
+        if working || self.mods != 0 || near_modifier || means_something_alone(vk) {
+            if known.is_none() {
+                self.told.push(vk);
+            }
+            out.push(Out { kind: KEY_DOWN, repeat: known.is_some(), vk, mods: self.mods });
+        }
+        out
+    }
+
+    /// Lets go of everything that `held` does not confirm.
+    fn release(&mut self, held: impl Fn(u16) -> bool) -> Vec<Out> {
+        let mut out = Vec::new();
+        let up: Vec<u16> = self.told.iter().copied().filter(|&k| !held(k)).collect();
+        self.told.retain(|k| !up.contains(k));
+        for vk in up {
+            out.push(Out { kind: KEY_UP, repeat: false, vk, mods: self.mods });
+        }
+        let mods = MODIFIER_KEYS
+            .iter()
+            .filter(|&&m| held(m))
+            .filter_map(|&m| modifier_bit(m))
+            .fold(0, |all, bit| all | bit)
+            & self.mods;
+        if mods != self.mods {
+            self.mods = mods;
+            out.push(Out { kind: KEY_FLAGS, repeat: false, vk: 0, mods });
+        }
+        out
+    }
+
+    fn anything_down(&self) -> bool {
+        self.mods != 0 || !self.told.is_empty()
+    }
+
+    /// Alt or Win is held, and nothing else. Letting it go would open a menu.
+    fn lone_menu_key(&self) -> bool {
+        self.told.is_empty() && matches!(self.mods, 0x10 | 0x20 | 0x40 | 0x80)
+    }
+}
+
+thread_local! {
+    static KEYBOARD: RefCell<Keyboard> = RefCell::new(Keyboard::default());
+}
+
+pub fn is_down(vk: u16) -> bool {
+    unsafe { GetAsyncKeyState(i32::from(vk)) as u16 & 0x8000 != 0 }
+}
+
+fn tell(events: &[Out]) {
+    let queues = QUEUES.load(Ordering::Acquire);
+    if queues == 0 || events.is_empty() {
+        return;
+    }
+    let now = monotonic_elapsed_ms();
+    for e in events {
+        unsafe { lede_internal_push_key_event(queues as *mut _, e.kind, u8::from(e.repeat), e.vk, e.mods, now) };
+    }
+    crate::platform::wake_main_loop();
+}
+
+unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        let k = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        // 0x21D is the scan code of the Left Ctrl that Windows makes up for AltGr
+        let made_up_ctrl = k.vkCode == 0xA2 && k.scanCode == 0x21D;
+        if k.dwExtraInfo != OWN_INPUT && !made_up_ctrl {
+            let down = !k.flags.contains(LLKHF_UP);
+            let vk = physical_vk(k.vkCode as u16, k.scanCode as u16, k.flags.contains(LLKHF_EXTENDED));
+            let working = WORKING.load(Ordering::Relaxed);
+            let now = monotonic_elapsed_ms();
+            let (events, lone) = KEYBOARD.with_borrow_mut(|kb| {
+                let events = kb.event(vk, down, working, now, is_down);
+                if down && modifier_bit(vk).is_none() && kb.mods & !0x3 == 0 {
+                    LAST_TYPED_MS.store(now, Ordering::Relaxed);
+                }
+                (events, down && kb.lone_menu_key())
+            });
+            tell(&events);
+            if lone && working {
+                let _ = unsafe { PostThreadMessageW(GetCurrentThreadId(), MASK_LONE_MODIFIER, WPARAM(0), LPARAM(0)) };
+            }
+            if down && !events.is_empty() {
+                HELD_TIMER.with(|t| {
+                    if t.get() == 0 {
+                        t.set(unsafe { SetTimer(None, 0, 500, None) });
+                    }
+                });
+            }
+        }
+    }
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+thread_local! {
+    /// Runs only while a key is held.
+    static HELD_TIMER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub fn key_input(vk: u16, up: bool) -> INPUT {
+    let extended = matches!(vk, 0xA3 | 0xA5 | 0x5B | 0x5C);
+    let mut flags = KEYBD_EVENT_FLAGS(if extended { 1 } else { 0 });
+    if up {
+        flags |= KEYEVENTF_KEYUP;
+    }
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: OWN_INPUT },
+        },
+    }
+}
+
+pub fn send(keys: &[INPUT]) -> bool {
+    unsafe { SendInput(keys, size_of::<INPUT>() as i32) as usize == keys.len() }
+}
+
+/// 0xE8 is assigned to no key. Pressed while Alt or Win is held, it makes them no longer alone.
+fn mask_menu_key() {
+    let _ = send(&[key_input(0xE8, false), key_input(0xE8, true)]);
+}
+
+fn run(started: mpsc::Sender<bool>) {
+    let hook = || unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), Some(super::ui::instance()), 0) };
+    let mut current = match hook() {
+        Ok(h) => h,
+        Err(_) => {
+            let _ = started.send(false);
+            return;
+        }
+    };
+    THREAD_ID.store(unsafe { GetCurrentThreadId() }, Ordering::Release);
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+    let _ = started.send(true);
+    let mut msg = MSG::default();
+    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
+        match msg.message {
+            WM_TIMER => {
+                let (events, more) = KEYBOARD.with_borrow_mut(|kb| (kb.release(is_down), kb.anything_down()));
+                tell(&events);
+                if !more {
+                    HELD_TIMER.with(|t| {
+                        let _ = unsafe { KillTimer(None, t.replace(0)) };
+                    });
+                }
+            }
+            RELEASE_ALL => tell(&KEYBOARD.with_borrow_mut(|kb| kb.release(|_| false))),
+            MASK_LONE_MODIFIER => {
+                if KEYBOARD.with_borrow(Keyboard::lone_menu_key) {
+                    mask_menu_key();
+                }
+            }
+            REHOOK => {
+                // Windows takes a hook away without a word when it once answered too late, for example after sleep
+                if let Ok(fresh) = hook() {
+                    let _ = unsafe { UnhookWindowsHookEx(std::mem::replace(&mut current, fresh)) };
+                }
+            }
+            _ => unsafe {
+                DispatchMessageW(&msg);
+            },
+        }
+    }
+    THREAD_ID.store(0, Ordering::Release);
+    let _ = unsafe { UnhookWindowsHookEx(current) };
+}
+
+fn post(message: u32) {
+    let id = THREAD_ID.load(Ordering::Acquire);
+    if id != 0 {
+        let _ = unsafe { PostThreadMessageW(id, message, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+pub fn start(queues: *mut core::ffi::c_void) -> i32 {
+    let Ok(mut thread) = THREAD.lock() else { return LEDE_ERR_INTERNAL };
+    QUEUES.store(queues as isize, Ordering::Release);
+    if thread.as_ref().is_some_and(|t| !t.is_finished()) {
+        return LEDE_OK;
+    }
+    let (tx, rx) = mpsc::channel();
+    let Ok(handle) = std::thread::Builder::new().name("keys".into()).spawn(move || run(tx)) else {
+        return LEDE_ERR_INTERNAL;
+    };
+    *thread = Some(handle);
+    if rx.recv().unwrap_or(false) { LEDE_OK } else { LEDE_ERR_INTERNAL }
+}
+
+/// Only for the one who started: two contexts live side by side in the tests.
+pub fn stop(queues: *mut core::ffi::c_void) -> i32 {
+    let Ok(mut thread) = THREAD.lock() else { return LEDE_ERR_INTERNAL };
+    if QUEUES.load(Ordering::Acquire) != queues as isize {
+        return LEDE_OK;
+    }
+    QUEUES.store(0, Ordering::Release);
+    if let Some(handle) = thread.take() {
+        post(WM_QUIT);
+        let _ = handle.join();
+    }
+    LEDE_OK
+}
+
+/// The lock screen or a UAC question took the keyboard: what was held is let go there, unheard.
+pub fn desktop_changed() {
+    post(RELEASE_ALL);
+}
+
+pub fn hook_again() {
+    post(RELEASE_ALL);
+    post(REHOOK);
+}
+
+pub fn set_working(working: bool) {
+    if WORKING.swap(working, Ordering::Relaxed) != working && working {
+        // The press that started the dictation is still held
+        post(MASK_LONE_MODIFIER);
+    }
+}
+
+pub fn last_typed_ms() -> u64 {
+    LAST_TYPED_MS.load(Ordering::Relaxed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RALT: u16 = 0xA5;
+    const LCTRL: u16 = 0xA2;
+
+    fn flags(vk: u16, mods: u32) -> Out {
+        Out { kind: KEY_FLAGS, repeat: false, vk, mods }
+    }
+
+    #[test]
+    fn a_modifier_is_told_once_however_often_it_repeats() {
+        let mut kb = Keyboard::default();
+        assert_eq!(kb.event(RALT, true, false, 1, |_| false), [flags(RALT, 0x20)]);
+        assert_eq!(kb.event(RALT, true, false, 30, |k| k == RALT), []);
+        assert!(kb.lone_menu_key());
+        assert_eq!(kb.event(RALT, false, false, 60, |k| k == RALT), [flags(RALT, 0)]);
+        assert!(!kb.anything_down());
+    }
+
+    #[test]
+    fn plain_typing_stays_private_but_a_pair_is_never_torn_apart() {
+        let mut kb = Keyboard::default();
+        assert_eq!(kb.event(0x41, true, false, 5000, |_| false), []);
+        assert_eq!(kb.event(0x41, false, false, 5001, |_| false), []);
+        // While the app works every key counts (Escape cancels), and the release follows even when the work has ended
+        assert_eq!(kb.event(0x41, true, true, 5002, |_| false).len(), 1);
+        assert_eq!(kb.event(0x41, false, false, 5003, |_| false)[0].kind, KEY_UP);
+        assert_eq!(kb.event(0x77, true, false, 9000, |_| false).len(), 1, "F8 alone may be the dictation key");
+    }
+
+    #[test]
+    fn a_key_let_go_on_the_lock_screen_does_not_stay_down() {
+        let mut kb = Keyboard::default();
+        kb.event(LCTRL, true, false, 1, |_| false);
+        kb.event(0x5B, true, false, 2, |k| k == LCTRL);
+        kb.event(0x4C, true, false, 3, |_| true);
+        assert!(kb.anything_down());
+        // Win and L were released while the hook was deaf
+        let out = kb.release(|_| false);
+        assert_eq!(out.last(), Some(&flags(0, 0)));
+        assert!(out.iter().any(|e| e.kind == KEY_UP && e.vk == 0x4C));
+        assert!(!kb.anything_down());
+    }
+
+    #[test]
+    fn the_next_key_repairs_a_modifier_that_was_never_let_go() {
+        let mut kb = Keyboard::default();
+        kb.event(RALT, true, false, 1, |_| false);
+        let out = kb.event(0x41, true, false, 9000, |_| false);
+        assert_eq!(out, [flags(0, 0)], "Alt is up, so this a is plain typing");
+    }
+
+    #[test]
+    fn a_shortcut_names_the_place_of_a_key() {
+        assert_eq!(physical_vk(0x41, 0x10, false), u16::from(b'Q'), "a on a French keyboard");
+        assert_eq!(physical_vk(0x59, 0x2C, false), u16::from(b'Z'), "y on a German keyboard");
+        assert_eq!(physical_vk(0xDC, 0x29, false), 0xC0, "left of the 1");
+        assert_eq!(physical_vk(0x31, 0x02, false), 0x31);
+        assert_eq!(physical_vk(0xA3, 0x1D, true), 0xA3, "Right Ctrl");
+        assert_eq!(physical_vk(0x6F, 0x35, true), 0x6F, "the slash of the number block is no letter key");
+        assert_eq!(physical_vk(0x41, 0, false), 0x41, "a key from a program has no place");
+    }
+}
