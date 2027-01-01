@@ -293,6 +293,10 @@ static struct {
     _Atomic uint64_t moved_at; /* the last key or click that can write or move the cursor */
 } g_keys = {.mu = PTHREAD_MUTEX_INITIALIZER, .fd = -1};
 
+/* When the paste pressed (1) and let go (0) each key. The X server tells us of our own Ctrl too, and with Left Ctrl as the
+ * key of the dictation a paste would start the next one. */
+static _Atomic uint64_t g_mine[2][256];
+
 static bool bit(const uint8_t *set, unsigned i) { return (set[(i >> 3) & 31] >> (i & 7)) & 1; }
 static void put_bit(uint8_t *set, unsigned i, bool on) {
     if (on) set[(i >> 3) & 31] |= (uint8_t)(1u << (i & 7));
@@ -420,7 +424,8 @@ static void forget_released(Keys *k) {
 
 static void raw_key(Keys *k, unsigned source, unsigned key, bool down) {
     if (key < 8 || key > 255) return;
-    uint64_t t = now();
+    uint64_t t = now(), mine = atomic_exchange(&g_mine[down][key], 0);
+    if (mine && t - mine < 1000) return;
     if (down && t - k->last_event > 1000 && any_down(k)) {
         put_bit(k->board[0].down, 0, false);
         forget_released(k);
@@ -2327,6 +2332,7 @@ static void fake_key(uint8_t key, bool down) {
     req[1] = 2; /* XTestFakeInput */
     req[4] = down ? XCB_KEY_PRESS : XCB_KEY_RELEASE;
     req[5] = key;
+    atomic_store(&g_mine[down][key], now());
     x_request(&g_clip.x, g_clip.x.xtest, req, sizeof req, false);
 }
 

@@ -536,6 +536,7 @@ print(told.get_data().decode() if told else "nothing")
         assert_eq!(inject_text("One.", 100, 0), LEDE_OK);
         assert_eq!(inject_text("Two.", 100, 0), LEDE_OK, "before the old clipboard came back");
         until("a space between two dictations", || *text.lock().unwrap() == "One. Two.");
+        assert_eq!(heard(), [], "a paste presses Ctrl, and that is not the person");
         press("key x");
         assert_eq!(inject_text("Three.", 100, 0), LEDE_OK);
         until("the third, where nobody knows what is there", || *text.lock().unwrap() == "One. Two.xThree.");
