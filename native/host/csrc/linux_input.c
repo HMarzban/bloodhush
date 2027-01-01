@@ -2086,10 +2086,24 @@ void lede_linux_qt_label(int32_t key, char *out, size_t size) {
              key & QT_META ? "Super+" : "", name[0] ? name : "?");
 }
 
-static void kde_told(GVariant *keys) { /* ai */
+/* The first key of a list as KDE gives it: ai, or a(ai), where each key may be a row of up to four pressed one by one. */
+static int32_t kde_key(GVariant *keys) {
     int32_t key = 0;
+    if (!keys || !g.g_variant_n_children(keys)) return 0;
+    if (g.g_variant_is_of_type(keys, VT("ai"))) {
+        g.g_variant_get_child(keys, 0, "i", &key);
+    } else if (g.g_variant_is_of_type(keys, VT("a(ai)"))) {
+        GVariant *first = g.g_variant_get_child_value(keys, 0), *row = g.g_variant_get_child_value(first, 0);
+        if (g.g_variant_n_children(row)) g.g_variant_get_child(row, 0, "i", &key);
+        g.g_variant_unref(row);
+        g.g_variant_unref(first);
+    }
+    return key;
+}
+
+static void kde_told(GVariant *keys) {
+    int32_t key = kde_key(keys);
     char label[96];
-    if (keys && g.g_variant_n_children(keys)) g.g_variant_get_child(keys, 0, "i", &key);
     lede_linux_qt_label(key, label, sizeof label);
     set_keys(label[0] ? LEDE_KEYS_DESKTOP_HOLD : LEDE_KEYS_DESKTOP_SETUP, label);
 }
@@ -2159,7 +2173,10 @@ static bool kde_start(void) {
     static const char *const signals[] = {"globalShortcutPressed", "globalShortcutReleased"};
     for (int i = 0; i < 2; i++)
         g.g_dbus_connection_signal_subscribe(g_bus.bus, KDE, KDE ".Component", signals[i], "/component/bloodhush", NULL, G_DBUS_SIGNAL_FLAGS_NONE, on_kde_key, NULL, NULL);
-    g.g_dbus_connection_signal_subscribe(g_bus.bus, KDE, KDE_FACE, "yourShortcutGotChanged", KDE_PATH, NULL, G_DBUS_SIGNAL_FLAGS_NONE, on_kde_changed, NULL, NULL);
+    /* The second is what System Settings of Plasma 5.27 causes, the first what older ones did. */
+    static const char *const changes[] = {"yourShortcutGotChanged", "yourShortcutsChanged"};
+    for (int i = 0; i < 2; i++)
+        g.g_dbus_connection_signal_subscribe(g_bus.bus, KDE, KDE_FACE, changes[i], KDE_PATH, NULL, G_DBUS_SIGNAL_FLAGS_NONE, on_kde_changed, NULL, NULL);
     set_keys(LEDE_KEYS_DESKTOP_SETUP, "");
     return g_bus.kde = true;
 }
