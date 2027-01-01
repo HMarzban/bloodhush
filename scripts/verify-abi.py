@@ -310,7 +310,10 @@ def parse_platform_ops(mod_path: Path, impl_paths: dict[str, Path]) -> list[str]
     if not tm:
         return ["pub trait PlatformOps not found in platform/mod.rs"]
     trait_body = extract_brace_block(mod_text, tm.start())
-    trait_methods = set(re.findall(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", trait_body))
+    # A method ends with `;` when every platform must write it, with `{` when the trait has an answer of its own.
+    declared = re.findall(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\([^;{]*([;{])", trait_body)
+    trait_methods = {name for name, _ in declared}
+    required = {name for name, end in declared if end == ";"}
     if not trait_methods:
         return ["no methods found in trait PlatformOps"]
 
@@ -322,7 +325,7 @@ def parse_platform_ops(mod_path: Path, impl_paths: dict[str, Path]) -> list[str]
             continue
         impl_body = extract_brace_block(text, im.start())
         impl_methods = set(re.findall(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", impl_body))
-        missing = sorted(trait_methods - impl_methods)
+        missing = sorted(required - impl_methods)
         extra = sorted(impl_methods - trait_methods)
         if missing:
             errors.append(f"platform/{name}.rs: missing PlatformOps methods: {', '.join(missing)}")

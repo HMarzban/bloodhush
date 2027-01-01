@@ -1,0 +1,25 @@
+namespace core_protocol
+
+test "Files and folders by the rules of Windows: drives, shares, both slashes" {
+    let win = std.path.PathFlavor.Windows
+    for (path, name, folder) in [
+        ("C:\\Users\\Me\\My talk.wav", "My talk.wav", "C:\\Users\\Me"),
+        ("C:\\Users\\Me/Desktop/a.mp3", "a.mp3", "C:\\Users\\Me/Desktop"),
+        ("C:\\a.wav", "a.wav", "C:\\"),
+        ("\\\\server\\share\\talks\\b.wav", "b.wav", "\\\\server\\share\\talks"),
+        ("\\\\?\\C:\\talks\\c.wav", "c.wav", "\\\\?\\C:\\talks"),
+        ("d.wav", "d.wav", ""),
+    ] {
+        assert file_name_of_in(win, path) == name
+        assert parent_path_in(win, path) == folder
+    }
+    assert std.path.join_in(win, "C:\\Users\\Me\\AppData\\Roaming\\app.bloodhush.desktop", "history.ndjson") == "C:\\Users\\Me\\AppData\\Roaming\\app.bloodhush.desktop\\history.ndjson"
+}
+
+test "Files and folders on macOS and Linux, where a backslash is a letter like any other" {
+    let posix = std.path.PathFlavor.Posix
+    assert file_name_of_in(posix, "/home/me/a \\ b.wav") == "a \\ b.wav"
+    assert parent_path_in(posix, "/home/me/a.wav") == "/home/me"
+    assert parent_path_in(posix, "a.wav") == ""
+    assert file_name_of_in(posix, "/") == "/"
+}

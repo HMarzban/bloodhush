@@ -407,6 +407,9 @@ int32_t           lede_shim_key_label(lede_shim_ctx *ctx, char *out, size_t out_
 /* Hands a LEDE_TRAY_CMD_* to the copy of the app that already runs for this user. Needs no ctx and no display.
  * LEDE_OK: it took the command. LEDE_ERR_DEVICE_UNAVAIL: none is running. */
 int32_t           lede_shim_control_send(uint32_t cmd_id);
+/* Shows a sentence in a small window of its own, for somebody who started the app from a menu and sees no terminal. Needs no
+ * ctx: the app is about to end and has no window. May wait until it is closed. LEDE_ERR_UNSUPPORTED: nothing was shown. */
+int32_t           lede_shim_tell(const char *utf8_text);
 
 /* Universal clipboard-safe paste & active-app context */
 int32_t           lede_shim_inject_text(lede_shim_ctx *ctx, const char *utf8_text,

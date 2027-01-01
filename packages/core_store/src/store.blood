@@ -106,8 +106,8 @@ priv fn map_io_err(path: str, e: std.sys.IoError) -> StoreError {
 
 /// Atomically write UTF-8 text via `<dest>.tmp` followed by `std.sys.Fs.rename`.
 pub fn atomic_write_text(dest_path: str, content: str) needs { std.sys.Fs } fails { StoreError } {
-    let parent = std.path.parent(dest_path) ?? "."
-    if parent != "" && parent != "." {
+    let parent = core_protocol.parent_path(dest_path)
+    if parent != "" {
         std.sys.Fs.make_dir_all(parent) catch {
             e => fail map_io_err(parent, e)
         }
@@ -149,7 +149,7 @@ pub fn load_settings_strict(
     data_dir: str,
     platform: core_protocol.Platform,
 ) -> PersistedSettings needs { std.sys.Fs } fails { StoreError } {
-    let path = std.path.join(data_dir, SETTINGS_FILENAME)
+    let path = core_protocol.join_path(data_dir, SETTINGS_FILENAME)
     let .Some(raw) = read_text_if_exists(path)? else {
         return PersistedSettings.defaults(platform)
     }
@@ -167,7 +167,7 @@ pub fn load_settings_or_recover(
     platform: core_protocol.Platform,
 ) -> (PersistedSettings, bool) needs { std.sys.Fs } fails { StoreError } {
     if (try load_settings_strict(data_dir, platform)).ok() is .Some(settings) { return (settings, false) }
-    let path = std.path.join(data_dir, SETTINGS_FILENAME)
+    let path = core_protocol.join_path(data_dir, SETTINGS_FILENAME)
     let raw: Vec<u8> = std.sys.Fs.read(path) ?? []
     let backup = backup_path(path)
     std.sys.Fs.rename(path, backup) catch {
@@ -185,7 +185,7 @@ pub fn load_settings_or_recover(
 }
 
 pub fn save_settings_fs(data_dir: str, settings: PersistedSettings) needs { std.sys.Fs } fails { StoreError } {
-    let path = std.path.join(data_dir, SETTINGS_FILENAME)
+    let path = core_protocol.join_path(data_dir, SETTINGS_FILENAME)
     let encoded = std.json.encode<PersistedSettings>(settings)
     atomic_write_text(path, encoded)?
 }
@@ -246,7 +246,7 @@ priv fn parse_history(raw: Vec<u8>) -> HistoryLoadReport {
 /// and 1.0.0 O(1) chronological appends). Damage never stops the app: what cannot be read is skipped and counted in
 /// `corrupt_lines_skipped`, and `LocalStore.save_history` keeps a copy before it is written over.
 pub fn load_history_fs(data_dir: str) -> HistoryLoadReport needs { std.sys.Fs } {
-    let path = std.path.join(data_dir, HISTORY_FILENAME)
+    let path = core_protocol.join_path(data_dir, HISTORY_FILENAME)
     if !(std.sys.Fs.exists(path) ?? true) {
         return HistoryLoadReport {}
     }
@@ -281,12 +281,12 @@ pub fn append_history_line_fs(
     data_dir: str,
     rec: core_protocol.TranscriptRecord,
 ) needs { std.sys.Fs } fails { StoreError } {
-    let path = std.path.join(data_dir, HISTORY_FILENAME)
+    let path = core_protocol.join_path(data_dir, HISTORY_FILENAME)
     let line = "${std.json.encode<core_protocol.TranscriptRecord>(rec)}\n"
     let fd = std.sys.Fs.open(path, std.sys.OpenHow.Append) catch {
         _ => {
-            let parent = std.path.parent(path) ?? "."
-            if parent != "" && parent != "." {
+            let parent = core_protocol.parent_path(path)
+            if parent != "" {
                 std.sys.Fs.make_dir_all(parent) catch {
                     e => fail map_io_err(parent, e)
                 }
@@ -312,7 +312,7 @@ pub fn save_history_fs(
     data_dir: str,
     records: [core_protocol.TranscriptRecord],
 ) needs { std.sys.Fs } fails { StoreError } {
-    let path = std.path.join(data_dir, HISTORY_FILENAME)
+    let path = core_protocol.join_path(data_dir, HISTORY_FILENAME)
     let out: str = ""
     for i in 0..records.len {
         out.push(std.json.encode<core_protocol.TranscriptRecord>(records[i]))
@@ -370,7 +370,7 @@ pub fn LocalStore.open_readonly(
     }
     status.dir_exists = true
 
-    let settings_path = std.path.join(data_dir, SETTINGS_FILENAME)
+    let settings_path = core_protocol.join_path(data_dir, SETTINGS_FILENAME)
     let settings_present = std.sys.Fs.exists(settings_path) catch {
         e => {
             status.io_error = .Some("$e")
@@ -399,7 +399,7 @@ pub fn LocalStore.open_readonly(
         }
     }
 
-    let hist_path = std.path.join(data_dir, HISTORY_FILENAME)
+    let hist_path = core_protocol.join_path(data_dir, HISTORY_FILENAME)
     let hist_present = std.sys.Fs.exists(hist_path) catch {
         e => {
             if status.io_error is .None {
@@ -456,7 +456,7 @@ priv fn remove_copies(data_dir: str, filename: str) needs { std.sys.Fs } fails {
     let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(data_dir) catch { e => fail map_io_err(data_dir, e) }
     for entry in entries {
         if entry.name.starts_with("${filename}${CORRUPT_BACKUP_SUFFIX}") {
-            let path = std.path.join(data_dir, entry.name)
+            let path = core_protocol.join_path(data_dir, entry.name)
             std.sys.Fs.remove(path) catch { e => fail map_io_err(path, e) }
         }
     }
@@ -467,13 +467,13 @@ priv fn remove_copies(data_dir: str, filename: str) needs { std.sys.Fs } fails {
 /// left alone until the next start: new texts are still added behind it, but nothing is taken out.
 pub fn LocalStore.save_history(mut store: LocalStore) needs { std.sys.Fs } fails { StoreError } {
     if store.history_unreadable {
-        fail StoreError.Io { path: std.path.join(store.data_dir, HISTORY_FILENAME), message: "the history could not be read when Bloodhush started. Quit it, open it again and try once more" }
+        fail StoreError.Io { path: core_protocol.join_path(store.data_dir, HISTORY_FILENAME), message: "the history could not be read when Bloodhush started. Quit it, open it again and try once more" }
     }
     if store.corrupt_history_lines == 0u64 {
         save_history_fs(store.data_dir, store.history.view_of())?
         return
     }
-    let path = std.path.join(store.data_dir, HISTORY_FILENAME)
+    let path = core_protocol.join_path(store.data_dir, HISTORY_FILENAME)
     let backup = backup_path(path)
     try {
         let raw = std.sys.Fs.read(path) catch { e => fail map_io_err(path, e) }

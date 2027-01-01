@@ -12,6 +12,7 @@ Package {
         Dep { name: "host_ffi", caps: [.Fs, .Clock], allow_ffi: true },
     ]
     windows: Windows {
+        icon: "bloodhush.ico"
         product: "Bloodhush"
         description: "Private on-device voice dictation powered by TinyASR"
         company: "Bloodhush"

@@ -791,6 +791,14 @@ pub extern "C" fn lede_shim_control_send(cmd_id: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_shim_tell(utf8_text: *const c_char) -> i32 {
+    match cstr_to_str(utf8_text) {
+        Some(text) if !text.is_empty() => platform::tell(text),
+        _ => LEDE_ERR_INVALID_ARG,
+    }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn lede_shim_inject_text(
     ctx: *mut LedeShimCtx,
     utf8_text: *const c_char,

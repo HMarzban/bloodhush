@@ -294,6 +294,8 @@ pub service LiveShimCtrl {
     fn http_respond(json_payload: str) -> bool
     /// Hands a command to the copy of the app that already runs. Needs no `init_shim` and no display.
     fn control_send(cmd_id: u32) -> i32
+    /// Shows a sentence in a small window of its own. Needs no `init_shim` either.
+    fn tell(text: str) -> i32
     fn download_start_to_path(url: str, dest_path: str, expected_sha256: Option<str>) -> Option<u64>
     fn download_poll_raw(job_id: u64) -> LedeDownloadStatusC
 }
@@ -461,6 +463,13 @@ pub layer DesktopHost.Live: lede_core.DesktopHost, LiveShimCtrl needs { HostRaw,
 
     fn control_send(cmd_id: u32) -> i32 {
         HostRaw.shim_control_send(cmd_id)
+    }
+
+    fn tell(text: str) -> i32 {
+        provide { std.mem.Arena } {
+            let c_text = std.ffi.CStr.from_str(text) catch { std.Malformed { .. } => return LEDE_ERR_INVALID_ARG }
+            HostRaw.shim_tell(c_text)
+        }
     }
 
     fn download_start_to_path(url: str, dest_path: str, expected_sha256: Option<str>) -> Option<u64> {
@@ -956,7 +965,7 @@ pub layer DesktopHost.Live: lede_core.DesktopHost, LiveShimCtrl needs { HostRaw,
         let cache_buf = Vec.filled<u8>(1024u64, 0u8)
         let rc_c = HostRaw.shim_app_cache_dir(ctx, mut cache_buf)
         let cache_dir = if rc_c > 0i32 { cbuf_to_str(cache_buf.view_of(), rc_c.to_u64()) } else { ".bloodhush-cache" }
-        let dl_dir = std.path.join(cache_dir, "downloads")
+        let dl_dir = core_protocol.join_path(cache_dir, "downloads")
         std.sys.Fs.make_dir_all(dl_dir) catch {
             e => fail lede_core.HostError.IoError { reason: "$e" }
         }
@@ -965,7 +974,7 @@ pub layer DesktopHost.Live: lede_core.DesktopHost, LiveShimCtrl needs { HostRaw,
             st.next_job_seq += 1u64
             seq
         }
-        let dest = std.path.join(dl_dir, download_part_name(pack_id, job_seq))
+        let dest = core_protocol.join_path(dl_dir, download_part_name(pack_id, job_seq))
 
         provide { std.mem.Arena } {
             let c_url = std.ffi.CStr.from_str(url) catch {

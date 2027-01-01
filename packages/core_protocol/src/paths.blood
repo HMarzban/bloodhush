@@ -1,0 +1,27 @@
+namespace core_protocol
+
+// `std.path.join`, `parent` and `file_name` follow the rules of POSIX on every system: to them `C:\a\b.wav` is one name
+// without a folder. The code of the app uses these instead. The `_in` of each takes the rules, so that tests on a Mac can
+// ask what happens on Windows.
+
+pub fn join_path(base: str, child: str) -> str {
+    std.path.join_in(std.path.host_flavor(), base, child)
+}
+
+/// The folder a file lies in, or "" when the path names none.
+pub fn parent_path(path: str) -> str {
+    parent_path_in(std.path.host_flavor(), path)
+}
+
+pub fn parent_path_in(flavor: std.path.PathFlavor, path: str) -> str {
+    std.path.parent_in(flavor, path) ?? ""
+}
+
+/// The last part of a path, for people, or all of it when it has no last part.
+pub fn file_name_of(path: str) -> str {
+    file_name_of_in(std.path.host_flavor(), path)
+}
+
+pub fn file_name_of_in(flavor: std.path.PathFlavor, path: str) -> str {
+    std.path.file_name_in(flavor, path) ?? path.clone()
+}

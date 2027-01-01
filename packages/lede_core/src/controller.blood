@@ -529,7 +529,7 @@ priv fn emit_notif<T: std.Json>(method: str, payload: T) needs { DesktopHost } {
 }
 
 priv fn models_dir_of(data_dir: str) -> str {
-    std.path.join(data_dir, "models")
+    core_protocol.join_path(data_dir, "models")
 }
 
 priv fn scan_models_snapshot(
@@ -542,7 +542,7 @@ priv fn scan_models_snapshot(
     let active_ram: u64 = 0u64
 
     for aux in core_models.auxiliary_packs() {
-        let unpacked = std.path.join(mdir, strip_gz_suffix(aux.filename))
+        let unpacked = core_protocol.join_path(mdir, strip_gz_suffix(aux.filename))
         let installed = std.sys.Fs.exists(unpacked) ?? false
         if installed {
             total_disk += aux.size_bytes
@@ -557,7 +557,7 @@ priv fn scan_models_snapshot(
 
     let packs: Vec<core_protocol.ModelPack> = []
     for p in core_models.asr_packs() {
-        let unpacked = std.path.join(mdir, strip_gz_suffix(p.filename))
+        let unpacked = core_protocol.join_path(mdir, strip_gz_suffix(p.filename))
         let installed = std.sys.Fs.exists(unpacked) ?? false
         let pinned = for pid in pinned_ids {
             if pid == p.id { break true }
@@ -596,7 +596,7 @@ priv fn model_path_of(data_dir: str, pack_id: str) -> str {
         .Some(p) => strip_gz_suffix(p.filename)
         .None => pack_id.clone()
     }
-    std.path.join(models_dir_of(data_dir), filename)
+    core_protocol.join_path(models_dir_of(data_dir), filename)
 }
 
 /// Owning `.tzf` pack for a language code (canonicalized for `tinyasr_session_new`).
@@ -2957,7 +2957,7 @@ priv fn dispatch_rpc(
                 e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INVALID_PARAMS, "unknown model pack: $e")
             }
             AsrEngine.unload_model(pack.id)
-            let dest = std.path.join(models_dir_of(ctrl.store.data_dir), strip_gz_suffix(pack.filename))
+            let dest = core_protocol.join_path(models_dir_of(ctrl.store.data_dir), strip_gz_suffix(pack.filename))
             if std.sys.Fs.exists(dest) ?? false {
                 std.sys.Fs.remove(dest) catch {
                     e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "delete failed: $e")
@@ -3022,7 +3022,7 @@ priv fn dispatch_rpc(
             std.sys.Fs.make_dir_all(mdir) catch {
                 e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
             }
-            let dest = std.path.join(mdir, strip_gz_suffix(pack.filename))
+            let dest = core_protocol.join_path(mdir, strip_gz_suffix(pack.filename))
             std.sys.Fs.write(dest, unpacked) catch {
                 e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "$e")
             }
@@ -3890,7 +3890,7 @@ pub fn model_write_error_text(kind: std.sys.IoKind) -> str {
 /// Write a checked and unpacked model into the models folder and report how that went.
 priv fn install_download(mut ctrl: LedeController, item: ActiveDownload, move unpacked: Vec<u8>, total: u64) needs { std.sys.Fs, DesktopHost, AsrEngine } {
     let mdir = models_dir_of(ctrl.store.data_dir)
-    let dest = std.path.join(mdir, item.unpacked_filename)
+    let dest = core_protocol.join_path(mdir, item.unpacked_filename)
     let tmp = "${dest}.tmp"
     try {
         std.sys.Fs.make_dir_all(mdir)?
@@ -4039,7 +4039,7 @@ priv fn emit_file_progress(job: QueuedFileJob, status: str, progress: f32, now_m
     let wall = if now_ms >= job.started_ms { now_ms - job.started_ms } else { 0u64 }
     emit_notif<FileJobProgressEvent>("file.job_progress", FileJobProgressEvent {
         job_id: job.job_id.clone()
-        filename: std.path.file_name(job.path) ?? job.path.clone()
+        filename: core_protocol.file_name_of(job.path)
         status: status.clone()
         progress
         position_sec: job.position_sec
@@ -4106,7 +4106,7 @@ priv fn tick_file_jobs(
                 beam: std.num.clamp(asr.beam, 1u32, 4u32)
                 ctx_title: std.text.join(phrases, "\n")
                 ctx_description: asr.context_description.clone()
-                ctx_caption: std.path.file_name(j.path) ?? ""
+                ctx_caption: core_protocol.file_name_of(j.path)
                 ctx_phrases: move phrases
                 ctx_score: asr.context_score
             }

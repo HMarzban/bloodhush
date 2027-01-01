@@ -276,6 +276,7 @@ pub shareable extern service HostRaw {
     fn shim_key_setup(ctx: ShimCtxHandle) -> i32 = "lede_shim_key_setup"
     fn shim_key_label(ctx: ShimCtxHandle, mut out: [u8]) -> i32 = "lede_shim_key_label"
     fn shim_control_send(cmd_id: u32) -> i32 = "lede_shim_control_send"
+    fn shim_tell(utf8_text: std.ffi.CStr) -> i32 = "lede_shim_tell"
 
     fn shim_inject_text(ctx: ShimCtxHandle, utf8_text: std.ffi.CStr, restore_delay_ms: u32, flags: u32) -> i32 = "lede_shim_inject_text"
     fn shim_clipboard_set(ctx: ShimCtxHandle, utf8_text: std.ffi.CStr) -> i32 = "lede_shim_clipboard_set"

@@ -59,6 +59,10 @@ pub trait PlatformOps {
     fn key_label(handle: &mut Self::Handle) -> String;
     /// Hands a tray command to the copy of the app that already runs for this user.
     fn control_send(cmd_id: u32) -> i32;
+    /// Shows a sentence in a small window before the app has one, and prints nothing.
+    fn tell(_utf8_text: &str) -> i32 {
+        crate::LEDE_ERR_UNSUPPORTED
+    }
     fn inject_text(utf8_text: &str, restore_delay_ms: u32, flags: u32) -> i32;
     fn clipboard_set(utf8_text: &str) -> i32;
     fn active_app_json(out: *mut c_char, out_len: usize) -> i32;
@@ -203,6 +207,9 @@ pub fn key_label(handle: &mut PlatformHandle) -> String {
 }
 pub fn control_send(cmd_id: u32) -> i32 {
     <CurrentPlatform as PlatformOps>::control_send(cmd_id)
+}
+pub fn tell(utf8_text: &str) -> i32 {
+    <CurrentPlatform as PlatformOps>::tell(utf8_text)
 }
 pub fn inject_text(utf8_text: &str, restore_delay_ms: u32, flags: u32) -> i32 {
     <CurrentPlatform as PlatformOps>::inject_text(utf8_text, restore_delay_ms, flags)

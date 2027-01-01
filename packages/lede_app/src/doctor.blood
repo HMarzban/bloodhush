@@ -210,7 +210,7 @@ priv fn inspect_models_readonly(
     data_dir: str,
     home: Option<str>,
 ) -> DoctorModelsReport needs { std.sys.Fs } {
-    let raw_models_dir = if data_dir == "" { "" } else { std.path.join(data_dir, "models") }
+    let raw_models_dir = if data_dir == "" { "" } else { core_protocol.join_path(data_dir, "models") }
     let redacted_dir = redact_home_path(raw_models_dir, home)
     let catalog_pack_count = core_models.catalog_all().len()
 
@@ -230,13 +230,13 @@ priv fn inspect_models_readonly(
         }
     }
 
-    let silero_vad_installed = std.sys.Fs.exists(std.path.join(raw_models_dir, "silero_vad.onnx")) ?? false
-    let tinypar_installed = std.sys.Fs.exists(std.path.join(raw_models_dir, "tinypar.tpar")) ?? false
-    let tinylid_installed = std.sys.Fs.exists(std.path.join(raw_models_dir, "tinylid.bin")) ?? false
+    let silero_vad_installed = std.sys.Fs.exists(core_protocol.join_path(raw_models_dir, "silero_vad.onnx")) ?? false
+    let tinypar_installed = std.sys.Fs.exists(core_protocol.join_path(raw_models_dir, "tinypar.tpar")) ?? false
+    let tinylid_installed = std.sys.Fs.exists(core_protocol.join_path(raw_models_dir, "tinylid.bin")) ?? false
 
     let installed_asr_packs: Vec<str> = []
     for p in core_models.asr_packs() {
-        let unpacked = std.path.join(raw_models_dir, strip_gz_name(p.filename))
+        let unpacked = core_protocol.join_path(raw_models_dir, strip_gz_name(p.filename))
         if std.sys.Fs.exists(unpacked) ?? false {
             installed_asr_packs.push(p.id.clone())
         }

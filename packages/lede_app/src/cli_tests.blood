@@ -75,37 +75,85 @@ test "CLI record carries real WAV duration, word timestamps and word-derived SRT
     assert vtt.contains("00:00:00.120 --> 00:00:00.900")
 }
 
-test "Auto UI-dir discovery checks --ui-dir, ./ui, macOS .app Resources/ui, and sibling exe/ui in order" {
-    let html: Vec<u8> = [60u8, 104u8, 116u8, 109u8, 108u8, 62u8]
+/// Puts a page into a folder: one of the app, or one that somebody planted.
+priv fn plant(folder: str) needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all(folder) catch { _ => assert false }
+    std.sys.Fs.write(std.path.join(folder, "index.html"), std.bytes.of_str("<html></html>")) catch { _ => assert false }
+}
 
-    // 1. Fallback when nothing exists
+test "The pages come from the place of the program, never from the folder it is started in" {
+    let posix = std.path.PathFlavor.Posix
+    let exe = "/opt/bloodhush/bloodhush"
+
+    // Without pages of its own the app has none, whatever lies in the folder it is started in
     provide { std.sys.MemFs } {
-        assert resolve_ui_dir_with_exe(.None, .Some("/opt/bloodhush/bloodhush")) == "./ui"
-        assert resolve_ui_dir_with_exe(.Some("/explicit/ui"), .Some("/opt/bloodhush/bloodhush")) == "/explicit/ui"
+        assert resolve_ui_dir_with_exe(.None, .Some(exe.clone()), posix) is .None
+        plant("ui")
+        assert resolve_ui_dir_with_exe(.None, .Some(exe.clone()), posix) is .None
+        assert resolve_ui_dir_with_exe(.None, .None, posix) is .None
+        assert resolve_ui_dir_with_exe(.Some(""), .Some(exe.clone()), posix) is .None
+        assert resolve_ui_dir_with_exe(.Some("./ui"), .Some(exe.clone()), posix) == .Some("./ui")
     }
 
-    // 2. Sibling <exe_dir>/ui (Linux/Windows tarball/zip layout)
+    // Beside the program (Linux and Windows packages)
     provide { std.sys.MemFs } {
-        std.sys.Fs.make_dir_all("/opt/bloodhush/ui") catch { _ => assert false }
-        std.sys.Fs.write("/opt/bloodhush/ui/index.html", html) catch { _ => assert false }
-        assert resolve_ui_dir_with_exe(.None, .Some("/opt/bloodhush/bloodhush")) == "/opt/bloodhush/ui"
+        plant("ui")
+        plant("/opt/bloodhush/ui")
+        assert resolve_ui_dir_with_exe(.None, .Some(exe.clone()), posix) == .Some("/opt/bloodhush/ui")
+        assert resolve_ui_dir_with_exe(.Some("/explicit/ui"), .Some(exe.clone()), posix) == .Some("/explicit/ui")
     }
 
-    // 3. macOS .app bundle (<exe_dir>/../Resources/ui) wins over sibling <exe_dir>/ui
+    // The bundle of macOS, before a folder beside the program
     provide { std.sys.MemFs } {
-        let exe = "/Applications/Bloodhush.app/Contents/MacOS/bloodhush"
-        std.sys.Fs.make_dir_all("/Applications/Bloodhush.app/Contents/Resources/ui") catch { _ => assert false }
-        std.sys.Fs.write("/Applications/Bloodhush.app/Contents/Resources/ui/index.html", html) catch { _ => assert false }
-        std.sys.Fs.make_dir_all("/Applications/Bloodhush.app/Contents/MacOS/ui") catch { _ => assert false }
-        std.sys.Fs.write("/Applications/Bloodhush.app/Contents/MacOS/ui/index.html", html) catch { _ => assert false }
-        assert resolve_ui_dir_with_exe(.None, .Some(exe.clone())) == "/Applications/Bloodhush.app/Contents/Resources/ui"
-
-        // 4. ./ui wins over bundle/sibling when present in CWD; explicit --ui-dir still wins over all
-        std.sys.Fs.make_dir_all("ui") catch { _ => assert false }
-        std.sys.Fs.write("ui/index.html", html) catch { _ => assert false }
-        assert resolve_ui_dir_with_exe(.None, .Some(exe.clone())) == "./ui"
-        assert resolve_ui_dir_with_exe(.Some("/custom/ui"), .Some(exe)) == "/custom/ui"
+        let app = "/Applications/Bloodhush.app/Contents/MacOS/bloodhush"
+        plant("ui")
+        plant("/Applications/Bloodhush.app/Contents/Resources/ui")
+        plant("/Applications/Bloodhush.app/Contents/MacOS/ui")
+        assert resolve_ui_dir_with_exe(.None, .Some(app.clone()), posix) == .Some("/Applications/Bloodhush.app/Contents/Resources/ui")
+        assert resolve_ui_dir_with_exe(.Some("/custom/ui"), .Some(app.clone()), posix) == .Some("/custom/ui")
     }
+
+    // An archive unpacked among downloads: what lies beside its folder is not part of it
+    provide { std.sys.MemFs } {
+        plant("/home/me/Downloads/Resources/ui")
+        plant("/home/me/Downloads/ui")
+        assert resolve_ui_dir_with_exe(.None, .Some("/home/me/Downloads/bloodhush/bloodhush"), posix) is .None
+        assert resolve_ui_dir_with_exe(.None, .Some("/home/me/Downloads/out/bloodhush"), posix) is .None
+    }
+
+    // A program built in a checkout takes the pages of that checkout, from wherever it is started
+    provide { std.sys.MemFs } {
+        plant("ui")
+        plant("/src/bloodhush/ui")
+        std.sys.Fs.make_dir_all("/src/bloodhush/packages/lede_app/src") catch { _ => assert false }
+        std.sys.Fs.write("/src/bloodhush/packages/lede_app/src/main.blood", std.bytes.of_str("")) catch { _ => assert false }
+        assert resolve_ui_dir_with_exe(.None, .Some("/src/bloodhush/out/bloodhush"), posix) == .Some("/src/bloodhush/ui")
+        assert resolve_ui_dir_with_exe(.None, .Some("/src/bloodhush/other/bloodhush"), posix) is .None
+    }
+}
+
+test "On Windows the pages are looked for beside the program too" {
+    let windows = std.path.PathFlavor.Windows
+    // The drive letter, both kinds of slashes, a share, and the long form of a path
+    for (program, folder) in [
+        ("C:\\Program Files\\Bloodhush\\bloodhush.exe", "C:\\Program Files\\Bloodhush"),
+        ("C:/Apps\\Bloodhush/bloodhush.exe", "C:/Apps\\Bloodhush"),
+        ("\\\\server\\share\\Bloodhush\\bloodhush.exe", "\\\\server\\share\\Bloodhush"),
+        ("\\\\?\\C:\\Apps\\Bloodhush\\bloodhush.exe", "\\\\?\\C:\\Apps\\Bloodhush"),
+    ] {
+        let places = ui_places(windows, program)
+        assert places.len() == 1u64
+        assert places[0u64].dir == "$folder\\ui"
+        assert places[0u64].only_if is .None
+    }
+    let built = ui_places(windows, "C:\\src\\out\\bloodhush.exe")
+    assert built.len() == 2u64
+    assert built[0u64].dir == "C:\\src\\out\\ui"
+    assert built[1u64].dir == "C:\\src\\ui"
+    assert built[1u64].only_if == .Some("C:\\src\\packages\\lede_app\\src\\main.blood")
+    // A bare name says nothing about a place
+    assert ui_places(windows, "bloodhush.exe").len() == 0u64
+    assert ui_places(std.path.PathFlavor.Posix, "bloodhush").len() == 0u64
 }
 
 test "CLI --doctor parser handles plain/json/invalid flags and exit codes 0/1/2" {
@@ -457,6 +505,7 @@ layer ScriptShim: host_ffi.LiveShimCtrl, ShimScript {
     fn http_start(port_hint: u16) -> Option<u16> { .None }
     fn http_stop() {}
     fn http_respond(json_payload: str) -> bool { false }
+    fn tell(text: str) -> i32 { 0i32 }
     fn control_send(cmd_id: u32) -> i32 {
         state.with_mutex { mut st =>
             if st.tries_left > 0u32 {
