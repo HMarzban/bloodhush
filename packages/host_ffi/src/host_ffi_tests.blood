@@ -17,12 +17,19 @@ test "A failed download says what to do instead of a number" {
     assert !download_error_text(LEDE_ERR_IO).contains("-6")
 }
 
-test "Notices after dictating say what happened and what this system needs" {
-    assert clipboard_only_notice(core_protocol.Platform.Macos).contains("permission")
-    assert !clipboard_only_notice(core_protocol.Platform.LinuxX11).contains("permission")
-    assert copy_failed_notice(core_protocol.Platform.LinuxWayland).contains("wl-clipboard")
-    assert copy_failed_notice(core_protocol.Platform.LinuxX11).contains("xclip")
-    assert !copy_failed_notice(core_protocol.Platform.Macos).contains("Copied")
+test "Notices after dictating name the keys of this system" {
+    let codes = [LEDE_INJECT_CLIPBOARD_ONLY, LEDE_INJECT_TRIED, LEDE_INJECT_OWN_WINDOW]
+    for rc in codes {
+        let mac = inject_notice(rc, core_protocol.Platform.Macos) ?? ""
+        assert mac.contains("⌘V") && !mac.contains("Ctrl")
+        for plat in [core_protocol.Platform.Windows, core_protocol.Platform.LinuxX11, core_protocol.Platform.LinuxWayland] {
+            let other = inject_notice(rc, plat) ?? ""
+            assert other.contains("Ctrl+V") && !other.contains("⌘") && !other.contains("macOS") && !other.contains("permission")
+        }
+    }
+    assert inject_notice(LEDE_INJECT_CLIPBOARD_ONLY, core_protocol.Platform.Macos) is .Some(n) && n.contains("permission")
+    assert inject_notice(LEDE_INJECT_COPIED_ELEVATED, core_protocol.Platform.Windows) is .Some(n) && n.contains("administrator")
+    assert inject_notice(-1i32, core_protocol.Platform.LinuxX11) is .None
 }
 
 test "platform_from_id maps all 4 native platform IDs accurately" {

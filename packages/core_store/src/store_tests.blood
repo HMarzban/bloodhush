@@ -440,7 +440,7 @@ test "migrate_settings upgrades 0.1.0 fixture idempotently while preserving cust
     assert settings.profiles.len() == 0u64
 
     // First migration modifies settings and returns true.
-    let changed1 = migrate_settings(mut settings, core_protocol.Platform.Macos, false)
+    let changed1 = migrate_settings(mut settings, core_protocol.Platform.Macos)
     assert changed1
     assert settings.schema_version == core_protocol.SCHEMA_VERSION
     // Legacy clipboard_restore_ms=180 MUST be preserved!
@@ -458,23 +458,43 @@ test "migrate_settings upgrades 0.1.0 fixture idempotently while preserving cust
     assert settings.shortcuts[10u64].action_id == "dictate.flipLanguage"
 
     // Second migration is strictly idempotent (returns false, no duplicates).
-    let changed2 = migrate_settings(mut settings, core_protocol.Platform.Macos, false)
+    let changed2 = migrate_settings(mut settings, core_protocol.Platform.Macos)
     assert !changed2
     assert settings.shortcuts.len() == 11u64
     assert settings.profiles.len() == 6u64
     assert settings.ui.clipboard_restore_ms == 180u32
 
-    // Windows AltGr layout variant appends Windows-specific missing defaults without clobbering existing ones.
+    // Windows gets its own missing defaults, and what is there stays.
     let win_settings = PersistedSettings {
         schema_version: "0.1.0"
         shortcuts: []
         profiles: [core_context.default_profiles()[0u64].clone()]
     }
-    assert migrate_settings(mut win_settings, core_protocol.Platform.Windows, true)
+    assert migrate_settings(mut win_settings, core_protocol.Platform.Windows)
     assert win_settings.shortcuts.len() == 11u64
     // Existing non-empty profile list preserved (not overwritten).
     assert win_settings.profiles.len() == 1u64
-    assert !migrate_settings(mut win_settings, core_protocol.Platform.Windows, true)
+    assert !migrate_settings(mut win_settings, core_protocol.Platform.Windows)
+}
+
+test "Linux and Windows settings of 1.0.1 get keys that work there, and what a person chose stays" {
+    for plat in [core_protocol.Platform.Windows, core_protocol.Platform.LinuxX11, core_protocol.Platform.LinuxWayland] {
+        let old = PersistedSettings.defaults(plat)
+        old.key_defaults = 0u32
+        old.shortcuts[0u64].keys = ["AltRight"]
+        old.shortcuts[1u64].keys = ["F9"]
+        assert migrate_settings(mut old, plat)
+        assert old.shortcuts[0u64] == core_shortcuts.default_bindings(plat)[0u64]
+        assert old.shortcuts[1u64].keys == ["F9"]
+        // Chosen after that, it is a choice
+        old.shortcuts[0u64].keys = ["AltRight"]
+        assert !migrate_settings(mut old, plat)
+        assert old.shortcuts[0u64].keys == ["AltRight"]
+    }
+    let mac = PersistedSettings.defaults(core_protocol.Platform.Macos)
+    mac.key_defaults = 0u32
+    assert !migrate_settings(mut mac, core_protocol.Platform.Macos)
+    assert mac.shortcuts[0u64].keys == ["AltRight"]
 }
 
 /// A disk that fills up in the middle of an append: half of the bytes arrive. Everything else goes on to the real one.

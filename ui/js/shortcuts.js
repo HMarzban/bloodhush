@@ -35,7 +35,7 @@ const PLATFORM_GLYPHS = {
     ControlLeft: "Ctrl", ControlRight: "Right Ctrl",
     MetaLeft: "Super", MetaRight: "Right Super",
     ShiftLeft: "Shift", ShiftRight: "Right Shift",
-    Space: "Space", Enter: "Return", Escape: "Esc", Fn: "Fn",
+    Space: "Space", Enter: "Enter", Escape: "Esc", Fn: "Fn",
     Mouse3: "Mouse 4", Mouse4: "Mouse 5", Mouse1: "Middle Click",
   },
 };
@@ -92,16 +92,62 @@ function safeAlternativesFor(platform) {
   }
   if (platform === "windows") {
     return [
-      { keys: ["ControlLeft", "MetaLeft"], mode: "hold", displayLabel: "Ctrl + Win (Hold)" },
-      { keys: ["ControlLeft", "ShiftLeft", "Space"], mode: "chord", displayLabel: "Ctrl + Shift + Space" },
+      { keys: ["ControlRight"], mode: "hybrid", displayLabel: "Right Ctrl" },
+      { keys: ["ControlLeft", "MetaLeft"], mode: "hold", displayLabel: "Ctrl + Win" },
       { keys: ["ControlRight"], mode: "double_tap", displayLabel: "Right Ctrl × 2" },
     ];
   }
   return [
+    { keys: ["ControlRight"], mode: "hybrid", displayLabel: "Right Ctrl" },
     { keys: ["MetaLeft", "AltLeft", "Space"], mode: "chord", displayLabel: "Super + Alt + Space" },
-    { keys: ["AltRight"], mode: "hybrid", displayLabel: "Right Alt (Hybrid)" },
     { keys: ["ControlRight"], mode: "double_tap", displayLabel: "Right Ctrl × 2" },
   ];
+}
+
+/** Keys that Windows or a Linux desktop needs itself, by chord: [severity, whose, why]. As in core_shortcuts. */
+const KEYS_IN_USE = {
+  windows: {
+    "KeyL+Meta": ["blocked", "Lock screen (Win + L)", "Windows keeps this key for itself."],
+    "Alt+Ctrl+Delete": ["blocked", "Ctrl + Alt + Del", "Windows keeps this key for itself."],
+    "Alt+Tab": ["blocked", "Alt + Tab and Alt + F4", "Windows switches and closes windows with them."],
+    "Alt+F4": ["blocked", "Alt + Tab and Alt + F4", "Windows switches and closes windows with them."],
+    "Ctrl+Escape+Shift": ["blocked", "Task Manager (Ctrl + Shift + Esc)", "Windows keeps this key for itself."],
+    "KeyS+Meta+Shift": ["warning", "Screenshot (Win + Shift + S)", "Windows takes a picture of the screen with it."],
+    Meta: ["warning", "Start menu (Win)", "This key alone opens the Start menu."],
+    "Meta+*": ["warning", "Shortcuts of Windows", "Windows uses the Win key with most other keys: Win + H dictates, Win + Space changes the keyboard."],
+  },
+  linux: {
+    "KeyL+Meta": ["blocked", "Lock screen (Super + L)", "The desktop keeps this key for itself."],
+    "Alt+Ctrl+Delete": ["blocked", "Log out (Ctrl + Alt + Del)", "The desktop keeps this key for itself."],
+    "Alt+Tab": ["blocked", "Alt + Tab and Alt + F4", "The desktop switches and closes windows with them."],
+    "Alt+F4": ["blocked", "Alt + Tab and Alt + F4", "The desktop switches and closes windows with them."],
+    "Alt+F2": ["warning", "Run a command (Alt + F2)", "GNOME and KDE use it."],
+    "Alt+Ctrl+KeyT": ["warning", "Open a terminal (Ctrl + Alt + T)", "Many desktops use it."],
+    "Meta+Shift+Space": ["warning", "Change the keyboard (Super + Shift + Space)", "GNOME uses it."],
+    "KeyS+Meta+Shift": ["warning", "Pictures and films of the screen", "KDE uses Super + Shift with S and R."],
+    "KeyR+Meta+Shift": ["warning", "Pictures and films of the screen", "KDE uses Super + Shift with S and R."],
+    Meta: ["warning", "Overview (Super)", "This key alone opens the overview or the menu."],
+    "Meta+*": ["warning", "Shortcuts of the desktop", "Desktops use the Super key with most other keys: Super + Space changes the keyboard."],
+  },
+};
+
+function keyInUse(keys, sig, platform) {
+  const table = KEYS_IN_USE[platform === "windows" ? "windows" : "linux"];
+  const parts = sig.split("+");
+  const two = parts.length === 2;
+  if (table[sig]) return table[sig];
+  if (two && parts.includes("Meta") && !parts.some((k) => ["Alt", "Ctrl", "Shift"].includes(k))) return table["Meta+*"];
+  if (keys.includes("AltRight")) {
+    return ["warning", "Right Alt (AltGr)", "On many keyboard layouts this key types characters such as @ and €."];
+  }
+  if (sig === "Ctrl+Space") {
+    return ["warning", "Ctrl + Space", "Code editors complete words with it, and some input methods switch with it."];
+  }
+  if (sig === "Alt+Space") return ["warning", "Alt + Space", "It opens the menu of the window, or a launcher."];
+  if (two && parts.includes("Ctrl") && parts.some((k) => /^(Key|Digit)/.test(k))) {
+    return ["warning", "Shortcuts of your apps", "Most apps use Ctrl with letters, such as Ctrl + C."];
+  }
+  return null;
 }
 
 /**
@@ -129,38 +175,14 @@ export function checkShortcutConflict(keys, mode = "chord", platform = "macos") 
     if (single === "Fn") {
       return { severity: "warning", conflictWith: "macOS Globe / Dictation", reason: "Disable macOS built-in Dictation on Globe key in Keyboard Settings to avoid overlap.", suggestedAlternatives: alts };
     }
-  } else if (platform === "windows") {
-    if (sig === "Alt+Ctrl+Delete" || sig === "KeyL+Meta" || sig === "Alt+Tab") {
-      return { severity: "blocked", conflictWith: "Windows Reserved Shortcut", reason: "Cannot be intercepted by user-mode hooks on Windows.", suggestedAlternatives: alts };
-    }
-    if (sig === "KeyH+Meta") {
-      return { severity: "warning", conflictWith: "Windows Voice Typing (Win + H)", reason: "Conflicts with built-in Windows dictation overlay.", suggestedAlternatives: alts };
-    }
-    if (sig === "Meta+Space") {
-      return { severity: "warning", conflictWith: "Windows Input Language (Win + Space)", reason: "Switches keyboard layouts on multilingual systems.", suggestedAlternatives: alts };
-    }
-    if (sig === "Alt+Space") {
-      return { severity: "warning", conflictWith: "Window Menu / PowerToys Run", reason: "Opens native window menu or PowerToys Run launcher.", suggestedAlternatives: alts };
-    }
-    if (single === "AltRight") {
-      return { severity: "warning", conflictWith: "AltGr International Layouts", reason: "On European/RTL layouts Right Alt acts as AltGr. Switch to Ctrl+Win if you type accented chars.", suggestedAlternatives: alts };
-    }
   } else {
-    if (sig === "Alt+F4" || sig === "Alt+Tab") {
-      return { severity: "blocked", conflictWith: "Desktop Window Manager", reason: "Reserved by GNOME/KDE/Wayland compositors.", suggestedAlternatives: alts };
-    }
-    if (sig === "Meta+Space" || sig === "Alt+F2" || sig === "Alt+Ctrl+KeyT" || sig === "Alt+Space") {
-      return { severity: "warning", conflictWith: "Linux Desktop / Terminal Shortcut", reason: "Commonly bound by GNOME, KDE Plasma, or window manager launchers.", suggestedAlternatives: alts };
-    }
-  }
-
-  if (sig === "Ctrl+Space") {
-    return { severity: "warning", conflictWith: "IDE Autocomplete (Ctrl + Space)", reason: "Commonly used by VS Code, JetBrains, and terminals.", suggestedAlternatives: alts };
+    const [severity, conflictWith, reason] = keyInUse(keys, sig, platform) || [];
+    if (severity) return { severity, conflictWith, reason, suggestedAlternatives: alts };
   }
 
   return {
     severity: "clean",
-    reason: `Verified clean on ${platformLabel(platform)} — zero OS or common IDE conflicts.`,
+    reason: `No conflict known on ${platformLabel(platform)}.`,
     suggestedAlternatives: [],
   };
 }

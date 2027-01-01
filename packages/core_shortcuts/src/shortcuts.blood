@@ -549,7 +549,7 @@ priv fn has_shift(keys: [str]) -> bool {
     keys_contains(keys, "ShiftLeft") || keys_contains(keys, "ShiftRight")
 }
 
-priv fn safe_suggestions(platform: core_protocol.Platform, has_altgr_layout: bool) -> Vec<core_protocol.SuggestedBinding> {
+priv fn safe_suggestions(platform: core_protocol.Platform) -> Vec<core_protocol.SuggestedBinding> {
     match platform {
         core_protocol.Platform.Macos => [
             core_protocol.SuggestedBinding {
@@ -568,126 +568,91 @@ priv fn safe_suggestions(platform: core_protocol.Platform, has_altgr_layout: boo
                 mode: core_protocol.TriggerMode.DoubleTap
             },
         ]
-        core_protocol.Platform.Windows => {
-            if has_altgr_layout {
-                [
-                    core_protocol.SuggestedBinding {
-                        keys: ["ControlLeft", "MetaLeft"]
-                        display_label: "Ctrl + Win"
-                        mode: core_protocol.TriggerMode.Hold
-                    },
-                    core_protocol.SuggestedBinding {
-                        keys: ["ControlRight"]
-                        display_label: "Right Ctrl × 2"
-                        mode: core_protocol.TriggerMode.DoubleTap
-                    },
-                    core_protocol.SuggestedBinding {
-                        keys: ["AltLeft", "ShiftLeft", "Space"]
-                        display_label: "Alt + Shift + Space"
-                        mode: core_protocol.TriggerMode.Chord
-                    },
-                ]
-            } else {
-                [
-                    core_protocol.SuggestedBinding {
-                        keys: ["AltRight"]
-                        display_label: "Right Alt"
-                        mode: core_protocol.TriggerMode.Hybrid
-                    },
-                    core_protocol.SuggestedBinding {
-                        keys: ["ControlLeft", "MetaLeft"]
-                        display_label: "Ctrl + Win"
-                        mode: core_protocol.TriggerMode.Hold
-                    },
-                    core_protocol.SuggestedBinding {
-                        keys: ["ControlRight"]
-                        display_label: "Right Ctrl × 2"
-                        mode: core_protocol.TriggerMode.DoubleTap
-                    },
-                ]
-            }
-        }
-        core_protocol.Platform.LinuxX11 => {
-            if has_altgr_layout {
-                [
-                    core_protocol.SuggestedBinding {
-                        keys: ["MetaLeft", "AltLeft", "Space"]
-                        display_label: "Super + Alt + Space"
-                        mode: core_protocol.TriggerMode.Chord
-                    },
-                    core_protocol.SuggestedBinding {
-                        keys: ["ControlRight"]
-                        display_label: "Right Ctrl × 2"
-                        mode: core_protocol.TriggerMode.DoubleTap
-                    },
-                ]
-            } else {
-                [
-                    core_protocol.SuggestedBinding {
-                        keys: ["AltRight"]
-                        display_label: "Right Alt"
-                        mode: core_protocol.TriggerMode.Hybrid
-                    },
-                    core_protocol.SuggestedBinding {
-                        keys: ["MetaLeft", "AltLeft", "Space"]
-                        display_label: "Super + Alt + Space"
-                        mode: core_protocol.TriggerMode.Chord
-                    },
-                ]
-            }
-        }
-        core_protocol.Platform.LinuxWayland => [
+        core_protocol.Platform.Windows => [
+            core_protocol.SuggestedBinding {
+                keys: ["ControlRight"]
+                display_label: "Right Ctrl"
+                mode: core_protocol.TriggerMode.Hybrid
+            },
+            core_protocol.SuggestedBinding {
+                keys: ["ControlLeft", "MetaLeft"]
+                display_label: "Ctrl + Win"
+                mode: core_protocol.TriggerMode.Hold
+            },
+            core_protocol.SuggestedBinding {
+                keys: ["ControlRight"]
+                display_label: "Right Ctrl × 2"
+                mode: core_protocol.TriggerMode.DoubleTap
+            },
+        ]
+        core_protocol.Platform.LinuxX11 | core_protocol.Platform.LinuxWayland => [
+            core_protocol.SuggestedBinding {
+                keys: ["ControlRight"]
+                display_label: "Right Ctrl"
+                mode: core_protocol.TriggerMode.Hybrid
+            },
             core_protocol.SuggestedBinding {
                 keys: ["MetaLeft", "AltLeft", "Space"]
-                display_label: "Super + Alt + Space (Portal)"
+                display_label: "Super + Alt + Space"
                 mode: core_protocol.TriggerMode.Chord
             },
             core_protocol.SuggestedBinding {
-                keys: ["MetaLeft", "ShiftLeft", "KeyD"]
-                display_label: "Super + Shift + D (Portal)"
-                mode: core_protocol.TriggerMode.Toggle
+                keys: ["ControlRight"]
+                display_label: "Right Ctrl × 2"
+                mode: core_protocol.TriggerMode.DoubleTap
             },
         ]
     }
 }
 
-priv fn blocked_report(
-    platform: core_protocol.Platform,
-    has_altgr_layout: bool,
-    with: str,
-    reason: str,
-) -> core_protocol.ConflictReport {
+priv fn blocked_report(platform: core_protocol.Platform, with: str, reason: str) -> core_protocol.ConflictReport {
     core_protocol.ConflictReport {
         severity: core_protocol.ConflictSeverity.Blocked
         conflict_with: .Some(with.clone())
         reason: .Some(reason.clone())
-        suggested_alternatives: safe_suggestions(platform, has_altgr_layout)
+        suggested_alternatives: safe_suggestions(platform)
     }
 }
 
-priv fn warning_report(
-    platform: core_protocol.Platform,
-    has_altgr_layout: bool,
-    with: str,
-    reason: str,
-) -> core_protocol.ConflictReport {
+priv fn warning_report(platform: core_protocol.Platform, with: str, reason: str) -> core_protocol.ConflictReport {
     core_protocol.ConflictReport {
         severity: core_protocol.ConflictSeverity.Warning
         conflict_with: .Some(with.clone())
         reason: .Some(reason.clone())
-        suggested_alternatives: safe_suggestions(platform, has_altgr_layout)
+        suggested_alternatives: safe_suggestions(platform)
     }
+}
+
+priv fn is_letter_or_digit(code: str) -> bool {
+    code.starts_with("Key") || code.starts_with("Digit")
+}
+
+/// What Windows and Linux have in common: the keys of the apps themselves.
+priv fn app_conflict(platform: core_protocol.Platform, keys: [str]) -> Option<core_protocol.ConflictReport> {
+    let ctrl = has_ctrl(keys)
+    let alt = has_alt(keys)
+    if keys_contains(keys, "AltRight") {
+        return .Some(warning_report(platform, "Right Alt (AltGr)", "On many keyboard layouts this key types characters such as @ and €."))
+    }
+    if keys.len == 2u64 && ctrl && keys_contains(keys, "Space") {
+        return .Some(warning_report(platform, "Ctrl + Space", "Code editors complete words with it, and some input methods switch with it."))
+    }
+    if keys.len == 2u64 && alt && keys_contains(keys, "Space") {
+        return .Some(warning_report(platform, "Alt + Space", "It opens the menu of the window, or a launcher."))
+    }
+    if keys.len == 2u64 && ctrl && (is_letter_or_digit(keys[0u64]) || is_letter_or_digit(keys[1u64])) {
+        return .Some(warning_report(platform, "Shortcuts of your apps", "Most apps use Ctrl with letters, such as Ctrl + C."))
+    }
+    .None
 }
 
 /// Inspect a candidate key combination on `platform` and report blocked/warning/clean conflicts.
 pub fn check_conflict(
     platform: core_protocol.Platform,
     keys: [str],
-    mode: core_protocol.TriggerMode,
-    has_altgr_layout: bool,
 ) -> core_protocol.ConflictReport {
     if keys.len == 0u64 {
-        return blocked_report(platform, has_altgr_layout, "Empty shortcut", "Bind at least one physical key.")
+        return blocked_report(platform, "Empty shortcut", "Bind at least one physical key.")
     }
 
     let meta = has_meta(keys)
@@ -698,91 +663,79 @@ pub fn check_conflict(
     match platform {
         core_protocol.Platform.Macos => {
             if meta && keys_contains(keys, "Tab") && !ctrl && !alt {
-                return blocked_report(platform, false, "macOS App Switcher (⌘+Tab)", "Reserved by WindowServer and cannot be overridden.")
+                return blocked_report(platform, "macOS App Switcher (⌘+Tab)", "Reserved by WindowServer and cannot be overridden.")
             }
             if meta && keys_contains(keys, "KeyQ") && !ctrl && !alt && !shift {
-                return blocked_report(platform, false, "macOS Quit Application (⌘+Q)", "Reserved for quitting the focused application.")
+                return blocked_report(platform, "macOS Quit Application (⌘+Q)", "Reserved for quitting the focused application.")
             }
             if meta && keys_contains(keys, "KeyH") && !ctrl && !alt && !shift {
-                return blocked_report(platform, false, "macOS Hide Application (⌘+H)", "Reserved by AppKit for hiding windows.")
+                return blocked_report(platform, "macOS Hide Application (⌘+H)", "Reserved by AppKit for hiding windows.")
             }
             if meta && keys_contains(keys, "Space") && !ctrl && !alt && !shift {
-                return warning_report(platform, false, "macOS Spotlight (⌘+Space)", "Conflicts with Spotlight search unless remapped in System Settings.")
+                return warning_report(platform, "macOS Spotlight (⌘+Space)", "Conflicts with Spotlight search unless remapped in System Settings.")
             }
             if ctrl && keys_contains(keys, "Space") && !meta && !alt && !shift {
-                return warning_report(platform, false, "macOS Input Source Switch (⌃+Space)", "Conflicts with keyboard layout switching (especially bilingual/RTL setups).")
+                return warning_report(platform, "macOS Input Source Switch (⌃+Space)", "Conflicts with keyboard layout switching (especially bilingual/RTL setups).")
             }
             if keys.len == 1u64 && keys[0u64] == "Fn" {
-                return warning_report(platform, false, "macOS Dictation / Emoji Picker (Fn/Globe)", "Disable Globe key Emoji/Dictation in System Settings -> Keyboard to avoid double triggers.")
+                return warning_report(platform, "macOS Dictation / Emoji Picker (Fn/Globe)", "Disable Globe key Emoji/Dictation in System Settings -> Keyboard to avoid double triggers.")
             }
         }
 
         core_protocol.Platform.Windows => {
             if meta && keys_contains(keys, "KeyL") && !ctrl && !alt && !shift {
-                return blocked_report(platform, has_altgr_layout, "Windows Lock Screen (Win+L)", "Kernel-reserved by Winlogon and cannot be intercepted.")
+                return blocked_report(platform, "Lock screen (Win + L)", "Windows keeps this key for itself.")
             }
             if ctrl && alt && keys_contains(keys, "Delete") {
-                return blocked_report(platform, has_altgr_layout, "Windows Secure Attention Sequence (Ctrl+Alt+Del)", "Kernel-reserved by Windows security subsystem.")
+                return blocked_report(platform, "Ctrl + Alt + Del", "Windows keeps this key for itself.")
             }
-            if alt && keys_contains(keys, "Tab") && !ctrl && !meta {
-                return blocked_report(platform, has_altgr_layout, "Windows Task Switcher (Alt+Tab)", "Reserved by Explorer shell.")
+            if alt && !ctrl && !meta && (keys_contains(keys, "Tab") || keys_contains(keys, "F4")) {
+                return blocked_report(platform, "Alt + Tab and Alt + F4", "Windows switches and closes windows with them.")
             }
-            if meta && keys_contains(keys, "KeyH") && !ctrl && !alt && !shift {
-                return warning_report(platform, has_altgr_layout, "Windows Voice Typing (Win+H)", "Conflicts with built-in Windows Voice Typing overlay.")
+            if ctrl && shift && keys_contains(keys, "Escape") {
+                return blocked_report(platform, "Task Manager (Ctrl + Shift + Esc)", "Windows keeps this key for itself.")
             }
-            if meta && keys_contains(keys, "Space") && !ctrl && !alt && !shift {
-                return warning_report(platform, has_altgr_layout, "Windows Input Language (Win+Space)", "Conflicts with keyboard layout switching.")
+            if meta && shift && keys_contains(keys, "KeyS") {
+                return warning_report(platform, "Screenshot (Win + Shift + S)", "Windows takes a picture of the screen with it.")
             }
-            if alt && keys_contains(keys, "Space") && !ctrl && !meta && !shift {
-                return warning_report(platform, has_altgr_layout, "Window System Menu / PowerToys Run (Alt+Space)", "Commonly claimed by Win32 system menus and launchers.")
+            if meta && keys.len == 1u64 {
+                return warning_report(platform, "Start menu (Win)", "This key alone opens the Start menu.")
             }
-            if ctrl && keys_contains(keys, "Space") && !alt && !meta && !shift {
-                return warning_report(platform, has_altgr_layout, "IDE IntelliSense (Ctrl+Space)", "Conflicts with VS Code and JetBrains autocomplete.")
+            if meta && keys.len == 2u64 && !ctrl && !alt && !shift {
+                return warning_report(platform, "Shortcuts of Windows", "Windows uses the Win key with most other keys: Win + H dictates, Win + Space changes the keyboard.")
             }
-            if has_altgr_layout && keys_contains(keys, "AltRight") {
-                return warning_report(platform, has_altgr_layout, "AltGr Keyboard Layout (Right Alt)", "Active layout uses Right Alt as AltGr (Ctrl+Alt) for accented/RTL characters; prefer Ctrl+Win.")
-            }
+            if app_conflict(platform, keys) is .Some(report) { return report }
         }
 
-        core_protocol.Platform.LinuxX11 => {
-            if alt && keys_contains(keys, "Tab") && !ctrl && !meta {
-                return blocked_report(platform, has_altgr_layout, "Window Switcher (Alt+Tab)", "Reserved by the window manager.")
+        core_protocol.Platform.LinuxX11 | core_protocol.Platform.LinuxWayland => {
+            if meta && keys_contains(keys, "KeyL") && !ctrl && !alt && !shift {
+                return blocked_report(platform, "Lock screen (Super + L)", "The desktop keeps this key for itself.")
             }
             if ctrl && alt && keys_contains(keys, "Delete") {
-                return blocked_report(platform, has_altgr_layout, "Session Logout / Reboot (Ctrl+Alt+Del)", "Reserved by desktop session manager.")
+                return blocked_report(platform, "Log out (Ctrl + Alt + Del)", "The desktop keeps this key for itself.")
             }
-            if meta && keys_contains(keys, "Space") && !ctrl && !alt && !shift {
-                return warning_report(platform, has_altgr_layout, "GNOME/KDE Input Source (Super+Space)", "Conflicts with desktop keyboard layout switching.")
+            if alt && !ctrl && !meta && (keys_contains(keys, "Tab") || keys_contains(keys, "F4")) {
+                return blocked_report(platform, "Alt + Tab and Alt + F4", "The desktop switches and closes windows with them.")
             }
             if alt && keys_contains(keys, "F2") && !ctrl && !meta && !shift {
-                return warning_report(platform, has_altgr_layout, "Desktop Run Dialog (Alt+F2)", "Reserved by GNOME Shell / KRunner.")
+                return warning_report(platform, "Run a command (Alt + F2)", "GNOME and KDE use it.")
             }
             if ctrl && alt && keys_contains(keys, "KeyT") && !meta && !shift {
-                return warning_report(platform, has_altgr_layout, "Open Terminal (Ctrl+Alt+T)", "Default Ubuntu/GNOME terminal shortcut.")
+                return warning_report(platform, "Open a terminal (Ctrl + Alt + T)", "Many desktops use it.")
             }
-            if has_altgr_layout && keys_contains(keys, "AltRight") {
-                return warning_report(platform, has_altgr_layout, "AltGr Level-3 Shift (Right Alt)", "Active layout uses Right Alt as ISO_Level3_Shift; prefer Super+Alt+Space.")
+            if meta && shift && keys.len == 3u64 && keys_contains(keys, "Space") {
+                return warning_report(platform, "Change the keyboard (Super + Shift + Space)", "GNOME uses it.")
             }
-        }
-
-        core_protocol.Platform.LinuxWayland => {
-            if alt && keys_contains(keys, "Tab") && !ctrl && !meta {
-                return blocked_report(platform, has_altgr_layout, "Compositor Window Switcher (Alt+Tab)", "Reserved by Wayland compositor.")
+            if meta && shift && keys.len == 3u64 && (keys_contains(keys, "KeyS") || keys_contains(keys, "KeyR")) {
+                return warning_report(platform, "Pictures and films of the screen", "KDE uses Super + Shift with S and R.")
             }
-            if mode is core_protocol.TriggerMode.DoubleTap || (keys.len == 1u64 && is_modifier_key(keys[0u64])) {
-                return warning_report(
-                    platform,
-                    has_altgr_layout,
-                    "Wayland GlobalShortcuts Portal",
-                    "Wayland blocks raw single-modifier sniffing; bind a chord via xdg-desktop-portal GlobalShortcuts or map `bloodhush --trigger` in your compositor.",
-                )
+            if meta && keys.len == 1u64 {
+                return warning_report(platform, "Overview (Super)", "This key alone opens the overview or the menu.")
             }
-            return warning_report(
-                platform,
-                has_altgr_layout,
-                "Wayland GlobalShortcuts Portal",
-                "Managed through org.freedesktop.portal.GlobalShortcuts — confirm the final binding in your desktop portal dialog.",
-            )
+            if meta && keys.len == 2u64 && !ctrl && !alt && !shift {
+                return warning_report(platform, "Shortcuts of the desktop", "Desktops use the Super key with most other keys: Super + Space changes the keyboard.")
+            }
+            if app_conflict(platform, keys) is .Some(report) { return report }
         }
     }
 
@@ -798,10 +751,9 @@ pub fn check_conflict(
 // All 11 Default Per-Action Bindings (per ui-ux-spec.md §3.4 + v1.0 flipLanguage)
 // -----------------------------------------------------------------------------
 
-pub fn default_bindings(
-    platform: core_protocol.Platform,
-    has_altgr_layout: bool,
-) -> Vec<core_protocol.KeyBinding> {
+/// Windows and Linux start with the right Ctrl key: one key, next to the right hand, that types nothing by itself. Not the
+/// right Alt as on a Mac: on most layouts besides the US one it is AltGr and types characters, and a tap of Alt opens menus.
+pub fn default_bindings(platform: core_protocol.Platform) -> Vec<core_protocol.KeyBinding> {
     match platform {
         core_protocol.Platform.Macos => [
             core_protocol.KeyBinding {
@@ -872,177 +824,145 @@ pub fn default_bindings(
             },
         ]
 
-        core_protocol.Platform.Windows => {
-            let primary = if has_altgr_layout {
-                core_protocol.KeyBinding {
-                    action_id: "dictate.primary"
-                    mode: core_protocol.TriggerMode.Hold
-                    keys: ["ControlLeft", "MetaLeft"]
-                    display_label: "Ctrl + Win"
-                }
-            } else {
-                core_protocol.KeyBinding {
-                    action_id: "dictate.primary"
-                    mode: core_protocol.TriggerMode.Hybrid
-                    keys: ["AltRight"]
-                    display_label: "Right Alt"
-                }
-            }
-            [
-                primary,
-                core_protocol.KeyBinding {
-                    action_id: "dictate.toggle"
-                    mode: core_protocol.TriggerMode.Toggle
-                    keys: ["AltLeft", "ShiftLeft", "KeyD"]
-                    display_label: "Alt + Shift + D"
-                },
-                core_protocol.KeyBinding {
-                    action_id: "dictate.command"
-                    mode: core_protocol.TriggerMode.Chord
-                    keys: ["AltLeft", "ShiftLeft", "Space"]
-                    display_label: "Alt + Shift + Space"
-                },
-                core_protocol.KeyBinding {
-                    action_id: "dictate.send"
-                    mode: core_protocol.TriggerMode.Chord
-                    keys: ["Enter"]
-                    display_label: "Enter"
-                },
-                core_protocol.KeyBinding {
-                    action_id: "dictate.cancel"
-                    mode: core_protocol.TriggerMode.Chord
-                    keys: ["Escape"]
-                    display_label: "Esc"
-                },
-                core_protocol.KeyBinding {
-                    action_id: "profile.switcher"
-                    mode: core_protocol.TriggerMode.Chord
-                    keys: ["AltLeft", "KeyM"]
-                    display_label: "Alt + M"
-                },
-                core_protocol.KeyBinding {
-                    action_id: "ui.cycle_preset"
-                    mode: core_protocol.TriggerMode.Chord
-                    keys: ["AltLeft", "ShiftLeft", "KeyU"]
-                    display_label: "Alt + Shift + U"
-                },
-                core_protocol.KeyBinding {
-                    action_id: "history.paste_last"
-                    mode: core_protocol.TriggerMode.Chord
-                    keys: ["AltLeft", "ShiftLeft", "KeyV"]
-                    display_label: "Alt + Shift + V"
-                },
-                core_protocol.KeyBinding {
-                    action_id: "meeting.toggle"
-                    mode: core_protocol.TriggerMode.Chord
-                    keys: ["AltLeft", "ShiftLeft", "KeyR"]
-                    display_label: "Alt + Shift + R"
-                },
-                core_protocol.KeyBinding {
-                    action_id: "studio.toggle"
-                    mode: core_protocol.TriggerMode.Chord
-                    keys: ["AltLeft", "ShiftLeft", "KeyS"]
-                    display_label: "Alt + Shift + S"
-                },
-                core_protocol.KeyBinding {
-                    action_id: "dictate.flipLanguage"
-                    mode: core_protocol.TriggerMode.Chord
-                    keys: ["AltLeft", "ShiftLeft", "KeyL"]
-                    display_label: "Alt + Shift + L"
-                },
-            ]
-        }
+        // Alt with Space opens the menu of the window, and Alt with one letter a menu of the app
+        core_protocol.Platform.Windows => [
+            core_protocol.KeyBinding {
+                action_id: "dictate.primary"
+                mode: core_protocol.TriggerMode.Hybrid
+                keys: ["ControlRight"]
+                display_label: "Right Ctrl"
+            },
+            core_protocol.KeyBinding {
+                action_id: "dictate.toggle"
+                mode: core_protocol.TriggerMode.Toggle
+                keys: ["AltLeft", "ShiftLeft", "KeyD"]
+                display_label: "Alt + Shift + D"
+            },
+            core_protocol.KeyBinding {
+                action_id: "dictate.command"
+                mode: core_protocol.TriggerMode.Chord
+                keys: ["AltLeft", "ShiftLeft", "KeyE"]
+                display_label: "Alt + Shift + E"
+            },
+            core_protocol.KeyBinding {
+                action_id: "dictate.send"
+                mode: core_protocol.TriggerMode.Chord
+                keys: ["Enter"]
+                display_label: "Enter"
+            },
+            core_protocol.KeyBinding {
+                action_id: "dictate.cancel"
+                mode: core_protocol.TriggerMode.Chord
+                keys: ["Escape"]
+                display_label: "Esc"
+            },
+            core_protocol.KeyBinding {
+                action_id: "profile.switcher"
+                mode: core_protocol.TriggerMode.Chord
+                keys: ["AltLeft", "ShiftLeft", "KeyM"]
+                display_label: "Alt + Shift + M"
+            },
+            core_protocol.KeyBinding {
+                action_id: "ui.cycle_preset"
+                mode: core_protocol.TriggerMode.Chord
+                keys: ["AltLeft", "ShiftLeft", "KeyU"]
+                display_label: "Alt + Shift + U"
+            },
+            core_protocol.KeyBinding {
+                action_id: "history.paste_last"
+                mode: core_protocol.TriggerMode.Chord
+                keys: ["AltLeft", "ShiftLeft", "KeyV"]
+                display_label: "Alt + Shift + V"
+            },
+            core_protocol.KeyBinding {
+                action_id: "meeting.toggle"
+                mode: core_protocol.TriggerMode.Chord
+                keys: ["AltLeft", "ShiftLeft", "KeyR"]
+                display_label: "Alt + Shift + R"
+            },
+            core_protocol.KeyBinding {
+                action_id: "studio.toggle"
+                mode: core_protocol.TriggerMode.Chord
+                keys: ["AltLeft", "ShiftLeft", "KeyS"]
+                display_label: "Alt + Shift + S"
+            },
+            core_protocol.KeyBinding {
+                action_id: "dictate.flipLanguage"
+                mode: core_protocol.TriggerMode.Chord
+                keys: ["AltLeft", "ShiftLeft", "KeyL"]
+                display_label: "Alt + Shift + L"
+            },
+        ]
 
-        core_protocol.Platform.LinuxX11 | core_protocol.Platform.LinuxWayland => {
-            let is_wayland = platform is core_protocol.Platform.LinuxWayland
-            let primary = if is_wayland || has_altgr_layout {
-                core_protocol.KeyBinding {
-                    action_id: "dictate.primary"
-                    mode: core_protocol.TriggerMode.Chord
-                    keys: ["MetaLeft", "AltLeft", "Space"]
-                    display_label: "Super + Alt + Space"
-                    portal_managed: is_wayland
-                }
-            } else {
-                core_protocol.KeyBinding {
-                    action_id: "dictate.primary"
-                    mode: core_protocol.TriggerMode.Hybrid
-                    keys: ["AltRight"]
-                    display_label: "Right Alt"
-                    portal_managed: false
-                }
-            }
-            [
-                primary,
-                core_protocol.KeyBinding {
-                    action_id: "dictate.toggle"
-                    mode: core_protocol.TriggerMode.Toggle
-                    keys: ["MetaLeft", "ShiftLeft", "KeyD"]
-                    display_label: "Super + Shift + D"
-                    portal_managed: is_wayland
-                },
-                core_protocol.KeyBinding {
-                    action_id: "dictate.command"
-                    mode: core_protocol.TriggerMode.Chord
-                    keys: ["MetaLeft", "ShiftLeft", "Space"]
-                    display_label: "Super + Shift + Space"
-                    portal_managed: is_wayland
-                },
-                core_protocol.KeyBinding {
-                    action_id: "dictate.send"
-                    mode: core_protocol.TriggerMode.Chord
-                    keys: ["Enter"]
-                    display_label: "Return"
-                },
-                core_protocol.KeyBinding {
-                    action_id: "dictate.cancel"
-                    mode: core_protocol.TriggerMode.Chord
-                    keys: ["Escape"]
-                    display_label: "Esc"
-                },
-                core_protocol.KeyBinding {
-                    action_id: "profile.switcher"
-                    mode: core_protocol.TriggerMode.Chord
-                    keys: ["MetaLeft", "AltLeft", "KeyM"]
-                    display_label: "Super + Alt + M"
-                    portal_managed: is_wayland
-                },
-                core_protocol.KeyBinding {
-                    action_id: "ui.cycle_preset"
-                    mode: core_protocol.TriggerMode.Chord
-                    keys: ["MetaLeft", "ShiftLeft", "KeyU"]
-                    display_label: "Super + Shift + U"
-                    portal_managed: is_wayland
-                },
-                core_protocol.KeyBinding {
-                    action_id: "history.paste_last"
-                    mode: core_protocol.TriggerMode.Chord
-                    keys: ["MetaLeft", "ShiftLeft", "KeyV"]
-                    display_label: "Super + Shift + V"
-                    portal_managed: is_wayland
-                },
-                core_protocol.KeyBinding {
-                    action_id: "meeting.toggle"
-                    mode: core_protocol.TriggerMode.Chord
-                    keys: ["MetaLeft", "ShiftLeft", "KeyR"]
-                    display_label: "Super + Shift + R"
-                    portal_managed: is_wayland
-                },
-                core_protocol.KeyBinding {
-                    action_id: "studio.toggle"
-                    mode: core_protocol.TriggerMode.Chord
-                    keys: ["MetaLeft", "ShiftLeft", "KeyS"]
-                    display_label: "Super + Shift + S"
-                    portal_managed: is_wayland
-                },
-                core_protocol.KeyBinding {
-                    action_id: "dictate.flipLanguage"
-                    mode: core_protocol.TriggerMode.Chord
-                    keys: ["MetaLeft", "ShiftLeft", "KeyL"]
-                    display_label: "Super + Shift + L"
-                    portal_managed: is_wayland
-                },
-            ]
-        }
+        // Where the desktop hears the key itself (Wayland), its own key counts and not this list.
+        // GNOME has Super + Shift + Space, KDE Super + Shift with S and R
+        core_protocol.Platform.LinuxX11 | core_protocol.Platform.LinuxWayland => [
+            core_protocol.KeyBinding {
+                action_id: "dictate.primary"
+                mode: core_protocol.TriggerMode.Hybrid
+                keys: ["ControlRight"]
+                display_label: "Right Ctrl"
+            },
+            core_protocol.KeyBinding {
+                action_id: "dictate.toggle"
+                mode: core_protocol.TriggerMode.Toggle
+                keys: ["MetaLeft", "ShiftLeft", "KeyD"]
+                display_label: "Super + Shift + D"
+            },
+            core_protocol.KeyBinding {
+                action_id: "dictate.command"
+                mode: core_protocol.TriggerMode.Chord
+                keys: ["MetaLeft", "AltLeft", "Space"]
+                display_label: "Super + Alt + Space"
+            },
+            core_protocol.KeyBinding {
+                action_id: "dictate.send"
+                mode: core_protocol.TriggerMode.Chord
+                keys: ["Enter"]
+                display_label: "Enter"
+            },
+            core_protocol.KeyBinding {
+                action_id: "dictate.cancel"
+                mode: core_protocol.TriggerMode.Chord
+                keys: ["Escape"]
+                display_label: "Esc"
+            },
+            core_protocol.KeyBinding {
+                action_id: "profile.switcher"
+                mode: core_protocol.TriggerMode.Chord
+                keys: ["MetaLeft", "AltLeft", "KeyM"]
+                display_label: "Super + Alt + M"
+            },
+            core_protocol.KeyBinding {
+                action_id: "ui.cycle_preset"
+                mode: core_protocol.TriggerMode.Chord
+                keys: ["MetaLeft", "ShiftLeft", "KeyU"]
+                display_label: "Super + Shift + U"
+            },
+            core_protocol.KeyBinding {
+                action_id: "history.paste_last"
+                mode: core_protocol.TriggerMode.Chord
+                keys: ["MetaLeft", "ShiftLeft", "KeyV"]
+                display_label: "Super + Shift + V"
+            },
+            core_protocol.KeyBinding {
+                action_id: "meeting.toggle"
+                mode: core_protocol.TriggerMode.Chord
+                keys: ["MetaLeft", "ShiftLeft", "KeyM"]
+                display_label: "Super + Shift + M"
+            },
+            core_protocol.KeyBinding {
+                action_id: "studio.toggle"
+                mode: core_protocol.TriggerMode.Chord
+                keys: ["MetaLeft", "ShiftLeft", "KeyB"]
+                display_label: "Super + Shift + B"
+            },
+            core_protocol.KeyBinding {
+                action_id: "dictate.flipLanguage"
+                mode: core_protocol.TriggerMode.Chord
+                keys: ["MetaLeft", "ShiftLeft", "KeyL"]
+                display_label: "Super + Shift + L"
+            },
+        ]
     }
 }

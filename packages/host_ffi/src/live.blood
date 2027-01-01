@@ -129,25 +129,31 @@ pub fn download_error_text(code: i32) -> str {
     }
 }
 
-/// The text reached the clipboard but not the cursor: how it gets there on this system.
-pub fn clipboard_only_notice(plat: core_protocol.Platform) -> str {
-    match plat {
-        core_protocol.Platform.Macos => "Copied, press ⌘V. To paste by itself, Bloodhush needs a permission: see Settings."
-        _ => "Copied to clipboard — press Ctrl+V where you want the text"
+/// What the host says about pasting, in the words of this system. `.None`: the text is at the cursor, or nowhere.
+pub fn inject_notice(rc: i32, plat: core_protocol.Platform) -> Option<str> {
+    let is_mac = plat is core_protocol.Platform.Macos
+    match rc {
+        LEDE_INJECT_SECURE_INPUT => .Some("Secure Input · Copied")
+        LEDE_INJECT_CLIPBOARD_ONLY => .Some(if is_mac {
+            "Copied, press ⌘V. To paste by itself, Bloodhush needs a permission: see Settings."
+        } else {
+            COPIED_PRESS_CTRL_V
+        })
+        // macOS 27.3 with "Choose Apps": the app in front has not said yes. macOS asks now, unless that app is not on the list
+        LEDE_INJECT_TRIED => .Some(if is_mac {
+            "Copied, press ⌘V. If macOS does not ask, set this app to Always in System Settings."
+        } else {
+            COPIED_PRESS_CTRL_V
+        })
+        LEDE_INJECT_OWN_WINDOW => .Some(if is_mac { "Copied, press ⌘V where you want the text" } else { COPIED_PRESS_CTRL_V })
+        LEDE_INJECT_COPIED_ELEVATED => .Some("Copied. The app in front runs as administrator: press Ctrl+V there.")
+        LEDE_INJECT_COPIED_WAYLAND => .Some(COPIED_PRESS_CTRL_V)
+        _ => .None
     }
 }
 
-/// macOS 27.3 with "Choose Apps": the app in front has not said yes. macOS asks now, unless that app is not on the list.
-pub const TRIED_NOTICE: str = "Copied, press ⌘V. If macOS does not ask, set this app to Always in System Settings."
-
-/// The text did not even reach the clipboard. A Linux desktop often has no clipboard tool installed.
-pub fn copy_failed_notice(plat: core_protocol.Platform) -> str {
-    match plat {
-        core_protocol.Platform.LinuxWayland => "Could not copy. Use the Copy button, or install wl-clipboard."
-        core_protocol.Platform.LinuxX11 => "Could not copy. Use the Copy button, or install xclip."
-        _ => "Could not copy. Use the Copy button."
-    }
-}
+const COPIED_PRESS_CTRL_V: str = "Copied, press Ctrl+V where you want the text"
+const COPIED_NOTICE: str = "Copied, paste it where you want the text"
 
 /// Decode a JSON array of file paths returned by `lede_shim_dialog_open_files`.
 pub fn parse_dialog_paths_json(json_str: str) -> Vec<str> {
@@ -487,10 +493,6 @@ pub layer DesktopHost.Live: lede_core.DesktopHost, LiveShimCtrl needs { HostRaw,
         platform_from_id(HostRaw.shim_platform_id())
     }
 
-    fn has_altgr_layout() -> bool {
-        false
-    }
-
     fn app_data_dir() -> str {
         let .Some(ctx) = state.with_mutex { mut st => st.ctx } else { return ".bloodhush-data" }
         let buf = Vec.filled<u8>(1024u64, 0u8)
@@ -713,50 +715,19 @@ pub layer DesktopHost.Live: lede_core.DesktopHost, LiveShimCtrl needs { HostRaw,
                     kind: core_protocol.InjectionOutcomeKind.Inserted
                     notice: .None
                 }
-                LEDE_INJECT_SECURE_INPUT => lede_core.InjectOutcome {
-                    injected: false
-                    clipboard_only: true
-                    kind: core_protocol.InjectionOutcomeKind.SecureInput
-                    notice: .Some("Secure Input · Copied")
-                }
-                LEDE_INJECT_CLIPBOARD_ONLY => lede_core.InjectOutcome {
-                    injected: false
-                    clipboard_only: true
-                    kind: core_protocol.InjectionOutcomeKind.ClipboardOnly
-                    notice: .Some(clipboard_only_notice(platform_from_id(HostRaw.shim_platform_id())))
-                }
-                LEDE_INJECT_TRIED => lede_core.InjectOutcome {
-                    injected: false
-                    clipboard_only: true
-                    kind: core_protocol.InjectionOutcomeKind.ClipboardOnly
-                    notice: .Some(TRIED_NOTICE)
-                }
-                LEDE_INJECT_OWN_WINDOW => lede_core.InjectOutcome {
-                    injected: false
-                    clipboard_only: true
-                    kind: core_protocol.InjectionOutcomeKind.ClipboardOnly
-                    notice: .Some("Copied, press ⌘V where you want the text")
-                }
-                LEDE_INJECT_COPIED_ELEVATED => lede_core.InjectOutcome {
-                    injected: false
-                    clipboard_only: true
-                    kind: core_protocol.InjectionOutcomeKind.CopiedElevated
-                    notice: .Some("Copied to clipboard — target window is elevated (UIPI)")
-                }
-                LEDE_INJECT_COPIED_WAYLAND => lede_core.InjectOutcome {
-                    injected: false
-                    clipboard_only: true
-                    kind: core_protocol.InjectionOutcomeKind.CopiedWayland
-                    notice: .Some(clipboard_only_notice(core_protocol.Platform.LinuxWayland))
-                }
                 _ => {
-                    let copied = HostRaw.shim_clipboard_set(ctx, c_text) == LEDE_OK
-                    let plat = platform_from_id(HostRaw.shim_platform_id())
+                    let notice = inject_notice(rc, platform_from_id(HostRaw.shim_platform_id()))
+                    let copied = notice is .Some(_) || HostRaw.shim_clipboard_set(ctx, c_text) == LEDE_OK
                     lede_core.InjectOutcome {
                         injected: false
                         clipboard_only: copied
-                        kind: if copied { core_protocol.InjectionOutcomeKind.ClipboardOnly } else { core_protocol.InjectionOutcomeKind.Skipped }
-                        notice: .Some(if copied { "Copied to clipboard — press Paste to insert" } else { copy_failed_notice(plat) })
+                        kind: match rc {
+                            LEDE_INJECT_SECURE_INPUT => core_protocol.InjectionOutcomeKind.SecureInput
+                            LEDE_INJECT_COPIED_ELEVATED => core_protocol.InjectionOutcomeKind.CopiedElevated
+                            LEDE_INJECT_COPIED_WAYLAND => core_protocol.InjectionOutcomeKind.CopiedWayland
+                            _ => if copied { core_protocol.InjectionOutcomeKind.ClipboardOnly } else { core_protocol.InjectionOutcomeKind.Skipped }
+                        }
+                        notice: .Some(notice ?? if copied { COPIED_NOTICE } else { "Could not copy. Use the Copy button." })
                     }
                 }
             }

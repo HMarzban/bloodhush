@@ -1694,7 +1694,7 @@ test "W2-B1.7: snapshot caps history to 50, emits supportedMediaExtensions/nativ
         assert cleaned.contains("/uploads/cancel.wav")
 
         // Linux platform emits nativeEarcons: false and ["wav"] supportedMediaExtensions
-        FakeHostCtrl.set_platform(core_protocol.Platform.LinuxWayland, false)
+        FakeHostCtrl.set_platform(core_protocol.Platform.LinuxWayland)
         let ctrl_linux = LedeController.init()?
         let snap_linux = ctrl_linux.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":22,\"method\":\"state.getSnapshot\",\"params\":{}}")
         assert snap_linux.contains("\"nativeEarcons\":false")
@@ -2266,7 +2266,7 @@ test "In the Menu Bar style a text that was only copied puts a sign in the menu 
 
 test "The host says who hears the key, and the page is told when that changes" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
-        FakeHostCtrl.set_platform(core_protocol.Platform.LinuxWayland, false)
+        FakeHostCtrl.set_platform(core_protocol.Platform.LinuxWayland)
         FakeHostCtrl.set_key_mode(core_protocol.KeyMode.DesktopSetup, "")
         let ctrl = LedeController.init()?
         let snap = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"state.getSnapshot\",\"params\":{}}")
@@ -2310,7 +2310,7 @@ test "The desktop's key records while it is held, and a key that is taken back e
         std.sys.Fs.make_dir_all("/bloodhush-app-data/models")?
         std.sys.Fs.write("/bloodhush-app-data/models/en-ru-uk.tzf", std.bytes.of_str("TZF"))?
         std.sys.Fs.write("/bloodhush-app-data/models/silero_vad.onnx", std.bytes.of_str("VAD"))?
-        FakeHostCtrl.set_platform(core_protocol.Platform.LinuxWayland, false)
+        FakeHostCtrl.set_platform(core_protocol.Platform.LinuxWayland)
         FakeHostCtrl.set_key_mode(core_protocol.KeyMode.DesktopHold, "Ctrl+Alt+Space")
         let ctrl = LedeController.init()?
 

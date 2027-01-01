@@ -11,9 +11,25 @@ priv fn shortcuts_contains_action(bindings: [core_protocol.KeyBinding], action_i
     false
 }
 
+/// Counts up when a default key changes that people already have in their settings.
+pub const KEY_DEFAULTS: u32 = 1u32
+
+/// The default keys up to 1.0.1 that were a bad choice on Windows and Linux. No key worked there yet, so a file that still
+/// has one of them never got it from a person. What a person chose is none of these, and stays.
+priv fn is_old_default(b: core_protocol.KeyBinding) -> bool {
+    match b.action_id {
+        "dictate.primary" => b.keys == ["AltRight"] || b.keys == ["MetaLeft", "AltLeft", "Space"]
+        "dictate.command" => b.keys == ["AltLeft", "ShiftLeft", "Space"] || b.keys == ["MetaLeft", "ShiftLeft", "Space"]
+        "profile.switcher" => b.keys == ["AltLeft", "KeyM"]
+        "meeting.toggle" => b.keys == ["MetaLeft", "ShiftLeft", "KeyR"]
+        "studio.toggle" => b.keys == ["MetaLeft", "ShiftLeft", "KeyS"]
+        _ => false
+    }
+}
+
 /// Idempotently upgrades a decoded `PersistedSettings` to the current schema version:
-/// - Appends any missing default `KeyBinding`s (e.g. `dictate.flipLanguage`) for `platform` /
-///   `has_altgr_layout` without overwriting user-customized bindings.
+/// - Appends any missing default `KeyBinding`s (e.g. `dictate.flipLanguage`) for `platform`
+///   without overwriting user-customized bindings.
 /// - Backfills `profiles` with `core_context.default_profiles()` if empty.
 /// - Upgrades `schema_version` to `core_protocol.SCHEMA_VERSION`.
 /// - Preserves existing user fields such as legacy `ui.clipboard_restore_ms` (e.g. `180`).
@@ -22,16 +38,26 @@ priv fn shortcuts_contains_action(bindings: [core_protocol.KeyBinding], action_i
 pub fn migrate_settings(
     mut settings: PersistedSettings,
     platform: core_protocol.Platform,
-    has_altgr_layout: bool,
 ) -> bool {
     let changed = false
 
-    let defaults = core_shortcuts.default_bindings(platform, has_altgr_layout)
+    let defaults = core_shortcuts.default_bindings(platform)
     for def in defaults {
         if !shortcuts_contains_action(settings.shortcuts.view_of(), def.action_id) {
             settings.shortcuts.push(def.clone())
             changed = true
         }
+    }
+
+    if !(platform is core_protocol.Platform.Macos) && settings.key_defaults < KEY_DEFAULTS {
+        for i in 0..settings.shortcuts.len() {
+            if !is_old_default(settings.shortcuts[i]) { continue }
+            for def in core_shortcuts.default_bindings(platform) {
+                if def.action_id == settings.shortcuts[i].action_id { settings.shortcuts[i] = def.clone() }
+            }
+        }
+        settings.key_defaults = KEY_DEFAULTS
+        changed = true
     }
 
     if settings.profiles.len() == 0u64 {

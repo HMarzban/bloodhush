@@ -79,7 +79,6 @@ pub struct ActiveAppChangedEvent {
 pub struct ShortcutKeyEvent {
     @std.Json(rename_all: "camelCase", rename: "type") pub event_type: str
     pub key_code: str
-    pub glyph: str
     pub active_keys: Vec<str>
     pub elapsed_ms: u64
 }
@@ -445,20 +444,6 @@ priv fn parse_export_format(s: str) -> core_context.ExportFormat {
     }
 }
 
-priv fn glyph_for_key(code: str) -> str {
-    match code {
-        "AltRight" => "Right ⌥"
-        "AltLeft" => "⌥"
-        "MetaLeft" | "MetaRight" => "⌘"
-        "ControlLeft" | "ControlRight" => "⌃"
-        "ShiftLeft" | "ShiftRight" => "⇧"
-        "Space" => "Space"
-        "Escape" => "Esc"
-        "Enter" => "Return"
-        _ => code.clone()
-    }
-}
-
 // -----------------------------------------------------------------------------
 // LedeController
 // -----------------------------------------------------------------------------
@@ -755,7 +740,7 @@ pub fn LedeController.open() -> LedeController needs { std.sys.Fs, DesktopHost }
     let store = core_store.LocalStore.open(data_dir, platform)?
     // On a full disk the app starts all the same, says so, and tries again next time
     let last_error: Option<core_protocol.DictationError> = .None
-    if core_store.migrate_settings(mut store.settings, platform, DesktopHost.has_altgr_layout()) {
+    if core_store.migrate_settings(mut store.settings, platform) {
         store.save_settings() catch {
             core_store.StoreError.Io { .. }
             | core_store.StoreError.CorruptData { .. }
@@ -1875,7 +1860,7 @@ priv fn finalize_dictation_commit(
     } else if inject_res.clipboard_only {
         match inject_res.notice {
             .Some(n) => .Some(n.clone())
-            .None => .Some("Copied to clipboard — press Paste to insert")
+            .None => .Some("Copied, paste it where you want the text")
         }
     } else {
         inject_res.notice.clone()
@@ -2786,13 +2771,7 @@ priv fn dispatch_rpc(
 
         "shortcut.validate" => {
             let keys = j_str_vec(params, "keys") ?? []
-            let mode = parse_trigger_mode(j_str(params, "mode") ?? "chord")
-            let report = core_shortcuts.check_conflict(
-                ctrl.platform,
-                keys.view_of(),
-                mode,
-                DesktopHost.has_altgr_layout(),
-            )
+            let report = core_shortcuts.check_conflict(ctrl.platform, keys.view_of())
             let rv = core_protocol.to_json_value<core_protocol.ConflictReport>(report) catch {
                 std.json.Bad { .. } => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "conflict encode failed")
             }
@@ -3619,22 +3598,11 @@ priv fn run_key_action(
             emit_notif<ShortcutKeyEvent>("shortcut.key_event", ShortcutKeyEvent {
                 event_type: if is_down { "down" } else { "up" }
                 key_code: key_code.clone()
-                glyph: glyph_for_key(key_code)
                 active_keys: active_keys.clone()
                 elapsed_ms: elapsed
             })
             if is_down && active_keys.len() > 0u64 {
-                let mode = if active_keys.len() == 1u64 {
-                    core_protocol.TriggerMode.Hybrid
-                } else {
-                    core_protocol.TriggerMode.Chord
-                }
-                let report = core_shortcuts.check_conflict(
-                    ctrl.platform,
-                    active_keys.view_of(),
-                    mode,
-                    DesktopHost.has_altgr_layout(),
-                )
+                let report = core_shortcuts.check_conflict(ctrl.platform, active_keys.view_of())
                 emit_notif<core_protocol.ConflictReport>("shortcut.conflict_report", report)
             }
         }
@@ -3683,7 +3651,7 @@ priv fn handle_hotkey_action(
                     if !pasted.injected && (pasted.clipboard_only || pasted.notice is .Some(_)) {
                         ctrl.clipboard_only_notice = match pasted.notice {
                             .Some(n) => .Some(n.clone())
-                            .None => .Some("Copied to clipboard — press Paste to insert")
+                            .None => .Some("Copied, paste it where you want the text")
                         }
                         emit_notif<DictationStateEvent>("dictation.state", DictationStateEvent {
                             phase: ctrl.dictation.phase

@@ -230,7 +230,6 @@ pub service AsrEngine {
 
 pub service DesktopHost {
     fn platform() -> core_protocol.Platform
-    fn has_altgr_layout() -> bool
     fn app_data_dir() -> str
     fn permissions_status() -> core_protocol.PermissionsSnapshot
     fn request_permission(kind: str) -> core_protocol.PermissionState
@@ -754,7 +753,6 @@ pub layer AsrEngine.Fake: AsrEngine, FakeAsrCtrl {
 
 priv struct FakeHostState {
     platform: core_protocol.Platform
-    altgr: bool
     data_dir: str
     permissions: core_protocol.PermissionsSnapshot
     mic_devices: Vec<core_protocol.MicDevice>
@@ -816,7 +814,6 @@ priv struct FakeHostState {
 priv fn default_fake_host_state() -> FakeHostState {
     FakeHostState {
         platform: core_protocol.Platform.Macos
-        altgr: false
         data_dir: "/bloodhush-app-data"
         permissions: core_protocol.PermissionsSnapshot {
             microphone: core_protocol.PermissionState.Granted
@@ -891,7 +888,7 @@ priv fn default_fake_host_state() -> FakeHostState {
 }
 
 pub service FakeHostCtrl {
-    fn set_platform(p: core_protocol.Platform, altgr: bool)
+    fn set_platform(p: core_protocol.Platform)
     fn set_data_dir(dir: str)
     fn set_permissions(perms: core_protocol.PermissionsSnapshot)
     fn set_active_app(move app: ActiveAppInfo)
@@ -946,8 +943,8 @@ pub service FakeHostCtrl {
 pub layer DesktopHost.Fake: DesktopHost, FakeHostCtrl {
     let state: std.sync.Shared<std.sync.Mutex<FakeHostState>> = std.sync.Shared.new_mutex(default_fake_host_state())
 
-    fn set_platform(p: core_protocol.Platform, altgr: bool) {
-        state.with_mutex { mut st => st.platform = p; st.altgr = altgr }
+    fn set_platform(p: core_protocol.Platform) {
+        state.with_mutex { mut st => st.platform = p }
     }
 
     fn set_data_dir(dir: str) {
@@ -1169,10 +1166,6 @@ pub layer DesktopHost.Fake: DesktopHost, FakeHostCtrl {
 
     fn platform() -> core_protocol.Platform {
         state.with_mutex { mut st => st.platform }
-    }
-
-    fn has_altgr_layout() -> bool {
-        state.with_mutex { mut st => st.altgr }
     }
 
     fn app_data_dir() -> str {

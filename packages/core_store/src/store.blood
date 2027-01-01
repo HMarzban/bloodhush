@@ -29,6 +29,8 @@ pub struct PersistedSettings {
     pub profiles: Vec<core_protocol.ContextProfile> = []
     pub dictionary: Vec<core_protocol.DictionaryTerm> = []
     pub snippets: Vec<core_protocol.VoiceSnippet> = []
+    /// Which set of default keys this file has had; see `migrate_settings`. 0: written before Linux and Windows heard a key.
+    pub key_defaults: u32 = 0u32
 }
 
 pub fn PersistedSettings.defaults(platform: core_protocol.Platform) -> PersistedSettings {
@@ -42,10 +44,11 @@ pub fn PersistedSettings.defaults(platform: core_protocol.Platform) -> Persisted
         custom_hud: core_protocol.CustomHudState {}
         rewrite_config: core_protocol.RewriteConfig {}
         asr: core_protocol.AsrConfig {}
-        shortcuts: core_shortcuts.default_bindings(platform, false)
+        shortcuts: core_shortcuts.default_bindings(platform)
         profiles: core_context.default_profiles()
         dictionary: []
         snippets: []
+        key_defaults: KEY_DEFAULTS
     }
 }
 
