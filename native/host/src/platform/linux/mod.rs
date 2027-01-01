@@ -1,11 +1,10 @@
-//! Linux platform backend (tried on Ubuntu 24.04 with X11 and Wayland in a virtual machine, not on a real PC).
+//! Linux platform backend (tried on Ubuntu 24.04 with X11 and Wayland in virtual machines, not on a real PC).
 //!
-//! Design:
-//! - Storage: strict XDG Base Directory (`$XDG_DATA_HOME/bloodhush`, `$XDG_CACHE_HOME/bloodhush`).
-//! - Display server awareness: detects `$WAYLAND_DISPLAY` vs `$DISPLAY`.
-//! - Clipboard: `wl-copy` on Wayland, `xclip`/`xsel` on X11. The text stays there and the person pastes it.
-//! - Active app: queries X11 `_NET_ACTIVE_WINDOW` via `xprop` when on X11; degrades cleanly on Wayland.
-//! - WebView/Tray/Hotkeys: none. The app is a page in the browser (`lede_shim_http_start`), without a global key.
+//! - `ui`: windows, pages and file dialogs with GTK 3 and WebKitGTK 4.1 (`csrc/linux_ui.c`), loaded when the first window opens.
+//! - `input`: the dictation key, clipboard, paste at the cursor and the app in front.
+//! - `tray`, `control`, `login`: the item beside the clock, one running copy, start at login.
+//! - Storage: XDG Base Directory (`$XDG_DATA_HOME/app.bloodhush.desktop`, `$XDG_CACHE_HOME/app.bloodhush.desktop`).
+//! - `--ui-server` and the command line never load GTK: their main loop waits on `WAKE_SIGNAL`.
 
 use core::ffi::{c_char, c_void};
 use std::io::Write;
@@ -28,6 +27,9 @@ use crate::{
     LEDE_PLATFORM_LINUX, LEDE_PLATFORM_LINUX_WAYLAND, push_json_str, write_c_string,
     write_c_string_with_needed,
 };
+
+/// `LEDE_PERM_ACCESSIBILITY` of `lede_host.h`: may the app press Ctrl+V in others?
+const PERM_ACCESSIBILITY: i32 = 1;
 
 static WAKE_SIGNAL: OnceLock<(Mutex<bool>, Condvar)> = OnceLock::new();
 
@@ -80,6 +82,7 @@ impl PlatformOps for LinuxPlatform {
         // Their threads push into the queues, so they end first
         tray::shutdown();
         control::stop();
+        input::shutdown();
         ui::shutdown(handle);
         Self::wake_main_loop();
     }
@@ -118,7 +121,7 @@ impl PlatformOps for LinuxPlatform {
     fn set_app_nap_active(_active: bool) {}
 
     fn has_active_app_observer() -> bool {
-        false
+        input::has_active_app_observer()
     }
 
     fn app_data_dir(app_id: &str) -> PathBuf {
@@ -141,12 +144,18 @@ impl PlatformOps for LinuxPlatform {
         home.join(".cache").join(app_id)
     }
 
-    fn perm_status(_perm_kind: i32) -> i32 {
-        LEDE_PERM_NOT_REQUIRED
+    fn perm_status(perm_kind: i32) -> i32 {
+        match perm_kind {
+            PERM_ACCESSIBILITY => input::paste_permission(),
+            _ => LEDE_PERM_NOT_REQUIRED,
+        }
     }
 
-    fn perm_request(_perm_kind: i32) -> i32 {
-        LEDE_PERM_NOT_REQUIRED
+    fn perm_request(perm_kind: i32) -> i32 {
+        match perm_kind {
+            PERM_ACCESSIBILITY => input::paste_ask(),
+            _ => LEDE_PERM_NOT_REQUIRED,
+        }
     }
 
     fn perm_open_settings(_perm_kind: i32) -> i32 {
