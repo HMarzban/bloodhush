@@ -14,7 +14,7 @@ Package {
     windows: Windows {
         icon: "bloodhush.ico"
         product: "Bloodhush"
-        description: "Private on-device voice dictation powered by TinyASR"
+        description: "Bloodhush"
         company: "Bloodhush"
         copyright: "Apache-2.0"
     }
