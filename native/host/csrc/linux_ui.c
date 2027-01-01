@@ -68,7 +68,9 @@ const uint8_t *lede_internal_icon(int32_t index, size_t *len_out);
     X(gtk_file_chooser_set_current_name) X(gtk_file_chooser_add_filter) X(gtk_file_chooser_get_filenames) \
     X(gtk_file_chooser_get_filename) X(gtk_file_filter_new) X(gtk_file_filter_set_name) X(gtk_file_filter_add_pattern) \
     /* libsoup and WebKitGTK */ \
-    X(soup_message_headers_new) X(soup_message_headers_append) X(webkit_web_context_new_ephemeral) \
+    X(soup_message_headers_new) X(soup_message_headers_append) X(webkit_web_context_get_type) X(webkit_website_data_manager_new_ephemeral) \
+    X(webkit_memory_pressure_settings_new) X(webkit_memory_pressure_settings_free) X(webkit_memory_pressure_settings_set_memory_limit) \
+    X(webkit_memory_pressure_settings_set_conservative_threshold) X(webkit_memory_pressure_settings_set_strict_threshold) \
     X(webkit_web_context_register_uri_scheme) X(webkit_web_context_set_cache_model) \
     X(webkit_web_context_get_security_manager) X(webkit_security_manager_register_uri_scheme_as_secure) \
     X(webkit_security_manager_register_uri_scheme_as_cors_enabled) X(webkit_uri_scheme_request_get_uri) \
@@ -487,7 +489,18 @@ static void lede_make_page(LedeView *v, const char *extra) {
         G.webkit_user_script_unref(script);
     }
     if (!g_web) {
-        g_web = G.webkit_web_context_new_ephemeral();
+        /* WebKit keeps every script it was sent, and a dictation sends 30 a second. By itself it cleans up at a third of the
+           computer's memory, at most of 3 GB: ten minutes of talking took its process from 100 to 190 MB, for good. Now it
+           cleans up at 80 MB of its own, and thoroughly at 140; the pages need 40. It looks every 30 s */
+        WebKitMemoryPressureSettings *memory = G.webkit_memory_pressure_settings_new();
+        G.webkit_memory_pressure_settings_set_memory_limit(memory, 400);
+        G.webkit_memory_pressure_settings_set_strict_threshold(memory, 0.35);
+        G.webkit_memory_pressure_settings_set_conservative_threshold(memory, 0.2);
+        WebKitWebsiteDataManager *nothing_kept = G.webkit_website_data_manager_new_ephemeral();
+        g_web = (WebKitWebContext *)G.g_object_new(G.webkit_web_context_get_type(), "website-data-manager", nothing_kept,
+                                                   "memory-pressure-settings", memory, NULL);
+        G.g_object_unref(nothing_kept);
+        G.webkit_memory_pressure_settings_free(memory);
         G.webkit_web_context_set_cache_model(g_web, WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER);
         G.webkit_web_context_register_uri_scheme(g_web, "bloodhush", lede_on_request, NULL, NULL);
         WebKitSecurityManager *rules = G.webkit_web_context_get_security_manager(g_web);
