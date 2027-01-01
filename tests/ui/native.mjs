@@ -228,6 +228,9 @@ async function rest() {
   await page.waitForTimeout(200);
   check("and it sounds again at the end", (await states()) === "running", await states());
   await go(page, "settings");
+  check("Settings asks for the microphones of now", a.called("audio.refreshMics").length === 1);
+  await page.tell("audio.devices_changed", { micDevices: [{ id: "default", name: "Built-in", isDefault: true }, { id: "usb", name: "New USB Microphone" }] });
+  check("and lists one that was plugged in", /New USB Microphone/.test(await page.locator("#mic-device-select").innerText()));
   await page.locator('[data-action="quit-app"]').click();
   await page.waitForTimeout(50);
   check("Quit in Settings reaches the app", a.called("app.quit").length === 1);
@@ -270,6 +273,21 @@ async function rest() {
     check(`${os}: the notch hangs at the top centre`, await hud.evaluate(() => { const r = document.querySelector(".hud-notch-assembly").getBoundingClientRect(); return r.top <= 1 && Math.abs(r.left + r.right - innerWidth) < 3; }));
     check(`${os}: no error in the display`, h.problems.length === 0, h.problems.join(" | "));
     await h.kill();
+  }
+
+  /* A font family that is not installed costs the Linux web view a walk through all fonts, before the first picture */
+  for (const [os, more] of [["linux", { platform: "linux_x11", keyMode: "raw" }], ["windows", { platform: "windows", keyMode: "raw" }]]) {
+    const f = await app("fonts", os, more);
+    for (const path of ["/index.html", "/hud.html"]) {
+      const page = await f.open(path);
+      const named = await page.evaluate((themes) => themes.map((theme) => {
+        document.documentElement.dataset.theme = theme;
+        const all = [...document.querySelectorAll("body, body *")].flatMap((el) => getComputedStyle(el).fontFamily.split(",").map((n) => n.trim()));
+        return [...new Set(all)].filter((n) => !["system-ui", "sans-serif", "monospace"].includes(n)).length;
+      }), THEMES);
+      check(`${os}${path}: ${os === "linux" ? "names no font that may be missing, in any theme" : "keeps its own fonts"}`, named.every((n) => (os === "linux" ? n === 0 : n > 0)), named.join());
+    }
+    await f.kill();
   }
 
   /* The page and the core warn about the same keys: the lists of packages/core_shortcuts */

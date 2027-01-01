@@ -545,4 +545,15 @@
     --dur-base: 0ms;
     --dur-morph: 0ms;
   }
+
+  /* WebKitGTK looks through all installed fonts for every family that is not there, for each weight again. Naming a dozen
+     cost 150 ms before the first picture. It finds a font for other scripts by itself. */
+  [data-native-platform="linux"] {
+    --font-ui: system-ui, sans-serif;
+    --font-script: system-ui, sans-serif;
+    --font-mono: monospace;
+  }
+  [data-native-platform="linux"][data-theme="blood"] {
+    --font-ui: monospace;
+  }
 }

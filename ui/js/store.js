@@ -639,7 +639,6 @@ export function createInitialState() {
       micPolicy: "prefer_non_bluetooth",
       micDevices: [
         { id: "default", name: "System Default Microphone", isDefault: true, isBluetooth: false },
-        { id: "usb-studio", name: "USB Studio Condenser", isDefault: false, isBluetooth: false },
       ],
       systemAudioSupported: true,
       systemAudioEnabled: false,
@@ -998,7 +997,10 @@ class LedeStore {
         if (typeof snapshot.models.activeRamBytes === "number") s.models.activeRamBytes = snapshot.models.activeRamBytes;
       }
       if (snapshot.audio) {
-        Object.assign(s.audio, snapshot.audio);
+        const { micDevices, ...audio } = snapshot.audio;
+        Object.assign(s.audio, audio);
+        // The app lists them only after its window is drawn
+        if (micDevices?.length) s.audio.micDevices = micDevices;
         if (typeof snapshot.audio.effectiveMicId === "string" && snapshot.audio.effectiveMicId) {
           s.audio.effectiveMicId = snapshot.audio.effectiveMicId;
         }

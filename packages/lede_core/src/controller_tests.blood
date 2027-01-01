@@ -1767,7 +1767,7 @@ test "W4-B1: Option<f32> vad_prob clears on Some(0.0) and preserves on None; foc
     }
 }
 
-test "open answers without system services; the first RPC sees the real permissions, devices and app" {
+test "open answers without system services; the first RPC sees the real permissions and app, and the microphones come after it" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
         FakeHostCtrl.set_permissions(core_protocol.PermissionsSnapshot {
             microphone: core_protocol.PermissionState.Granted
@@ -1785,7 +1785,15 @@ test "open answers without system services; the first RPC sees the real permissi
         assert snap.contains("\"microphone\":\"granted\"")
         assert snap.contains("com.apple.mail")
         assert ctrl.permissions.system_audio == core_protocol.PermissionState.Denied
-        assert ctrl.audio.mic_devices.len() == DesktopHost.list_audio_devices().len()
+        // Listing them takes longer than the rest of the start, and only Settings shows them
+        assert ctrl.audio.mic_devices.len() == 0u64
+        FakeHostCtrl.clear_outbound_messages()
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"audio.refreshMics\",\"params\":{}}")
+        assert ctrl.audio.mic_devices == DesktopHost.list_audio_devices()
+        let told = FakeHostCtrl.outbound_messages()
+        assert told.len() == 1u64 && told[0u64].contains("audio.devices_changed") && told[0u64].contains("micDevices")
+        ctrl.refresh_mics()
+        assert FakeHostCtrl.outbound_messages().len() == 1u64
     }
 }
 

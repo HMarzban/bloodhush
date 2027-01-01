@@ -54,6 +54,11 @@ pub struct DictationFinalEvent {
     @std.Json(omit_empty: true) pub notice: Option<str> = .None
 }
 
+@derive(std.Json, Eq, Show)
+pub struct DevicesChangedEvent {
+    @std.Json(rename_all: "camelCase") pub mic_devices: Vec<core_protocol.MicDevice>
+}
+
 @derive(std.Json, Eq, Copy, Show)
 pub struct MicConnectingEvent {
     pub connecting: bool
@@ -727,13 +732,14 @@ pub fn max_id_seq(ids: [str], prefix: str) -> u64 {
 pub fn LedeController.init() -> LedeController needs { std.sys.Fs, DesktopHost, AsrEngine } fails { core_store.StoreError } {
     let ctrl = LedeController.open()?
     ctrl.hydrate()
+    ctrl.refresh_mics()
     try_load_lid(mut ctrl)
     ctrl
 }
 
-/// Fast start for the app: opens the store and starts the shortcut listener, but leaves permissions,
-/// audio devices and the foreground app (each a wait for a system service) to `hydrate`, which the
-/// first RPC or tick runs.
+/// Fast start for the app: opens the store and starts the shortcut listener, but leaves permissions and the
+/// foreground app (each a wait for a system service) to `hydrate`, which the first RPC or tick runs. The list of
+/// microphones takes longest and only Settings shows it: `refresh_mics`, once the window is drawn.
 pub fn LedeController.open() -> LedeController needs { std.sys.Fs, DesktopHost } fails { core_store.StoreError } {
     let platform = DesktopHost.platform()
     let data_dir = DesktopHost.app_data_dir()
@@ -807,8 +813,6 @@ pub fn LedeController.hydrate(mut ctrl: LedeController) needs { DesktopHost } {
     ctrl.key_mode = DesktopHost.key_mode()
     ctrl.key_label = desktop_key_label(ctrl.key_mode)
     ctrl.audio.system_audio_supported = !(ctrl.permissions.system_audio is core_protocol.PermissionState.Unsupported)
-    ctrl.audio.mic_devices = DesktopHost.list_audio_devices()
-
     let fg = DesktopHost.active_app(false)
     let matched = core_context.match_profile(
         ctrl.store.settings.profiles.view_of(),
@@ -823,6 +827,16 @@ pub fn LedeController.hydrate(mut ctrl: LedeController) needs { DesktopHost } {
     }
     ctrl.last_app_id = fg.app_id
     ctrl.last_window_title = fg.window_title
+}
+
+/// Asks the system which microphones there are and tells the page when that changed. About 25 ms on a Mac.
+pub fn LedeController.refresh_mics(mut ctrl: LedeController) needs { DesktopHost } {
+    // A wait on the main thread could tear a hole into the recording
+    if ctrl.dictating { return }
+    let found = DesktopHost.list_audio_devices()
+    if found == ctrl.audio.mic_devices { return }
+    ctrl.audio.mic_devices = found.clone()
+    emit_notif<DevicesChangedEvent>("audio.devices_changed", DevicesChangedEvent { mic_devices: found })
 }
 
 /// Models load on the main thread (about 90 ms), so they wait until the window has asked for its first
@@ -3274,6 +3288,11 @@ priv fn dispatch_rpc(
                 std.json.Bad { .. } => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "permissions encode failed")
             }
             core_protocol.RpcResponse.ok(move id, move val)
+        }
+
+        "audio.refreshMics" => {
+            ctrl.refresh_mics()
+            core_protocol.RpcResponse.ok(move id, j_ok_val())
         }
 
         "audio.selectMic" => {

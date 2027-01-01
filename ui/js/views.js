@@ -644,6 +644,11 @@ export function mountStudio(root) {
       localUi.lastRoute = state.activeRoute;
     }
 
+    // The list of microphones is as old as the last look at it: one may have been plugged in since
+    const showsMics = section === "settings" && localUi.settingsTab === "general";
+    if (showsMics && !localUi.showedMics) rpc("audio.refreshMics").catch(() => {});
+    localUi.showedMics = showsMics;
+
     // Auto-clear permission waiting rows the instant permissions.changed marks a permission granted
     for (const kind of Object.keys(localUi.permPending)) {
       if (isAllowed(state.permissions?.[kind])) {

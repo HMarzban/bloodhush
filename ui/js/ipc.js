@@ -238,6 +238,10 @@ export function dispatchNotification(method, params) {
       });
       break;
 
+    case "audio.devices_changed":
+      if (params.micDevices?.length) store.update((s) => { s.audio.micDevices = params.micDevices; });
+      break;
+
     case "audio.mic_connecting":
       store.update((s) => {
         s.dictation.micConnecting = Boolean(params.connecting ?? params.active ?? (params.state === "connecting"));

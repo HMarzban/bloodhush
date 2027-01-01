@@ -674,13 +674,14 @@ priv fn PreloadPlan.step(
     mut ctrl: lede_core.LedeController,
     rpc_count: u64,
     now_ms: u64,
-) needs { lede_core.AsrEngine } {
+) needs { lede_core.DesktopHost, lede_core.AsrEngine } {
     if plan.done { return }
     if rpc_count > 0u64 && plan.first_rpc_ms is .None {
         plan.first_rpc_ms = .Some(now_ms)
     }
     if lede_core.preload_due(now_ms, plan.started_ms, plan.first_rpc_ms) {
         plan.done = true
+        ctrl.refresh_mics()
         ctrl.preload_models()
     }
 }
