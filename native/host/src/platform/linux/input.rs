@@ -270,7 +270,7 @@ pub unsafe extern "C" fn lede_linux_how_to_paste(app: *const c_char) -> i32 {
 fn how_to_paste(app: &str) -> i32 {
     const OLD: &[&str] = &["xterm", "uxterm", "urxvt", "rxvt", "st", "st-256color"];
     const TERMINALS: &[&str] = &[
-        "konsole", "kgx", "org.gnome.console", "ptyxis", "tilix", "terminator", "alacritty", "kitty", "foot", "footclient",
+        "konsole", "org.kde.konsole", "org.kde.yakuake", "kgx", "org.gnome.console", "ptyxis", "tilix", "terminator", "alacritty", "kitty", "foot", "footclient",
         "wezterm", "wezterm-gui", "org.wezfurlong.wezterm", "ghostty", "com.mitchellh.ghostty", "terminology", "guake",
         "tilda", "yakuake", "warp", "dev.warp.warp", "rio", "tabby",
     ];
@@ -373,6 +373,9 @@ mod tests {
         for app in ["gnome-terminal-server", "Gnome-terminal", "org.gnome.Ptyxis", "kitty", "foot", "konsole", "Xfce4-terminal"] {
             assert_eq!(how_to_paste(app), 1, "{app}");
         }
+        for app in ["org.kde.konsole", "Alacritty", "kitty", "foot"] {
+            assert_eq!(how_to_paste(app), 1, "{app}");
+        }
         for app in ["XTerm", "st"] {
             assert_eq!(how_to_paste(app), 2, "{app}");
         }
@@ -401,6 +404,25 @@ mod tests {
             let mut out = [0 as c_char; 96];
             let accel = CString::new(accel).unwrap();
             unsafe { lede_linux_accel_label(accel.as_ptr(), out.as_mut_ptr(), out.len()) };
+            assert_eq!(text_of(&out), label);
+        }
+    }
+
+    #[test]
+    fn a_key_of_kde_is_written_for_people() {
+        unsafe extern "C" {
+            fn lede_linux_qt_label(key: i32, out: *mut c_char, size: usize);
+        }
+        for (key, label) in [
+            (0x0c00_0020, "Ctrl+Alt+Space"),
+            (0x1200_0044, "Shift+Super+D"),
+            (0x0100_0038, "F9"),
+            (0x0400_0000 | 0x0100_0007, "Ctrl+Delete"),
+            (0x1000_0e01, "Super+?"),
+            (0, ""),
+        ] {
+            let mut out = [0 as c_char; 96];
+            unsafe { lede_linux_qt_label(key, out.as_mut_ptr(), out.len()) };
             assert_eq!(text_of(&out), label);
         }
     }

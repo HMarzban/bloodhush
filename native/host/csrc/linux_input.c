@@ -2,7 +2,8 @@
  *
  * Three threads, each made when it is first needed, each asleep while nothing happens:
  *   keys  X11 session only. XInput2 raw key events on a connection of its own.
- *   clip  owns the clipboard, presses Ctrl+V on X11 and knows the app in front. On Wayland it talks to XWayland.
+ *   clip  owns the clipboard, presses Ctrl+V on X11 and knows the app in front. On Wayland it talks to XWayland, and for
+ *         the clipboard to the desktop itself where that is possible (linux_wl_clip.c).
  *   bus   Wayland only. The portals of the desktop, GNOME's custom shortcut, and the accessibility bus for the app in front.
  *
  * The X part speaks libxcb, not Xlib: an error then belongs to one connection, and cannot meet the handler of GDK, which ends
@@ -105,7 +106,8 @@ static struct { XCB_FUNCTIONS(FIELD) } x;
     F(g_dbus_address_get_for_bus_sync) F(g_dbus_connection_new_for_address_sync) F(g_dbus_connection_get_unique_name) \
     F(g_dbus_connection_set_exit_on_close) F(g_dbus_connection_call_sync) F(g_dbus_connection_call) \
     F(g_dbus_connection_signal_subscribe) F(g_dbus_connection_signal_unsubscribe) F(g_dbus_connection_is_closed) \
-    F(g_dbus_connection_close_sync) \
+    F(g_dbus_connection_close_sync) F(g_dbus_node_info_new_for_xml) F(g_dbus_connection_register_object) \
+    F(g_dbus_method_invocation_return_value) \
     F(g_variant_new) F(g_variant_new_string) F(g_variant_new_uint32) F(g_variant_new_boolean) F(g_variant_ref) F(g_variant_unref) \
     F(g_variant_get) F(g_variant_get_child) F(g_variant_get_child_value) F(g_variant_n_children) F(g_variant_lookup) \
     F(g_variant_lookup_value) F(g_variant_get_uint32) F(g_variant_get_string) F(g_variant_is_of_type) \
@@ -622,6 +624,7 @@ static struct {
     xcb_window_t behind_window;
     uint64_t behind_at;
     bool fetched;          /* somebody has read what we put there last */
+    bool wl;               /* the clipboard is the one of Wayland, see linux_wl_clip.c */
 } g_clip = {.mu = PTHREAD_MUTEX_INITIALIZER, .finished = PTHREAD_COND_INITIALIZER, .fd = -1};
 
 #define AT(id) (g_clip.atom[A_##id])
@@ -823,6 +826,13 @@ static xcb_window_t read_active(void) {
     return id;
 }
 
+/* Somebody copied something: that is newer than what we kept. */
+void lede_clip_lost(void) {
+    content_drop(g_clip.ours);
+    g_clip.ours = NULL;
+    forget_before();
+}
+
 static void clip_event(const xcb_generic_event_t *e) {
     switch (e->response_type & 0x7f) {
         case XCB_SELECTION_REQUEST:
@@ -830,10 +840,8 @@ static void clip_event(const xcb_generic_event_t *e) {
             break;
         case XCB_SELECTION_CLEAR: {
             const xcb_selection_clear_event_t *c = (const void *)e;
-            if (c->selection == AT(CLIPBOARD) && g_clip.ours) {
-                content_drop(g_clip.ours);
-                g_clip.ours = NULL;
-                forget_before(); /* somebody copied something: that is newer than what we kept */
+            if (c->selection == AT(CLIPBOARD) && g_clip.ours && !g_clip.wl) {
+                lede_clip_lost();
             } else if (c->selection == XCB_ATOM_PRIMARY) {
                 content_drop(g_clip.ours_primary);
                 g_clip.ours_primary = NULL;
@@ -881,9 +889,12 @@ static bool clip_turn(uint64_t until) {
     if (x.connection_has_error(g_clip.x.c)) return false;
     uint64_t t = now();
     if (until && t >= until) return false;
-    struct pollfd p[2] = {{x.get_file_descriptor(g_clip.x.c), POLLIN, 0}, {g_clip.fd, POLLIN, 0}};
-    poll(p, 2, until ? (int)(until - t) : -1);
+    int wl = g_clip.wl ? lede_wl_clip_begin(&any) : -1;
+    if (any) return true;
+    struct pollfd p[3] = {{x.get_file_descriptor(g_clip.x.c), POLLIN, 0}, {g_clip.fd, POLLIN, 0}, {wl, POLLIN, 0}};
+    poll(p, 3, until ? (int)(until - t) : -1);
     if (p[1].revents) drain_fd(g_clip.fd);
+    if (wl >= 0) lede_wl_clip_end(p[2].revents != 0);
     return true;
 }
 
@@ -902,9 +913,70 @@ static xcb_timestamp_t server_time(void) {
     return g_clip.clock_told ? g_clip.clock : XCB_CURRENT_TIME;
 }
 
+/* ---- The same content by the names of Wayland ---- */
+
+static const char *const text_types[] = {"text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "TEXT", "STRING"};
+enum { TEXT_TYPES = sizeof text_types / sizeof *text_types };
+
+static xcb_atom_t atom_of(const char *name) {
+    xcb_intern_atom_reply_t *r = x.intern_atom_reply(g_clip.x.c, x.intern_atom(g_clip.x.c, 0, (uint16_t)strlen(name), name), NULL);
+    xcb_atom_t atom = r ? r->atom : 0;
+    free(r);
+    return atom;
+}
+
+static void name_of(xcb_atom_t atom, char out[128]) {
+    xcb_get_atom_name_reply_t *r = x.get_atom_name_reply(g_clip.x.c, x.get_atom_name(g_clip.x.c, atom), NULL);
+    int n = r ? x.get_atom_name_name_length(r) : 0;
+    if (n > 127) n = 0;
+    if (n) memcpy(out, x.get_atom_name_name(r), (size_t)n);
+    out[n] = 0;
+    free(r);
+}
+
+static bool wl_own(const Content *c) {
+    char name[MAX_ITEMS][128];
+    const char *types[MAX_ITEMS + TEXT_TYPES];
+    int n = 0;
+    for (int i = 0; i < c->count; i++) {
+        if (c->item[i].target == AT(UTF8)) {
+            for (int k = 0; k < TEXT_TYPES; k++) types[n++] = text_types[k];
+        } else {
+            name_of(c->item[i].target, name[i]);
+            if (name[i][0]) types[n++] = name[i];
+        }
+    }
+    return lede_wl_clip_own(types, n);
+}
+
+const uint8_t *lede_clip_give(const char *type, size_t *len) {
+    const Content *c = g_clip.ours;
+    bool text = false;
+    for (int i = 0; i < TEXT_TYPES; i++) text |= !strcmp(type, text_types[i]);
+    const Item *it = c ? content_find(c, text ? AT(UTF8) : atom_of(type)) : NULL;
+    if (!it) return NULL;
+    if (text) g_clip.fetched = true, g_clip.taken++;
+    *len = it->len;
+    return it->bytes;
+}
+
 /* Takes the clipboard with this content (and the reference to it). */
 static bool clip_own(Content *c) {
     if (!c) return false;
+    if (g_clip.wl) {
+        content_drop(g_clip.ours);
+        g_clip.ours = c;
+        g_clip.since = XCB_CURRENT_TIME;
+        g_clip.fetched = false;
+        if (!wl_own(c)) {
+            lede_clip_lost();
+            return false;
+        }
+        uint64_t until = now() + 300;
+        CLIP_WAIT(lede_wl_clip_told(), until);
+        g_clip.taken = 0;
+        return true;
+    }
     xcb_timestamp_t t = server_time();
     x.set_selection_owner(g_clip.x.c, g_clip.win, AT(CLIPBOARD), t);
     xcb_get_selection_owner_reply_t *r =
@@ -973,13 +1045,32 @@ static bool keep_target(const char *n) {
     return strncmp(n, "text/plain;", 11) != 0 && strncmp(n, "image/", 6) != 0;
 }
 
+/* What others offer on Wayland, as a list of X11 would be */
+static uint8_t *wl_offered(uint8_t *format, size_t *len) {
+    char *const *types;
+    int n = lede_wl_clip_types(&types);
+    xcb_atom_t *list = n ? calloc((size_t)n, sizeof *list) : NULL;
+    for (int i = 0; list && i < n; i++) list[i] = atom_of(types[i]);
+    *format = 32;
+    *len = (size_t)n * 4;
+    return (uint8_t *)list;
+}
+
+static uint8_t *wl_read(xcb_atom_t target, uint64_t until, xcb_atom_t *type, uint8_t *format, size_t *len) {
+    char name[128];
+    name_of(target, name);
+    *type = target;
+    *format = 8;
+    return lede_wl_clip_read(name, until, SNAPSHOT_LIMIT, len);
+}
+
 /* All of the clipboard, or NULL: nothing there, too much, or its owner does not answer in time. */
-static Content *clip_snapshot(void) {
+static Content *clip_snapshot(bool wl) {
     uint64_t until = now() + SNAPSHOT_MS;
     xcb_atom_t type = 0;
     uint8_t format = 0;
     size_t len = 0, sum = 0;
-    xcb_atom_t *offered = (xcb_atom_t *)(void *)clip_read(AT(TARGETS), until, &type, &format, &len);
+    xcb_atom_t *offered = (xcb_atom_t *)(void *)(wl ? wl_offered(&format, &len) : clip_read(AT(TARGETS), until, &type, &format, &len));
     if (!offered || format != 32) {
         free(offered);
         return NULL;
@@ -1009,7 +1100,7 @@ static Content *clip_snapshot(void) {
     if (image) want[wanted++] = image;
     if (text) want[wanted++] = text;
     for (int i = wanted - 1; c && i >= 0; i--) {
-        uint8_t *data = clip_read(want[i], until, &type, &format, &len);
+        uint8_t *data = (wl ? wl_read : clip_read)(want[i], until, &type, &format, &len);
         bool fits = data && (sum += len) <= SNAPSHOT_LIMIT;
         TALK("kept: %u as %u, %zu bytes, answered %d", want[i], data ? type : 0, data ? len : 0, g_clip.answered);
         if (fits && want[i] == text) content_add(c, AT(UTF8), AT(UTF8), 8, data, len);
@@ -1038,6 +1129,7 @@ static void clip_restore(void) {
 static void *clip_main(void *arg) {
     (void)arg;
     pthread_setname_np(pthread_self(), "bloodhush-clip");
+    g_clip.wl = on_wayland() && lede_wl_clip_open();
     for (;;) {
         pthread_mutex_lock(&g_clip.mu);
         Job *j = g_clip.first;
@@ -1158,7 +1250,12 @@ static struct {
     unsigned serial;
     bool asking_paste, asking_key;
     char key_session[200];
+    char paste_session[200]; /* the permission of a desktop that cannot remember one: good while this is open */
     bool key_held, watched;
+    char kwin_front[256]; /* KDE: the class of the window in front, as KWin tells */
+    uint32_t kwin_pid;
+    bool kwin_tells;
+    bool kde;            /* Plasma 5: its own shortcut service instead of the portal */
     char a11y_front[2][200]; /* where the app in front was last time */
     char a11y_focus[2][200]; /* and the text with the cursor */
     GSettings *list, *ours;
@@ -1401,7 +1498,8 @@ static void learn_app_id(void) {
 
 /* ------------------------------------------------------------------------------------------------ bus: paste by the portal */
 
-/* desktop-paste:  yes <app> <token>   or   no <app> -   one line for each way the app was started */
+/* desktop-paste:  yes <app> <token>   or   no <app> -   one line for each way the app was started.
+ * ask <app> -   allowed, but the desktop gave no token (KDE Plasma 5; GNOME with "Remember" off): it has to ask at each start */
 #define PASTE_NOTE "desktop-paste"
 
 static bool paste_note(char *word, size_t word_size, char *token, size_t token_size) {
@@ -1448,10 +1546,11 @@ static void set_paste(int state) {
 
 static void look_at_paste(void) {
     char word[8], token[256];
-    if (!(portal_number(REMOTE, "AvailableDeviceTypes") & 1) || portal_number(REMOTE, "version") < 2) set_paste(LEDE_PERM_NOT_REQUIRED);
+    if (g_bus.paste_session[0]) set_paste(LEDE_PERM_GRANTED);
+    else if (!(portal_number(REMOTE, "AvailableDeviceTypes") & 1) || portal_number(REMOTE, "version") < 2) set_paste(LEDE_PERM_NOT_REQUIRED);
     else if (!paste_note(word, sizeof word, token, sizeof token)) set_paste(LEDE_PERM_UNKNOWN);
     else if (!strcmp(word, "no")) set_paste(LEDE_PERM_DENIED);
-    else set_paste(token_is_good(token) ? LEDE_PERM_GRANTED : LEDE_PERM_UNKNOWN);
+    else set_paste(!strcmp(word, "yes") && token_is_good(token) ? LEDE_PERM_GRANTED : LEDE_PERM_UNKNOWN);
 }
 
 typedef struct { const char *session, *parent; } Opening;
@@ -1481,7 +1580,7 @@ static bool remote_open(char *session, size_t size, const char *token, const cha
         if (ok) *answer = a.code;
         ok = ok && a.code == 0 && a.results && g.g_variant_lookup(a.results, "devices", "u", &devices) && (devices & 1);
         if (ok && g.g_variant_lookup(a.results, "restore_token", "&s", &fresh) && *fresh) paste_note_put("yes", fresh);
-        else if (ok && !token) *answer = 3; /* allowed for now only: "Remember" was switched off */
+        else if (ok && !token) *answer = 3; /* allowed, and not to be remembered */
         answer_free(&a);
     }
     if (!ok) portal_session_close(session);
@@ -1498,6 +1597,11 @@ static void remote_open_job(BusJob *j) {
     RemoteJob *r = (RemoteJob *)j;
     char word[8], token[256];
     uint32_t answer;
+    if (g_bus.paste_session[0]) {
+        snprintf(r->session, sizeof r->session, "%s", g_bus.paste_session);
+        r->ok = true;
+        return;
+    }
     r->ok = atomic_load(&g_bus.paste) == LEDE_PERM_GRANTED && paste_note(word, sizeof word, token, sizeof token)
         && !strcmp(word, "yes") && token_is_good(token)
         && remote_open(r->session, sizeof r->session, token, "", &answer);
@@ -1526,7 +1630,7 @@ static void remote_press_job(BusJob *j) {
         p->ok &= r != NULL;
         if (r) g.g_variant_unref(r);
     }
-    portal_session_close(p->session);
+    if (strcmp(p->session, g_bus.paste_session)) portal_session_close(p->session);
 }
 
 /* Shows the question of the desktop. */
@@ -1544,8 +1648,15 @@ static void paste_ask_job(BusJob *j) {
         char session[200];
         uint32_t answer;
         if (remote_open(session, sizeof session, NULL, ask->parent, &answer)) {
-            portal_session_close(session);
-            set_paste(answer == 3 ? LEDE_PERM_UNKNOWN : LEDE_PERM_GRANTED);
+            if (g_bus.paste_session[0]) portal_session_close(g_bus.paste_session);
+            g_bus.paste_session[0] = 0;
+            if (answer == 3) {
+                snprintf(g_bus.paste_session, sizeof g_bus.paste_session, "%s", session);
+                paste_note_put("ask", "-");
+            } else {
+                portal_session_close(session);
+            }
+            set_paste(LEDE_PERM_GRANTED);
         } else if (answer == 1) {
             paste_note_put("no", "-");
             set_paste(LEDE_PERM_DENIED);
@@ -1810,7 +1921,7 @@ static void gnome_remove(void) {
     gnome_look();
 }
 
-/* ---- The portal for shortcuts: GNOME 48, KDE Plasma, Hyprland ---- */
+/* ---- The portal for shortcuts: GNOME 48, KDE Plasma 6, Hyprland ---- */
 
 static void shortcut_tell(bool down) {
     g_bus.key_held = down;
@@ -1892,6 +2003,10 @@ static void on_shortcuts_changed(GDBusConnection *c, const gchar *from, const gc
 static void on_session_closed(GDBusConnection *c, const gchar *from, const gchar *path, const gchar *face, const gchar *signal,
                               GVariant *args, gpointer data) {
     (void)c, (void)from, (void)face, (void)signal, (void)args, (void)data;
+    if (!strcmp(path, g_bus.paste_session)) { /* the person ended it, or the desktop did */
+        g_bus.paste_session[0] = 0;
+        set_paste(LEDE_PERM_UNKNOWN);
+    }
     if (strcmp(path, g_bus.key_session)) return;
     g_bus.key_session[0] = 0;
     shortcut_moved(false); /* its release will not come any more */
@@ -1934,11 +2049,119 @@ static bool portal_keys_start(void) {
     for (int i = 0; i < 2; i++)
         g.g_dbus_connection_signal_subscribe(g_bus.bus, PORTAL, SHORTCUTS, signals[i], PORTAL_PATH, NULL, G_DBUS_SIGNAL_FLAGS_NONE, on_shortcut, NULL, NULL);
     g.g_dbus_connection_signal_subscribe(g_bus.bus, PORTAL, SHORTCUTS, "ShortcutsChanged", PORTAL_PATH, NULL, G_DBUS_SIGNAL_FLAGS_NONE, on_shortcuts_changed, NULL, NULL);
-    g.g_dbus_connection_signal_subscribe(g_bus.bus, PORTAL, "org.freedesktop.portal.Session", "Closed", NULL, NULL, G_DBUS_SIGNAL_FLAGS_NONE, on_session_closed, NULL, NULL);
-    g.g_dbus_connection_signal_subscribe(g_bus.bus, NULL, "org.freedesktop.ScreenSaver", "ActiveChanged", NULL, NULL, G_DBUS_SIGNAL_FLAGS_NONE, on_locked, NULL, NULL);
-    g.g_dbus_connection_signal_subscribe(g_bus.bus, NULL, "org.gnome.ScreenSaver", "ActiveChanged", NULL, NULL, G_DBUS_SIGNAL_FLAGS_NONE, on_locked, NULL, NULL);
     set_keys(LEDE_KEYS_DESKTOP_SETUP, "");
     return true;
+}
+
+/* ---- The shortcut service of KDE Plasma 5 ----
+ * Its portal says yes to everything and then forgets the shortcut (seen with 5.27.11). The service behind it is the one all
+ * programs of KDE use. It tells of the press, of repeats and of the release, and its settings list the key. */
+
+#define KDE "org.kde.kglobalaccel"
+#define KDE_PATH "/kglobalaccel"
+#define KDE_FACE "org.kde.KGlobalAccel"
+enum { KDE_PRESENT = 2, KDE_NOT_FROM_BEFORE = 4, KDE_DEFAULT = 8 };
+enum { QT_SHIFT = 0x02000000, QT_CTRL = 0x04000000, QT_ALT = 0x08000000, QT_META = 0x10000000 };
+
+static GVariant *kde_action(void) {
+    return g.g_variant_new("(^as)", (const char *const[]){"bloodhush", "dictate", "Bloodhush", "Dictate", NULL});
+}
+
+/* A key as Qt counts them, for people. Empty when there is none. */
+void lede_linux_qt_label(int32_t key, char *out, size_t size) {
+    static const struct { int32_t key; const char *name; } names[] = {
+        {0x20, "Space"}, {0x01000000, "Esc"}, {0x01000001, "Tab"}, {0x01000003, "Backspace"}, {0x01000004, "Enter"},
+        {0x01000005, "Enter"}, {0x01000006, "Insert"}, {0x01000007, "Delete"}, {0x01000008, "Pause"}, {0x01000009, "Print"},
+        {0x01000010, "Home"}, {0x01000011, "End"}, {0x01000012, "Left"}, {0x01000013, "Up"}, {0x01000014, "Right"},
+        {0x01000015, "Down"}, {0x01000016, "PageUp"}, {0x01000017, "PageDown"}, {0x01000055, "Menu"}};
+    int32_t plain = key & 0x01ffffff;
+    char name[16] = "";
+    *out = 0;
+    if (!plain) return;
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++)
+        if (names[i].key == plain) snprintf(name, sizeof name, "%s", names[i].name);
+    if (!name[0] && plain > 0x20 && plain < 0x7f) snprintf(name, sizeof name, "%c", plain);
+    if (!name[0] && plain >= 0x01000030 && plain < 0x01000030 + 35) snprintf(name, sizeof name, "F%d", plain - 0x01000030 + 1);
+    snprintf(out, size, "%s%s%s%s%s", key & QT_CTRL ? "Ctrl+" : "", key & QT_ALT ? "Alt+" : "", key & QT_SHIFT ? "Shift+" : "",
+             key & QT_META ? "Super+" : "", name[0] ? name : "?");
+}
+
+static void kde_told(GVariant *keys) { /* ai */
+    int32_t key = 0;
+    char label[96];
+    if (keys && g.g_variant_n_children(keys)) g.g_variant_get_child(keys, 0, "i", &key);
+    lede_linux_qt_label(key, label, sizeof label);
+    set_keys(label[0] ? LEDE_KEYS_DESKTOP_HOLD : LEDE_KEYS_DESKTOP_SETUP, label);
+}
+
+static void on_kde_key(GDBusConnection *c, const gchar *from, const gchar *path, const gchar *face, const gchar *signal,
+                       GVariant *args, gpointer data) {
+    (void)c, (void)from, (void)path, (void)face, (void)data;
+    const char *id = NULL;
+    g.g_variant_get_child(args, 1, "&s", &id);
+    if (atomic_load(&g_bus.keys) == LEDE_KEYS_DESKTOP_HOLD && !strcmp(id, "dictate")) shortcut_moved(!strcmp(signal, "globalShortcutPressed"));
+}
+
+static void on_kde_changed(GDBusConnection *c, const gchar *from, const gchar *path, const gchar *face, const gchar *signal,
+                           GVariant *args, gpointer data) {
+    (void)c, (void)from, (void)path, (void)face, (void)signal, (void)data;
+    const char *who = "";
+    GVariant *action = g.g_variant_get_child_value(args, 0), *keys = g.g_variant_get_child_value(args, 1);
+    if (g.g_variant_n_children(action)) g.g_variant_get_child(action, 0, "&s", &who);
+    if (!strcmp(who, "bloodhush")) kde_told(keys);
+    g.g_variant_unref(action);
+    g.g_variant_unref(keys);
+}
+
+/* Takes the key the person has set, or Ctrl+Alt+Space when there is none yet. `again`: also when they once took it away. */
+static void kde_install(bool again) {
+    GVariant *r = bus_call(g_bus.bus, KDE, KDE_PATH, KDE_FACE, "doRegister", kde_action(), BUS_CALL_MS);
+    if (!r) return;
+    g.g_variant_unref(r);
+    for (int i = 0; i < 2; i++) {
+        GVariantBuilder keys;
+        g.g_variant_builder_init(&keys, VT("ai"));
+        g.g_variant_builder_add(&keys, "i", (int32_t)(QT_CTRL | QT_ALT | 0x20));
+        uint32_t flags = !i ? KDE_PRESENT | KDE_DEFAULT : KDE_PRESENT | (again ? KDE_NOT_FROM_BEFORE : 0);
+        GVariant *action = kde_action(), *names = g.g_variant_get_child_value(action, 0);
+        r = bus_call(g_bus.bus, KDE, KDE_PATH, KDE_FACE, "setShortcut", g.g_variant_new("(@asaiu)", names, &keys, flags), BUS_CALL_MS);
+        g.g_variant_unref(names);
+        g.g_variant_unref(action);
+        if (r && i) {
+            GVariant *set = g.g_variant_get_child_value(r, 0);
+            kde_told(set);
+            g.g_variant_unref(set);
+            note_write(KEY_NOTE, "kde\n");
+        }
+        if (r) g.g_variant_unref(r);
+    }
+}
+
+/* The key goes back to the desktop while the app is not there. It keeps the setting. */
+static void kde_end(void) {
+    GVariant *r = atomic_load(&g_bus.keys) == LEDE_KEYS_DESKTOP_HOLD
+        ? bus_call(g_bus.bus, KDE, KDE_PATH, KDE_FACE, "setInactive", kde_action(), BUS_CALL_MS) : NULL;
+    if (r) g.g_variant_unref(r);
+}
+
+static void kde_remove(void) {
+    GVariant *r = bus_call(g_bus.bus, KDE, KDE_PATH, KDE_FACE, "unregister", g.g_variant_new("(ss)", "bloodhush", "dictate"), BUS_CALL_MS);
+    if (r) g.g_variant_unref(r);
+    set_keys(LEDE_KEYS_DESKTOP_SETUP, "");
+}
+
+static bool kde_start(void) {
+    const char *desktop = getenv("XDG_CURRENT_DESKTOP"), *version = getenv("KDE_SESSION_VERSION");
+    if (!desktop || !strstr(desktop, "KDE") || !version || strcmp(version, "5")) return false;
+    GVariant *r = bus_call(g_bus.bus, KDE, KDE_PATH, KDE_FACE, "allMainComponents", NULL, BUS_CALL_MS); /* is it there? */
+    if (!r) return false;
+    g.g_variant_unref(r);
+    static const char *const signals[] = {"globalShortcutPressed", "globalShortcutReleased"};
+    for (int i = 0; i < 2; i++)
+        g.g_dbus_connection_signal_subscribe(g_bus.bus, KDE, KDE ".Component", signals[i], "/component/bloodhush", NULL, G_DBUS_SIGNAL_FLAGS_NONE, on_kde_key, NULL, NULL);
+    g.g_dbus_connection_signal_subscribe(g_bus.bus, KDE, KDE_FACE, "yourShortcutGotChanged", KDE_PATH, NULL, G_DBUS_SIGNAL_FLAGS_NONE, on_kde_changed, NULL, NULL);
+    set_keys(LEDE_KEYS_DESKTOP_SETUP, "");
+    return g_bus.kde = true;
 }
 
 static void open_keyboard_settings(void) {
@@ -1963,6 +2186,9 @@ static void key_setup_job(BusJob *j) {
         if (!r) open_keyboard_settings();
     } else if (g_bus.list) {
         gnome_install();
+    } else if (g_bus.kde) {
+        kde_install(true);
+        if (atomic_load(&g_bus.keys) == LEDE_KEYS_DESKTOP_SETUP) open_keyboard_settings(); /* another program has this key */
     } else if (!g_bus.asking_key) {
         g_bus.asking_key = true;
         portal_bind(ask->parent);
@@ -2115,10 +2341,66 @@ static bool a11y_window(FrontJob *f, const char *app, const char *window) {
     return f->found = true;
 }
 
+/* ---- KWin says it itself, to a script of a few lines that it runs for us. Only the class and the process, no titles ---- */
+
+#define KWIN "org.kde.KWin"
+#define KWIN_SCRIPTS "org.kde.kwin.Scripting"
+#define FRONT_FACE "app.bloodhush.Front"
+
+static void on_kwin_front(GDBusConnection *c, const gchar *from, const gchar *path, const gchar *face, const gchar *method,
+                          GVariant *args, GDBusMethodInvocation *call, gpointer data) {
+    (void)c, (void)from, (void)path, (void)face, (void)method, (void)data;
+    const char *class = "", *pid = "";
+    g.g_variant_get(args, "(&s&s)", &class, &pid);
+    snprintf(g_bus.kwin_front, sizeof g_bus.kwin_front, "%s", class);
+    g_bus.kwin_pid = (uint32_t)strtoul(pid, NULL, 10);
+    g_bus.kwin_tells = true;
+    lede_internal_bump_active_app_gen();
+    g.g_dbus_method_invocation_return_value(call, NULL);
+}
+
+static void kwin_forget(void) {
+    GVariant *r = bus_call(g_bus.bus, KWIN, "/Scripting", KWIN_SCRIPTS, "unloadScript", g.g_variant_new("(s)", "bloodhush-front"), BUS_CALL_MS);
+    if (r) g.g_variant_unref(r);
+}
+
+static void kwin_start(void) {
+    const char *desktop = getenv("XDG_CURRENT_DESKTOP"), *run = getenv("XDG_RUNTIME_DIR");
+    if (!desktop || !strstr(desktop, "KDE") || !run || *run != '/') return;
+    static const GDBusInterfaceVTable table = {.method_call = on_kwin_front};
+    GDBusNodeInfo *node = g.g_dbus_node_info_new_for_xml(
+        "<node><interface name='" FRONT_FACE "'><method name='Front'><arg type='s' direction='in'/><arg type='s' direction='in'/>"
+        "</method></interface></node>", NULL);
+    if (!node || !g.g_dbus_connection_register_object(g_bus.bus, "/front", node->interfaces[0], &table, NULL, NULL, NULL)) return;
+    char path[512], script[1024];
+    snprintf(path, sizeof path, "%s/bloodhush-front.js", run);
+    int n = snprintf(script, sizeof script, /* Plasma 6 calls windows what Plasma 5 calls clients */
+        "const tell = (w) => callDBus('%s', '/front', '" FRONT_FACE "', 'Front', w ? String(w.resourceClass) : '', w ? String(w.pid) : '');\n"
+        "(workspace.windowActivated || workspace.clientActivated).connect(tell);\n"
+        "tell(workspace.activeWindow || workspace.activeClient);\n", g.g_dbus_connection_get_unique_name(g_bus.bus));
+    (void)unlink(path);
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+    bool ok = fd >= 0 && write(fd, script, (size_t)n) == n;
+    if (fd >= 0) close(fd);
+    if (!ok) return;
+    kwin_forget(); /* of an app that was killed */
+    GVariant *r = bus_call(g_bus.bus, KWIN, "/Scripting", KWIN_SCRIPTS, "loadScript", g.g_variant_new("(ss)", path, "bloodhush-front"), BUS_CALL_MS);
+    if (!r) return;
+    g.g_variant_unref(r);
+    r = bus_call(g_bus.bus, KWIN, "/Scripting", KWIN_SCRIPTS, "start", NULL, BUS_CALL_MS);
+    if (r) g.g_variant_unref(r);
+}
+
 /* Wayland tells nobody which window is in front. The bus for screen readers does, for apps made with GTK or Qt: the
  * terminals of the desktops among them, and for those it matters, because they paste with another key. */
 static void front_job(BusJob *j) {
     FrontJob *f = (FrontJob *)j;
+    if (g_bus.kwin_tells) {
+        f->found = g_bus.kwin_front[0];
+        f->pid = g_bus.kwin_pid;
+        snprintf(f->name, sizeof f->name, "%s", g_bus.kwin_front);
+        return;
+    }
     uint64_t until = now() + 120;
     if (!a11y_ready()) return;
     if (!(g_bus.a11y_front[0][0] && a11y_window(f, g_bus.a11y_front[0], g_bus.a11y_front[1]))) {
@@ -2194,18 +2476,29 @@ static void *bus_main(void *arg) {
     g.g_free(address);
     if (g_bus.bus) {
         learn_app_id();
-        bool portal = portal_keys_start();
+        g.g_dbus_connection_signal_subscribe(g_bus.bus, PORTAL, "org.freedesktop.portal.Session", "Closed", NULL, NULL, G_DBUS_SIGNAL_FLAGS_NONE, on_session_closed, NULL, NULL);
+        static const char *const savers[] = {"org.freedesktop.ScreenSaver", "org.gnome.ScreenSaver"};
+        for (int i = 0; i < 2; i++)
+            g.g_dbus_connection_signal_subscribe(g_bus.bus, NULL, savers[i], "ActiveChanged", NULL, NULL, G_DBUS_SIGNAL_FLAGS_NONE, on_locked, NULL, NULL);
+        kwin_start();
+        bool portal = kde_start() || portal_keys_start();
         if (!portal && !gnome_start()) set_keys(LEDE_KEYS_NONE, "");
         look_at_paste();
         atomic_store(&g_bus.looked, true);
         lede_linux_input_wake();
         char *note = portal ? note_read(KEY_NOTE) : NULL;
-        if (note) portal_bind(""); /* said yes before: the desktop knows, and does not ask again */
+        if (note && g_bus.kde) kde_install(false);
+        else if (note) portal_bind(""); /* said yes before: the desktop knows, and does not ask again */
         free(note);
+        char word[8], token[256];
+        if (atomic_load(&g_bus.paste) == LEDE_PERM_UNKNOWN && paste_note(word, sizeof word, token, sizeof token) && !strcmp(word, "ask"))
+            paste_ask_job(calloc(1, sizeof(AskJob)));
     }
     atomic_store(&g_bus.looked, true);
     /* Also without a bus (Sway without dbus-run-session): somebody has to send back the jobs, or the app waits for ever */
     while (!atomic_load(&g_bus.stop)) g.g_main_context_iteration(g_bus.ctx, TRUE);
+    if (g_bus.kde) kde_end();
+    if (g_bus.kwin_tells) kwin_forget();
     if (g_bus.bus) g.g_dbus_connection_close_sync(g_bus.bus, NULL, NULL);
     return NULL;
 }
@@ -2285,6 +2578,7 @@ int32_t lede_linux_desktop_key_setup(unsigned long parent) {
 static void key_remove_job(BusJob *j) {
     (void)j;
     gnome_remove();
+    if (g_bus.kde) kde_remove();
     if (g_bus.key_session[0]) {
         char session[200];
         snprintf(session, sizeof session, "%s", g_bus.key_session);
@@ -2452,7 +2746,7 @@ static void paste_job(Job *job) {
     } else {
         if (!(g_clip.restore_at && g_clip.before && g_clip.ours)) { /* otherwise the last paste is not over: keep what was there before it */
             forget_before();
-            g_clip.before = g_clip.ours ? g_clip.ours : clip_snapshot();
+            g_clip.before = g_clip.ours ? g_clip.ours : clip_snapshot(g_clip.wl);
             if (g_clip.ours) g_clip.ours->refs++;
         }
         g_clip.restore_at = 0;
@@ -2478,7 +2772,7 @@ static void paste_job(Job *job) {
     bool pressed;
     if (wayland) {
         /* The desktop learns of the new text on its own way. Once it has fetched it, the next paste gets it. */
-        uint64_t soon = now() + 120;
+        uint64_t soon = now() + (g_clip.wl && g_clip.ours->temporary ? 20 : 120); /* no desktop reads a secret: no use to wait */
         CLIP_WAIT(g_clip.taken, soon);
         CLIP_WAIT(atomic_load(&remote.job.done), 0);
         if (other.found) how = lede_linux_how_to_paste(other.name);
@@ -2567,7 +2861,7 @@ static void adopt_job(Job *job) {
     (void)job;
     xcb_window_t owner = clip_owner();
     if (!owner || owner == g_clip.win) return;
-    Content *c = clip_snapshot();
+    Content *c = clip_snapshot(false);
     if (c && clip_owner() == owner) clip_own(c);
     else content_drop(c);
 }

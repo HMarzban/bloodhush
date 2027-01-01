@@ -60,7 +60,7 @@ fn build_linux() {
     for folder in String::from_utf8_lossy(&flags.stdout).split_whitespace().filter_map(|f| f.strip_prefix("-I")) {
         build.flag("-isystem").flag(folder);
     }
-    for file in ["csrc/linux_ui.c", "csrc/linux_input.c", "csrc/linux_tray.c"] {
+    for file in ["csrc/linux_ui.c", "csrc/linux_input.c", "csrc/linux_wl_clip.c", "csrc/linux_tray.c"] {
         if std::path::Path::new(file).exists() {
             build.file(file);
         }
