@@ -784,7 +784,7 @@ async function kept() {
   await other.waitForTimeout(150);
   const after = await other.locator("#appearance-live-hud").innerText();
   check("the preview is the sample again once a dictation has ended", /We mended/.test(during) && /This is how your words/.test(after) && !/We mended|0:10/.test(after), `${during} || ${after}`);
-  // The sample moves, and then stands still until somebody points at it
+  // The sample moves, and then stands still until somebody points at it. How many pictures come in half a second is up to the computer: 7 when it was busy
   const drawn = (ms) => other.evaluate((wait) => new Promise((done) => {
     let n = 0;
     const real = CanvasRenderingContext2D.prototype.clearRect;
@@ -798,10 +798,10 @@ async function kept() {
   const first = await drawn(500);
   await other.waitForTimeout(4200);
   const then = await drawn(500);
-  check("the sample on the Style page moves at first and then rests", first > 10 && then === 0 && (await moving()).length === 0, `${first} then ${then} pictures, ${await moving()} animations`);
+  check("the sample on the Style page moves at first and then rests", first > 3 && then === 0 && (await moving()).length === 0, `${first} then ${then} pictures, ${await moving()} animations`);
   await other.locator("#appearance-live-hud").hover();
   const again = await drawn(500);
-  check("and moves again under the pointer", again > 10 && (await moving()).length > 0, `${again}`);
+  check("and moves again under the pointer", again > 3 && (await moving()).length > 0, `${again}`);
   await go(other, "settings/shortcuts");
   check("the page says where the desktop keeps the key", await has(other, "Custom Shortcuts"));
   await go(other, "settings/vocabulary");
@@ -851,8 +851,9 @@ async function recording() {
       await page.waitForTimeout(500);
       check(`${name}: two modifiers are not taken while they are held`, !saves().includes(keys.join("+")));
       for (const c of keys) { await app_("up", c); await page.keyboard.up(c); }
-      await page.waitForTimeout(300);
-      const last = a.called("shortcut.save").at(-1).params;
+      const saved = () => a.called("shortcut.save").at(-1).params;
+      for (let i = 0; i < 60 && !(saved().actionId === action && await capture.getAttribute("aria-pressed") === "false"); i++) await page.waitForTimeout(50);
+      const last = saved();
       check(`${name}: ${keys.join("+")} is saved for ${action} when both are up, and named right`, last.actionId === action && last.keys.join("+") === keys.join("+") && last.mode === mode
         && await capture.getAttribute("aria-pressed") === "false" && (await page.locator('[data-role="mode-select"] option:checked').allInnerTexts()).join() === label, JSON.stringify(last));
     }

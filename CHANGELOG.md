@@ -22,7 +22,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Chan
 - After a recording the app gives its memory back: 156 MB stay instead of 224 (macOS, two language models loaded).
 - No more than two language models stay in memory, apart from the pinned ones. Before, every language used once stayed, each about 50 MB.
 - `package.blood` of the app says what it may use, as the other seven parts do. The network is in none of them, so the compiler refuses code in Blood that opens a connection.
-- The display says **Auto** until a language was heard. It used to name the one of last time.
+- With Auto-Detect the display says **Auto** until a language was heard. It used to name the one of last time. A language that you chose is named from the start.
 
 ### Fixed
 
@@ -41,7 +41,10 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Chan
 - macOS: the shortcuts for Switch Profile and Hands-Free no longer write "µ" or "Î" into the text.
 - Auto-Detect says when Language Detection is not installed, and has a button for it. Fetched on the command line, it works without a restart.
 - A language download goes on while you dictate. It stood at "Starting… 0%".
-- The list of languages in the floating display closes when the dictation ends. On Wayland it also closes when the pointer has left the display for 3 seconds.
+- The list of languages in the floating display closes when the dictation ends. On Wayland it also closes when the pointer has left the display for 3 seconds, or did nothing on it for 6.
+- Linux with GNOME on X11: the icon in the top bar is red while you dictate. It could stay plain, or stay red afterwards.
+- Linux with GNOME on Wayland: a tap half a second after the last one starts a dictation. It was taken for a key that is held, and the dictation was lost.
+- Linux with X11: Enter held for long after Commit & Return no longer keeps the text on the clipboard. The text goes in when you let go, and Return follows.
 - macOS: the first timer no longer counts the time in which macOS asks for the microphone.
 - Shortcuts offers ways of pressing, such as Double-Tap, for Dictate only. For other actions they had no effect.
 - Live text no longer moves the floating display sideways for a moment. On Linux and Windows the display takes its full size with the first words.

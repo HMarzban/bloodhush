@@ -35,6 +35,7 @@ On this computer: `make lint test-rust test-blood`, and the page suites in `test
 | `ui/native.mjs`, the strength of the voice is not inherited | on the UI before the repair, in all four styles |
 | `linux/` tests of the crate with a screen and a sound server | in CI without these packages: red, not skipped |
 | `lab/macos/case_send.sh` | letters instead of a paste, rare: Safari 27 does it when the same text comes twice and the page emptied its field at once. Two sentences now take turns |
+| `ui/native.mjs`, two modifiers saved; the sample moves | red without a fault in the app, three suites at once on a busy computer: one waited 300 ms, one wanted 10 pictures. Now they wait for the state |
 | All others | not written down yet. Add a line when you touch one |
 
 Known gap: no check in CI reads a pasted text in another app. Only the lab does.

@@ -30,6 +30,9 @@
 - macOS: the window of the display asks the page what is under the pointer and lets clicks through where nothing is drawn.
 - Windows: Enter or a shortcut of Bloodhush held for longer than half a second no longer reaches the app in front with its repeats, and Alt+Shift+D held no longer switches Hands-Free on and off.
 - `LEDE_INJECT_FLAG_RETURN`: Return after the paste, 120 ms later on macOS, 150 on Windows, 60 on X11.
+- Linux: the icon sends `PropertiesChanged` with its new values. GNOME's extension asks for them only when its shell is at rest, and a moving display on X11 keeps it busy.
+- Linux, GNOME on Wayland: one repeat of the shortcut followed by silence is a press of its own (`HeldKey::silence`). GNOME repeats a held shortcut and never says when it is let go.
+- Linux, X11: `LEDE_INJECT_LATER` also while a key of ours is down. The paste used to give up after 1.5 s and only copied the text.
 
 ## [1.1.1] - 2027-01-02
 

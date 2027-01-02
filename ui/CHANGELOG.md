@@ -26,7 +26,8 @@
 
 - The strength of the voice (`--hud-energy`) and the kept width (`--hud-kept`) are registered as not inherited, and the first is set only on the shape that draws from it. WebKit kept a new style for every element below, 20 times a second.
 - Captions show the newest two lines while someone speaks.
-- Menus of the display close with the dictation, and, where the desktop hears the keys, 3 seconds after the pointer has left the display.
+- Menus of the display close with the dictation, and, where the desktop hears the keys, 3 seconds after the pointer has left the display, or after 6 seconds in which it did nothing there. XWayland never says that it left.
+- The language chip names a chosen language from the first dictation on, not **Auto**.
 - Live text no longer moves the display: on the Mac its window has room for the longest text, on Linux and Windows the display takes its full size with the first words.
 - "New line" said alone is named in the display.
 - Shortcuts: ways of pressing and the bar for holding are there for Dictate only.
