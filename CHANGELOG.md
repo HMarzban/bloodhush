@@ -47,6 +47,10 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Chan
 - macOS: clicks beside the floating display reach the app below, also around Dynamic Notch.
 - The message that a language is ready no longer covers the buttons of the guide.
 
+### For developers
+
+- CI answers a push in parallel jobs, and every branch is tested at each push. Thirty dictations and speech on emulated old processors run on `main`, on pull requests and for a release. The speech there is now also read, not only waited for. Rules for tests in `tests/README.md`, drivers for clean guests in `tests/lab/`.
+
 ## [1.1.1] - 2027-01-02
 
 ### Added

@@ -57,6 +57,7 @@ bash tests/linux/install.sh <archive> [archive of 1.0.1]        # also in CI: up
 bash tests/linux/memory.sh <program> <folder of models> [count] # also in CI with 30 dictations: memory of the pages, floating display alive
 python3 tests/linux/desktop.py                                  # only on a real GNOME desktop, before a release: flash, title bar, rest, scale
 powershell -File tests\windows\smoke.ps1 [-Installer]           # also in CI
+gh workflow run ci.yml --ref <branch> -f full=true              # a push to a branch runs the small set by itself
 
 # Work on ui/ without the app: any plain file server on ui/, then index.html?sample (labelled as made up)
 
@@ -80,6 +81,8 @@ make ui-server    # 127.0.0.1 HTTP 200 /rpc + SSE /events UI server (PORT=0)
 ./out/bloodhush --transcribe sample.m4a --lang auto --format json
 ./out/bloodhush --transcribe sample.wav --lang en --beam 4 --context "TinyASR Blood" --format srt
 ```
+
+**[`tests/README.md`](tests/README.md): the sizes of a run and the rules for a check (seen failing once, result read in the other app, no silent second try). The testers' drivers for clean guests are in `tests/lab/`: use them, do not write new ones.**
 
 For UI/website edits, always verify balanced CSS braces, LF line endings (no CRLF), zero structural emojis, and live headless Chrome CDP checks (0 console/page/network errors across Dark, Light, Blood, Cyberpunk, RTL, desktop 1440px, and mobile 390px) plus real click-through assertions on every interactive control.
 

@@ -1,0 +1,3 @@
+# guest: held.sh KEYCODE... : dictation by held key, KEYCODE pressed in the middle while Option is still down; then what is there
+cd ~/t; te(){ ./ax $(pgrep -x TextEdit) | tail -n +2 | tr '\n' '|'; }; (open -a TextEdit &); sleep .7
+for kc in "$@"; do python3 ui.py k cmd+a k delete; A=$(python3 hl.py 1 | head -1); ./seq d 61 p 300 play f1.wav wait p 200 d $kc p 70 u $kc p 300 >/dev/null & sleep 2.9; screencapture -x /tmp/h$kc.png; wait; ./seq u 61 p 1200 >/dev/null; screencapture -x /tmp/i$kc.png; echo "held + key $kc: [$(te)] $A -> $(python3 hl.py 1 | head -1)"; sips -Z 1440 /tmp/?$kc.png >/dev/null; done

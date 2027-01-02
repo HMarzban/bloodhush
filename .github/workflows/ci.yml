@@ -1,14 +1,25 @@
 name: Bloodhush CI
 
+# Two sizes. Each push to a branch: everything that answers within about five minutes. `main`, a pull request, a release
+# and a start by hand with "full": also thirty dictations and speech on emulated old processors.
 on:
   push:
-    branches: [main]
+    paths-ignore: ["**.md"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      full:
+        description: "Also thirty dictations and speech on old processors"
+        type: boolean
+        default: false
   workflow_call: # release.yml ships the files that were tested here
+    inputs:
+      full:
+        type: boolean
+        default: true
 
 concurrency:
-  group: bloodhush-ci-${{ github.workflow }}-${{ github.ref }}
+  group: bloodhush-ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }} # a full run by hand goes on when somebody pushes
   cancel-in-progress: true
 
 permissions:
@@ -19,6 +30,17 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  size:
+    name: What has to run
+    runs-on: ubuntu-24.04
+    outputs:
+      full: ${{ steps.size.outputs.full }}
+    steps:
+      - id: size
+        env:
+          FULL: ${{ inputs.full || github.event_name == 'pull_request' || github.ref == 'refs/heads/main' }}
+        run: echo "full=$FULL" | tee -a "$GITHUB_OUTPUT"
+
   ui-check:
     name: UI Syntax & Asset Integrity
     runs-on: ubuntu-24.04
@@ -217,8 +239,7 @@ jobs:
           retention-days: 7
 
   linux-x64:
-    name: Linux x64
-    needs: linux-build
+    name: Linux x64, tests of the code
     runs-on: ubuntu-24.04
     env:
       BLOOD_CPU: generic # Blood's default needs AVX2: on an older or cheaper processor the app would end before it starts
@@ -229,9 +250,7 @@ jobs:
       - name: Install Linux toolchain & audio headers
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang pkg-config libasound2-dev libgtk-3-dev libwebkit2gtk-4.1-dev \
-            xvfb openbox xdotool wmctrl x11-utils imagemagick dbus-daemon python3-gi desktop-file-utils qemu-user-static \
-            pipewire pipewire-pulse pipewire-alsa wireplumber pulseaudio-utils
+          sudo apt-get install -y --no-install-recommends clang pkg-config libasound2-dev libgtk-3-dev libwebkit2gtk-4.1-dev
 
       - name: Install Rust stable (>= 1.88)
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -270,65 +289,6 @@ jobs:
             exit 1
           fi
 
-      - name: Take the packages
-        id: package
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-linux-x86_64
-          path: out
-
-      # From here on a step that fails does not hide what the next ones have to say
-      - name: The .tar.gz, install, update and remove
-        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
-        run: |
-          curl -fsSL -o /tmp/old.tar.gz https://github.com/HMarzban/bloodhush/releases/download/v1.0.1/bloodhush-linux-x86_64.tar.gz
-          bash tests/linux/install.sh out/bloodhush-linux-x86_64.tar.gz /tmp/old.tar.gz
-
-      - name: The .deb
-        id: deb
-        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
-        run: sudo apt-get install -y ./out/bloodhush-linux-x86_64.deb
-
-      - name: The installed app on a desktop of its own
-        if: ${{ !cancelled() && steps.deb.outcome == 'success' }}
-        run: |
-          bloodhush --download-model all-core --model-dir /tmp/models
-          SMOKE_SHOTS="$PWD/out/shots" bash tests/linux/smoke.sh bloodhush /tmp/models
-
-      - name: Thirty dictations, its memory and its floating display
-        if: ${{ !cancelled() && steps.deb.outcome == 'success' }}
-        run: |
-          bloodhush --download-model all-core --model-dir /tmp/models > /dev/null
-          bash tests/linux/memory.sh bloodhush /tmp/models 30
-
-      - name: On processors without AVX and without AVX2
-        if: ${{ !cancelled() && steps.deb.outcome == 'success' }}
-        run: |
-          bloodhush --download-model all-core --model-dir /tmp/models > /dev/null
-          for cpu in Nehalem IvyBridge; do
-            echo "== $cpu"
-            qemu-x86_64-static -cpu "$cpu" /usr/bin/bloodhush --self-test
-            timeout 300 qemu-x86_64-static -cpu "$cpu" /usr/bin/bloodhush --transcribe tests/linux/clip.wav --model-dir /tmp/models --lang en
-          done
-
-      - name: They start on Ubuntu 22.04 and Debian 12 too
-        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
-        run: |
-          for system in ubuntu:22.04 debian:12; do
-            docker run --rm -v "$PWD/out:/out:ro" "$system" sh -c '
-              apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends /out/bloodhush-linux-x86_64.deb >/dev/null 2>&1 &&
-              bloodhush --version && bloodhush --self-test'
-          done
-
-      - name: Keep the pictures
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pictures-linux-x86_64
-          path: out/shots
-          if-no-files-found: ignore
-          retention-days: 7
-
       - name: Verify --doctor --plain is 7-bit ASCII and read-only
         run: |
           TMPH="$(mktemp -d)"
@@ -350,6 +310,160 @@ jobs:
           print(f"doctor --plain ASCII check passed ({len(raw)} bytes)")
           PY
 
+  # From here on each job takes the finished package, so none of them waits for another
+
+  linux-desktop:
+    name: Linux x64, the packages on a desktop
+    needs: linux-build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: What the test needs
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends xvfb openbox xdotool wmctrl x11-utils imagemagick dbus-daemon python3-gi desktop-file-utils \
+            pipewire pipewire-pulse pipewire-alsa wireplumber pulseaudio-utils
+
+      - name: Take the packages
+        id: take
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-linux-x86_64
+          path: out
+
+      - name: The .tar.gz, install, update and remove
+        run: |
+          curl -fsSL -o /tmp/old.tar.gz https://github.com/HMarzban/bloodhush/releases/download/v1.0.1/bloodhush-linux-x86_64.tar.gz
+          bash tests/linux/install.sh out/bloodhush-linux-x86_64.tar.gz /tmp/old.tar.gz
+
+      - name: The .deb
+        id: deb
+        if: ${{ !cancelled() && steps.take.outcome == 'success' }}
+        run: sudo apt-get install -y ./out/bloodhush-linux-x86_64.deb
+
+      - name: The installed app on a desktop of its own
+        if: ${{ !cancelled() && steps.deb.outcome == 'success' }}
+        run: |
+          bloodhush --download-model all-core --model-dir /tmp/models
+          SMOKE_SHOTS="$PWD/out/shots" bash tests/linux/smoke.sh bloodhush /tmp/models
+
+      - name: Keep the pictures
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pictures-linux-x86_64
+          path: out/shots
+          if-no-files-found: ignore
+          retention-days: 7
+
+
+  linux-memory:
+    name: Linux x64, thirty dictations
+    needs: [size, linux-build]
+    if: needs.size.outputs.full == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: What the test needs
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends xvfb openbox xdotool wmctrl x11-utils imagemagick dbus-daemon python3-gi desktop-file-utils \
+            pipewire pipewire-pulse pipewire-alsa wireplumber pulseaudio-utils
+
+      - name: Take the packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-linux-x86_64
+          path: out
+
+      - name: The .deb
+        run: sudo apt-get install -y ./out/bloodhush-linux-x86_64.deb
+
+      - name: The languages
+        run: bloodhush --download-model all-core --model-dir /tmp/models
+
+      - name: Thirty dictations, its memory and its floating display
+        run: bash tests/linux/memory.sh bloodhush /tmp/models 30
+
+  linux-old-processor:
+    name: Linux x64, without ${{ matrix.without }}
+    needs: [size, linux-build]
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { cpu: Nehalem, without: AVX }
+          - { cpu: IvyBridge, without: AVX2 }
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: What the test needs
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-user-static
+
+      - name: Take the packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-linux-x86_64
+          path: out
+
+      - name: The .deb
+        run: sudo apt-get install -y ./out/bloodhush-linux-x86_64.deb
+
+      - name: It starts
+        run: qemu-x86_64-static -cpu ${{ matrix.cpu }} /usr/bin/bloodhush --self-test
+
+      - name: It writes down what was said
+        if: needs.size.outputs.full == 'true'
+        shell: bash # with pipefail
+        run: |
+          bloodhush --download-model all-core --model-dir /tmp/models > /dev/null
+          timeout 300 qemu-x86_64-static -cpu ${{ matrix.cpu }} /usr/bin/bloodhush --transcribe tests/linux/clip.wav --model-dir /tmp/models --lang en | tee said.txt
+          grep -qi "fox jumps over the lazy dog" said.txt
+
+  linux-other-systems:
+    name: Linux x64, ${{ matrix.system }}
+    needs: linux-build
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ["ubuntu:22.04", "debian:12"]
+    steps:
+      - name: Take the packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-linux-x86_64
+          path: out
+
+      - name: It starts there too
+        run: |
+          docker run --rm -v "$PWD/out:/out:ro" ${{ matrix.system }} sh -c '
+            apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends /out/bloodhush-linux-x86_64.deb >/dev/null 2>&1 &&
+            bloodhush --version && bloodhush --self-test'
+
+  windows-tests:
+    name: Windows x64, tests of the native code
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust stable (>= 1.88)
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Test native/host Rust crate
+        working-directory: native/host
+        shell: pwsh
+        run: cargo test
+
   windows-x64:
     name: Windows x64
     runs-on: windows-latest
@@ -365,11 +479,6 @@ jobs:
       - name: Install Blood ${{ env.BLOOD_VERSION }}
         shell: pwsh
         run: pwsh -File scripts/install-blood.ps1
-
-      - name: Test native/host Rust crate
-        working-directory: native/host
-        shell: pwsh
-        run: cargo test
 
       - name: Build and stage lede_host.lib + lede_host.h (copy, no symlinks)
         id: stage
@@ -434,3 +543,23 @@ jobs:
           New-Item -ItemType Directory -Force -Path out | Out-Null
           blood build lede_core --emit cdylib --emit-header out\lede_core.h -o out\lede_core.dll
           Get-Item out\lede_core.dll, out\lede_core.h
+
+  all-green:
+    name: All of it is green
+    needs: [size, ui-check, macos-arm64, linux-build, linux-x64, linux-desktop, linux-memory, linux-old-processor, linux-other-systems, windows-tests, windows-x64]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      # A job that was skipped counts as green for GitHub. Here only the one job that a small run leaves out may be skipped
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+          FULL: ${{ needs.size.outputs.full }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          jobs = {name: job["result"] for name, job in json.loads(os.environ["NEEDS"]).items()}
+          may_skip = set() if os.environ["FULL"] == "true" else {"linux-memory"}
+          bad = {n: r for n, r in jobs.items() if r != "success" and not (r == "skipped" and n in may_skip)}
+          print(f"full: {os.environ['FULL']}", *(f"{r:8} {n}" for n, r in jobs.items()), sep="\n")
+          sys.exit(f"not green: {bad}" if bad else 0)
+          PY
