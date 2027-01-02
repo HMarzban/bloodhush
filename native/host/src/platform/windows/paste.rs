@@ -465,6 +465,15 @@ pub fn shutdown() {
     }
 }
 
+/// The text that another program would get. Empty while somebody else holds the clipboard.
+#[cfg(test)]
+pub fn on_the_clipboard() -> String {
+    let all = Clipboard::open().and_then(|c| c.read_all()).unwrap_or_default();
+    let bytes = all.into_iter().find(|(format, _)| *format == CF_UNICODETEXT).map_or(Vec::new(), |(_, bytes)| bytes);
+    let units: Vec<u16> = bytes.chunks(2).map(|b| u16::from_le_bytes([b[0], b[1]])).take_while(|&u| u != 0).collect();
+    String::from_utf16_lossy(&units)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

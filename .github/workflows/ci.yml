@@ -490,6 +490,14 @@ jobs:
         shell: pwsh
         run: cargo test
 
+      - name: Real keys and a paste into another program on this desktop
+        working-directory: native/host
+        shell: pwsh
+        run: |
+          cargo test on_a_real_desktop -- --ignored | Tee-Object -Variable said
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if (-not ($said -match "ok\. 1 passed")) { Write-Error "no test ran"; exit 1 }
+
   windows-x64:
     name: Windows x64
     runs-on: windows-latest
