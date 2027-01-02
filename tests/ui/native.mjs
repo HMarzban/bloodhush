@@ -416,7 +416,7 @@ async function rest() {
   await m.kill();
 
   /* What the host can change while the window is open, and the sounds */
-  const a = await app("sounds", "linux", { platform: "linux_x11", keyMode: "raw" });
+  const a = await app("sounds", "windows", { platform: "windows", keyMode: "raw" });
   const page = await a.open();
   await page.locator('.dictate-toolbar [data-action="quick-dictate"]').click();
   await page.tell("dictation.state", { phase: "listening_speech", sessionId: "s1", elapsedMs: 0 });
