@@ -14,6 +14,7 @@
 ### Changed
 
 - `tinyasr`: `par::alone` makes a thread run its passes by itself, with a small pool of buffers of its own; `Paragraphs` is taken out of `Transcription`, so that texts from several passes get their paragraphs together.
+- The last part of a recording takes all threads (`par::spread`), because the others have nothing left to do. Without this, a recording short enough to be one part was written by one thread: 60 s of sound in 1.75 s instead of 0.83 s on an M5 Max, and on an emulated processor two to three times slower than 1.1.1. A pause never falls within a step that several threads share.
 - A part of a recording that cannot be written no longer ends the recording: `lede_recording_info` has `lost`, `lost_from` and `lost_to`.
 - Local Rewrite: `LEDE_ERR_NETWORK` when nobody listens at the address, so the app knows that the text was not given away.
 - `lede_asr_free` and `lede_lid_free` wait for a pass that is running, 5 s at most.

@@ -3,7 +3,8 @@
 //! Where to cut and which language to write is decided by the app (`packages/core_models/src/split.blood`), so nothing of that is here.
 //!
 //! The threads share the models and each part runs on one of them: cutting one pass over several cores, as a dictation
-//! does, loses much of them to waiting. The sound is kept as 16-bit values and only as far as it is still needed.
+//! does, loses much of them to waiting. Only the last part is cut, when the other threads have nothing left to do: a
+//! short recording is a single part. The sound is kept as 16-bit values and only as far as it is still needed.
 //!
 //! The app asks and never waits: every function returns at once, unless it asks `lede_recording_state` to wait for news.
 
@@ -340,6 +341,12 @@ impl Shared {
         !s.quit
     }
 
+    /// Whether nothing else is left to write, so that the one part that is being written may use all threads.
+    fn is_last(&self) -> bool {
+        let s = self.lock();
+        self.workers > 1 && s.complete && s.written.values().filter(|w| w.pieces.is_none()).count() == 1
+    }
+
     fn write(&self, p: Part) {
         let context = self.lock().context.clone();
         let offset = (p.from as f64 / RATE as f64) as f32;
@@ -360,7 +367,9 @@ impl Shared {
                     if to == p.to {
                         t.finish();
                     }
-                    for mut ws in t.by_ref() {
+                    loop {
+                        tinyasr::spread(self.is_last());
+                        let Some(mut ws) = t.next() else { break };
                         for w in &mut ws {
                             w.start += offset;
                             w.end += offset;
@@ -383,6 +392,7 @@ impl Shared {
                 s.done += p.to - p.from;
             }
         }
+        tinyasr::spread(false);
         let mut s = self.lock();
         if let Some(w) = s.written.get_mut(&p.id) {
             w.pieces = Some(pieces);
@@ -883,6 +893,40 @@ mod tests {
         assert!(s.worked_ms > 0);
         assert_eq!(texts(r).replace("][", ",").replace("[,", "["), want);
         unsafe { lede_recording_close(r) };
+        std::fs::remove_file(path.to_str().unwrap()).unwrap();
+
+        // The only part of a recording has all threads to itself, and holds still like the others. In the same words
+        let minute: Vec<i16> = clip.iter().copied().cycle().take(60 * RATE).collect();
+        let path = wav_file("minute", &minute);
+        let mut got = Vec::new();
+        unsafe { lede_asr_set_threads(m, 4) };
+        for (workers, pause) in [(1, false), (4, false), (4, true)] {
+            let r = open(&path, core::ptr::null(), workers, 600);
+            let n = until(r, |s| s.ended == 1).read;
+            let (cpu, t) = (cpu_time(), Instant::now());
+            unsafe { assert_eq!(lede_recording_write(r, m, 0, 0, n, c"en".as_ptr(), 4, 0), LEDE_OK) };
+            unsafe { lede_recording_complete(r) };
+            if pause {
+                std::thread::sleep(Duration::from_millis(150));
+                unsafe { lede_recording_pause(r, 1) };
+                std::thread::sleep(Duration::from_millis(200));
+                assert_eq!(state(r, 0).finished, 0, "the clip is too short to be paused");
+                let before = cpu_time();
+                std::thread::sleep(Duration::from_millis(500));
+                let used = cpu_time() - before;
+                assert!(used < Duration::from_millis(25), "still at work: {used:?}");
+                unsafe { lede_recording_pause(r, 0) };
+            }
+            until(r, |s| s.finished == 1);
+            let at_once = (cpu_time() - cpu).as_secs_f32() / t.elapsed().as_secs_f32();
+            eprintln!("one part of 60 s, {workers} threads, pause {pause}: {:?}, {at_once:.1} at work", t.elapsed());
+            if !pause {
+                assert!(if workers == 1 { at_once < 1.2 } else { at_once > 1.5 }, "{workers} threads, {at_once} at work");
+            }
+            got.push(texts(r));
+            unsafe { lede_recording_close(r) };
+        }
+        assert!(got[0].len() > 100 && got.iter().all(|t| *t == got[0]));
         std::fs::remove_file(path.to_str().unwrap()).unwrap();
 
         // A part in a language that the model does not have is lost; the one after it is written, and the file was read well
