@@ -8,12 +8,19 @@
 - `lede_core`: `following.blood` puts its questions to the model, and on a turn opens a second recognizer and plays the last seconds to it again. `dictation.language_detected` has `turned`, `first` and `unopened`; `dictation.partial`, `dictation.final`, the snapshot and the records of History have `parts`. Each part is cleaned by itself. `asr.setConfig` takes `followLanguage`.
 - `core_models`: `RecordingPlan` (`split.blood`) cuts a recording in its pauses and gives each part its language: the likeliest way through all stretches, where a change must be worth its cost. An unsure stretch is cut once more and asked again. Pauses after TinyDictate (MIT), see `NOTICE`.
 - `lede_core`: `RecordingRun` (`recording.blood`) puts the plan's questions to the engine; `file_jobs.blood` has the queue, taken out of `controller.blood`. `file.again` puts a recording into the queue once more. `file.job_progress` has `paused`, `cancelled`, `langs`, `text`, `minutesLeft`, `lengthMs`, `workedMs`, `wasPaused`, `missing` and `readToMs`.
+- `lede_core`: `receipt.blood` measures a text from its start to its end (`Meter`) and writes `receipt` into its record: `waitMs` and `put`, `writtenMs` and `pausedMs`, `processorMs`, `memoryBytes`, `models`, `givenTo`, `lostMs`, `readToMs`. A value that was not measured, or that holds other work too, is left out. `dictation.final` has it as well. `receipt.read` gives the numbers of the app.
+- `core_store`: `downloads.ndjson`, one line for every file that was asked for, with every server and how it ended.
+- `file.job_progress`: `parts`, `lost` and `keptToMs`. Work that breaks off goes to History as an unfinished text.
+- `DesktopHost`: `measure`, `processor_name`, `app_bytes`, `HostError.NotReached`. `RawKeyEvent.waited_ms`: how long ago the key moved.
+- `ui.openStudio` takes `settings/receipt`.
 - `core_store`: History is searched by every language of a text.
 - `tools/speak`: the real dictation and the real models on a recording, without window and microphone, for measurements.
 
 ### Changed
 
 - `lede_core`: at most two unpinned language packs stay loaded; the one used longest ago goes first.
+- `lede_app` has `caps`. Without them a package may use everything.
+- `totalDiskBytes` is the size of the files that are there, not of the packed downloads.
 - `AsrEngine.recording_*` replaces `file_*`, `detect_wav_language` and `transcribe_wav_file`. The command line uses the same `RecordingRun` as the app.
 - `AsrEngine.hear_language` replaces `detect_language`, `detect_language_detailed` and `lid_speech_samples`: one pass of the model instead of up to three.
 

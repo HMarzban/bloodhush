@@ -185,6 +185,9 @@ pub struct LedeRecordingInfoC {
     pub working: u32 = 0u32
     pub failed: i32 = 0i32
     pub worked_ms: u64 = 0u64
+    pub lost: u64 = 0u64
+    pub lost_from: u64 = 0u64
+    pub lost_to: u64 = 0u64
 }
 
 // ---- Unified C99 extern service (`liblede_host.a`) ----
@@ -311,6 +314,7 @@ pub shareable extern service HostRaw {
     fn shim_download_start(ctx: ShimCtxHandle, url: std.ffi.CStr, dest_path: std.ffi.CStr, expected_sha256_or_null: Option<std.ffi.CStr>, mut job_id_out: u64) -> i32 = "lede_shim_download_start"
     fn shim_download_poll(ctx: ShimCtxHandle, job_id: u64, mut status_out: LedeDownloadStatusC) -> i32 = "lede_shim_download_poll"
     fn shim_download_cancel(ctx: ShimCtxHandle, job_id: u64) -> i32 = "lede_shim_download_cancel"
+    fn shim_download_servers(ctx: ShimCtxHandle, job_id: u64, mut out: [u8]) -> i32 = "lede_shim_download_servers"
     fn shim_sha256_file(path: std.ffi.CStr, mut hex_out: [u8]) -> i32 = "lede_shim_sha256_file"
 
     fn shim_rewrite_text(
@@ -329,6 +333,10 @@ pub shareable extern service HostRaw {
         mut job_id_out: u64,
     ) -> i32 = "lede_shim_rewrite_start"
     fn shim_rewrite_poll(ctx: ShimCtxHandle, job_id: u64, mut out: [u8], mut needed_out: std.ffi.CSize) -> i32 = "lede_shim_rewrite_poll"
+    fn shim_now_ms() -> u64 = "lede_shim_now_ms"
+    fn shim_measure(mut memory_bytes_out: u64, mut processor_us_out: u64) -> i32 = "lede_shim_measure"
+    fn shim_processor_name(mut out: [u8]) -> i32 = "lede_shim_processor_name"
+    fn shim_app_bytes() -> u64 = "lede_shim_app_bytes"
     fn shim_login_item_status(ctx: Option<ShimCtxHandle>) -> i32 = "lede_shim_login_item_status"
     fn shim_login_item_set(ctx: ShimCtxHandle, enabled: i32) -> i32 = "lede_shim_login_item_set"
     fn shim_codesign_status() -> i32 = "lede_shim_codesign_status"

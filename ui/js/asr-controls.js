@@ -305,6 +305,7 @@ export function clearLiveText(s) {
   s.dictation.tailText = "";
   s.dictation.parts = [];
   s.dictation.words = [];
+  s.dictation.transcriptId = "";
   s.dictation.eouProb = null;
   s.dictation.elapsedMs = 0;
 }

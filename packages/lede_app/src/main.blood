@@ -2,7 +2,7 @@
 /// Primary Blood executable (`lede_app.main`) linking unified `liblede_host.a` via `host_ffi`.
 namespace lede_app
 
-pub const LEDE_VERSION: str = "1.1.1"
+pub const LEDE_VERSION: str = core_protocol.APP_VERSION
 
 @derive(Eq, Show)
 pub enum CliMode {

@@ -144,6 +144,8 @@ struct DownloadJob {
     bytes_downloaded: AtomicU64,
     total_bytes: AtomicU64,
     cancelled: AtomicBool,
+    /// Every server that was asked, in order
+    servers: Mutex<Vec<String>>,
 }
 
 impl DownloadJob {
@@ -154,6 +156,7 @@ impl DownloadJob {
             bytes_downloaded: AtomicU64::new(0),
             total_bytes: AtomicU64::new(0),
             cancelled: AtomicBool::new(false),
+            servers: Mutex::new(Vec::new()),
         }
     }
 
@@ -207,6 +210,13 @@ impl DownloadManager {
             .and_then(|g| g.get(&id).map(|j| j.snapshot()))
     }
 
+    /// Every server that was asked for this file, also those it was passed on to, separated by commas.
+    pub fn servers(&self, id: u64) -> Option<String> {
+        let job = self.jobs.lock().ok()?.get(&id)?.clone();
+        let asked = job.servers.lock().ok()?;
+        Some(asked.join(","))
+    }
+
     pub fn cancel(&self, id: u64) -> bool {
         if let Ok(g) = self.jobs.lock()
             && let Some(job) = g.get(&id)
@@ -226,7 +236,16 @@ impl DownloadManager {
     }
 }
 
-fn fetch_with_safe_redirects(initial_url: &str) -> Result<ureq::Response, i32> {
+/// The server in a web address that was accepted for a download: without the port, in small letters.
+fn server_of(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let name = if host.starts_with('[') { host.split_inclusive(']').next() } else { host.split(':').next() };
+    name.unwrap_or("").to_ascii_lowercase()
+}
+
+/// `ask` is told of each server before it is asked.
+fn fetch_with_safe_redirects(initial_url: &str, mut ask: impl FnMut(String)) -> Result<ureq::Response, i32> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(60))
@@ -237,6 +256,7 @@ fn fetch_with_safe_redirects(initial_url: &str) -> Result<ureq::Response, i32> {
     let mut current = initial_url.to_owned();
 
     for _hop in 0..=MAX_REDIRECTS {
+        ask(server_of(&current));
         let resp = match agent.get(&current).call() {
             Ok(r) => r,
             Err(ureq::Error::Status(code, r)) if matches!(code, 301 | 302 | 303 | 307 | 308) => r,
@@ -304,7 +324,14 @@ fn run_download_job(
     }
 
     let part_path = unique_part_path(dest_path, job_id);
-    let resp = match fetch_with_safe_redirects(url) {
+    let note = |server: String| {
+        if let Ok(mut asked) = job.servers.lock()
+            && !asked.contains(&server)
+        {
+            asked.push(server);
+        }
+    };
+    let resp = match fetch_with_safe_redirects(url, note) {
         Ok(r) => r,
         Err(code) => {
             job.error_code.store(code, Ordering::Release);
@@ -468,7 +495,39 @@ mod tests {
 
         // Nobody listens on a port that was just given back.
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let got = fetch_with_safe_redirects(&format!("http://127.0.0.1:{port}/a.gz"));
+        let mut asked = Vec::new();
+        let got = fetch_with_safe_redirects(&format!("http://127.0.0.1:{port}/a.gz"), |s| asked.push(s));
         assert_eq!(got.err(), Some(LEDE_ERR_NETWORK));
+        // Asked, although it did not answer
+        assert_eq!(asked, ["127.0.0.1"]);
+    }
+
+    #[test]
+    fn every_server_that_was_asked_is_named() {
+        use std::net::TcpListener;
+        assert_eq!(server_of("https://HuggingFace.co/a/b.gz?x=1"), "huggingface.co");
+        assert_eq!(server_of("https://cdn.example.org:443/a"), "cdn.example.org");
+        assert_eq!(server_of("https://[::1]:8080/a"), "[::1]");
+
+        // One server passes it on to another, which fails: it does not speak TLS
+        let answer = |reply: String| {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = l.local_addr().unwrap().port();
+            thread::spawn(move || {
+                let (mut s, _) = l.accept().unwrap();
+                let _ = s.read(&mut [0u8; 2048]);
+                let _ = s.write_all(reply.as_bytes());
+            });
+            port
+        };
+        let second = answer("HTTP/1.1 500 No\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into());
+        let first = answer(format!("HTTP/1.1 302 Found\r\nLocation: https://localhost:{second}/b\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
+        let m = DownloadManager::new();
+        let id = m.start(format!("http://127.0.0.1:{first}/a"), std::env::temp_dir().join("bloodhush-servers-test"), None).unwrap();
+        while m.poll(id).unwrap().state != LEDE_DL_FAILED {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(m.servers(id).as_deref(), Some("127.0.0.1,localhost"));
+        assert_eq!(m.servers(id + 1), None);
     }
 }

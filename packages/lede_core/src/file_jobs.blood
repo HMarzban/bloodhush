@@ -21,6 +21,14 @@ pub struct MissingSpeech {
     pub to_ms: u64
 }
 
+/// Parts of a recording that could not be written: how much, from the first of them to the end of the last.
+@derive(std.Json, Eq, Copy, Show)
+pub struct LostSpeech {
+    @std.Json(rename_all: "camelCase") pub ms: u64
+    pub from_ms: u64
+    pub to_ms: u64
+}
+
 @derive(std.Json, Eq, Show)
 pub struct FileJobProgressEvent {
     @std.Json(rename_all: "camelCase") pub job_id: str
@@ -32,8 +40,9 @@ pub struct FileJobProgressEvent {
     pub rtf_speed: str = ""
     @std.Json(omit_empty: true) pub detected_lang: Option<str> = .None
     @std.Json(omit_empty: true) pub langs: Vec<str> = []
-    /// The beginning of the text, when it has changed
+    /// The beginning of the text, when it has changed, and the same by its languages if it has more than one
     @std.Json(omit_empty: true) pub text: Option<str> = .None
+    @std.Json(omit_empty: true) pub parts: Vec<core_protocol.TextPart> = []
     pub minutes_left: u64 = 0u64
     pub length_ms: u64 = 0u64
     /// How long the work took, without pauses and the sleep of the computer
@@ -42,6 +51,10 @@ pub struct FileJobProgressEvent {
     @std.Json(omit_empty: true) pub missing: Option<MissingSpeech> = .None
     /// The recording could only be read up to here
     @std.Json(omit_empty: true) pub read_to_ms: Option<u64> = .None
+    /// Parts that could not be written
+    @std.Json(omit_empty: true) pub lost: Option<LostSpeech> = .None
+    /// The work broke off; the text up to here is in History
+    @std.Json(omit_empty: true) pub kept_to_ms: Option<u64> = .None
     @std.Json(omit_empty: true) pub transcript_id: Option<str> = .None
     @std.Json(omit_empty: true) pub error: Option<str> = .None
 }
@@ -56,6 +69,9 @@ pub struct QueuedFileJob {
     pub paused: bool = false
     pub was_paused: bool = false
     priv told: FileTold = FileTold {}
+    priv meter: Meter = Meter {}
+    priv paused_at_ms: u64 = 0u64
+    priv paused_ms: u64 = 0u64
     /// The time left, when it was worked out and since when the work goes on without a pause
     priv minutes_left: u64 = 0u64
     priv left_at_ms: u64 = 0u64
@@ -125,6 +141,7 @@ priv fn hold_recording(mut ctrl: LedeController, now_ms: u64) needs { DesktopHos
     run.pause(true)
     ctrl.file_jobs[0u64].paused = true
     ctrl.file_jobs[0u64].was_paused = true
+    ctrl.file_jobs[0u64].paused_at_ms = now_ms
     ctrl.file_jobs[0u64].minutes_left = 0u64
     tell_file(mut ctrl, "paused", now_ms)
 }
@@ -140,6 +157,7 @@ priv fn tick_file_jobs(
         return
     }
     if ctrl.recording is .None {
+        ctrl.file_jobs[0u64].meter = Meter.start(ctrl.active_downloads.len() == 0u64)
         open_recording(mut ctrl, now_ms)
         // One that could not be opened has left the queue
         if ctrl.recording is .None { return }
@@ -147,13 +165,15 @@ priv fn tick_file_jobs(
     if ctrl.file_jobs[0u64].paused {
         ctrl.file_jobs[0u64].paused = false
         ctrl.file_jobs[0u64].going_since_ms = now_ms
+        ctrl.file_jobs[0u64].paused_ms += now_ms - std.num.min(ctrl.file_jobs[0u64].paused_at_ms, now_ms)
         if ctrl.recording is .Some(run) { run.pause(false) }
     }
     let .Some(run) = std.mem.replace(mut ctrl.recording, .None) else { return }
     let problem = work_on(mut ctrl, mut run)
+    let _ = ctrl.file_jobs[0u64].meter.read(works_alone(ctrl))
     if problem is .Some(why) {
         run.close()
-        end_file(mut ctrl, FileEnd { status: "error", error: .Some(why) })
+        keep_beginning(mut ctrl, move run, why, now_ms)
         return
     }
     if run.foreign_language() is .Some(lang) {
@@ -173,6 +193,10 @@ priv fn tick_file_jobs(
     guess_time_left(mut ctrl, run, now_ms)
     ctrl.recording = .Some(move run)
     tell_file(mut ctrl, "running", now_ms)
+}
+
+priv fn works_alone(ctrl: LedeController) -> bool {
+    ctrl.active_downloads.len() == 0u64 && !ctrl.file_jobs[0u64].was_paused
 }
 
 /// Answers and asks until nothing is new. The reason if it cannot go on.
@@ -281,7 +305,9 @@ priv fn tell_file(mut ctrl: LedeController, status: str, now_ms: u64) needs { De
     if same && now_ms < job.told.at_ms + TELL_EVERY_MS { return }
     let progress = run.progress()
     let percent = (progress * 100.0f32).to_u64()
-    let text = if job.told.text.len() >= BEGINNING { job.told.text.clone() } else { run.beginning(BEGINNING) }
+    let whole = job.told.text.len() >= BEGINNING
+    let parts: Vec<core_protocol.TextPart> = if whole { [] } else { run.beginning(BEGINNING) }
+    let text = if whole { job.told.text.clone() } else { text_of(parts) }
     if same && percent == job.told.percent && text == job.told.text && job.minutes_left == job.told.minutes_left { return }
     let langs = run.languages()
     emit_notif<FileJobProgressEvent>("file.job_progress", FileJobProgressEvent {
@@ -293,6 +319,7 @@ priv fn tell_file(mut ctrl: LedeController, status: str, now_ms: u64) needs { De
         detected_lang: if langs.len() > 0u64 { .Some(langs[0u64].clone()) } else { .None }
         langs
         text: if text != job.told.text { .Some(text.clone()) } else { .None }
+        parts: if text != job.told.text && parts.len() > 1u64 { parts } else { [] }
         minutes_left: job.minutes_left
         length_ms: run.length_ms()
         worked_ms: run.worked_ms()
@@ -312,6 +339,8 @@ priv struct FileEnd {
     worked_ms: u64 = 0u64
     missing: Option<MissingSpeech> = .None
     read_to_ms: Option<u64> = .None
+    lost: Option<LostSpeech> = .None
+    kept_to_ms: Option<u64> = .None
 }
 
 priv fn end_file(mut ctrl: LedeController, end: FileEnd) needs { DesktopHost } {
@@ -331,6 +360,8 @@ priv fn end_file(mut ctrl: LedeController, end: FileEnd) needs { DesktopHost } {
         was_paused: job.was_paused
         missing: end.missing.clone()
         read_to_ms: end.read_to_ms
+        lost: end.lost
+        kept_to_ms: end.kept_to_ms
         transcript_id: end.transcript_id.clone()
         error: end.error.clone()
     })
@@ -389,6 +420,30 @@ priv fn file_record(
     }
 }
 
+/// The work cannot go on, for example because the model of the next language does not open. What is written so far, without
+/// a gap, goes to History as an unfinished text.
+priv fn keep_beginning(mut ctrl: LedeController, move run: RecordingRun, why: str, now_ms: u64) needs { std.sys.Fs, std.sys.Clock, DesktopHost } {
+    let end = FileEnd { status: "error", error: .Some(why.clone()), langs: run.languages(), length_ms: run.length_ms(), worked_ms: run.worked_ms() }
+    let to_ms = run.written_ms()
+    if run.parts.len() > 0u64 {
+        let job = ctrl.file_jobs[0u64].clone()
+        let rec = file_record(mut ctrl, job, move run.parts, to_ms, now_ms)
+        rec.unfinished_file = .Some(core_protocol.file_name_of(job.path))
+        let tr_id = rec.id.clone()
+        if rec.raw_text != "" && (try ctrl.store.append_transcript(move rec)).is_ok() {
+            end.transcript_id = .Some(tr_id)
+            end.kept_to_ms = .Some(to_ms)
+        }
+    }
+    end_file(mut ctrl, end)
+}
+
+priv fn text_of(parts: Vec<core_protocol.TextPart>) -> str {
+    let out = ""
+    for p in parts { append_text(mut out, p.text) }
+    out
+}
+
 priv fn finish_file(mut ctrl: LedeController, move run: RecordingRun, now_ms: u64) needs { std.sys.Fs, std.sys.Clock, DesktopHost } {
     let job = ctrl.file_jobs[0u64].clone()
     let failure = run.failure()
@@ -399,13 +454,23 @@ priv fn finish_file(mut ctrl: LedeController, move run: RecordingRun, now_ms: u6
         worked_ms: run.worked_ms()
         missing: missing_speech(ctrl, run)
         read_to_ms: if failure != "" { .Some(run.length_ms()) } else { .None }
+        lost: run.lost()
     }
     let rec = file_record(mut ctrl, job, move run.parts, end.length_ms, now_ms)
     end.lang = rec.lang.clone()
+    let receipt = ctrl.file_jobs[0u64].meter.receipt(works_alone(ctrl), if end.langs.len() > 0u64 { end.langs.clone() } else { [rec.lang.clone()] })
+    receipt.written_ms = .Some(end.worked_ms)
+    receipt.paused_ms = if job.paused_ms > 0u64 { .Some(job.paused_ms) } else { .None }
+    receipt.read_to_ms = end.read_to_ms
+    receipt.lost_ms = if end.lost is .Some(l) { .Some(l.ms) } else { .None }
+    rec.receipt = .Some(receipt)
     let tr_id = rec.id.clone()
     // As with a dictation: without a word it is no entry of History, and the page says why
     if rec.raw_text == "" {
-        if failure != "" {
+        if end.lost is .Some(_) {
+            end.status = "error"
+            end.error = .Some(asr_error_text(AsrHostError.SessionFailed { reason: "no part could be written" }, ctrl.platform))
+        } else if failure != "" {
             end.status = "error"
             end.error = .Some(asr_error_text(AsrHostError.AudioError { reason: failure }, ctrl.platform))
         }

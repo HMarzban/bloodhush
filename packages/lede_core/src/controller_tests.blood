@@ -1597,7 +1597,7 @@ test "Esc closes an open list of the display first, and cancels the dictation on
     }
 }
 
-test "W2-B1.6: loopback rewrite fence, 14-route ui.openStudio allowlist, restore clamp 50..=5000 & system.setLaunchAtLogin" {
+test "W2-B1.6: loopback rewrite fence, 15-route ui.openStudio allowlist, restore clamp 50..=5000 & system.setLaunchAtLogin" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
         seed_starter_pack()?
         let ctrl = LedeController.init()?
@@ -1639,11 +1639,11 @@ test "W2-B1.6: loopback rewrite fence, 14-route ui.openStudio allowlist, restore
         assert FakeHostCtrl.rewrite_start_calls() == 0u64
         assert ctrl.store.history.len() == 1u64
 
-        // 14-route ui.openStudio allowlist (incl. profiles + settings subroutes) & rejection of disallowed routes
+        // 15-route ui.openStudio allowlist (incl. profiles + settings subroutes) & rejection of disallowed routes
         let ok_routes: Vec<str> = [
             "/capture", "/dictate", "/history", "/models", "/languages",
             "/appearance", "/style", "/settings", "/shortcuts", "/dictionary",
-            "/profiles", "/settings/general", "/settings/shortcuts", "/settings/profiles", "/settings/vocabulary",
+            "/profiles", "/settings/general", "/settings/shortcuts", "/settings/profiles", "/settings/vocabulary", "/settings/receipt",
         ]
         for rt in ok_routes {
             let r = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ui.openStudio\",\"params\":{\"route\":\"$rt\"}}")

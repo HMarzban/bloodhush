@@ -616,6 +616,7 @@ export function createInitialState() {
       micConnecting: false,
       meetingMode: false,
       words: [],
+      transcriptId: "", // where the last text is in History
     },
     shortcuts: structuredClone(DEFAULT_SHORTCUTS),
     profiles: structuredClone(DEFAULT_PROFILES),

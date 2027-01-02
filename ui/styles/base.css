@@ -12,6 +12,7 @@
     padding: 0;
     block-size: 100%;
   }
+  dl { margin: 0; }
   button, input, select, textarea {
     font: inherit;
     color: inherit;

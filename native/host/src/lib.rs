@@ -6,6 +6,7 @@ pub mod audio;
 mod big_alloc;
 pub mod download;
 pub mod http_bridge;
+pub mod measure;
 pub mod media;
 pub mod paste_policy;
 pub mod platform;

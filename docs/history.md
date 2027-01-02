@@ -15,6 +15,7 @@ For people and AI agents who continue the work. What each version contains is in
 | 2 January 2027 | 1.1.1, **in work, not released**: about 30 repairs from the tests of 1.1.0, less work for the processor, and a build whose tools are fixed. Its list is under "Unreleased" in the [changelog](../CHANGELOG.md) | Faults that need many dictations, or a real log-in, do not show in a short test. The display stood still from the second dictation on, and memory grew for hundreds |
 | 2 January 2027 | 1.2.0, **in work, not released**: the text follows the language of the speaker | A word error rate of 34.5 % in mixed speech fell to 11.4 %. TinyDictate had shown that the same engine can do it |
 | 2 January 2027 | 1.2.0, **in work, not released**: recordings are written in parts, several at once, each in its own language | 22 minutes took 16.8 s and take 2.8 s, with less work for the processor: one pass spread over several cores had lost much of it to waiting |
+| 2 January 2027 | 1.2.0, **in work, not released**: a receipt for every text and for the app | The app package had never said what it may use, so the compiler would have let it open a connection. Nobody noticed until a page was to say that none of the parts can |
 
 ## Decisions that still hold
 
@@ -26,6 +27,7 @@ For people and AI agents who continue the work. What each version contains is in
 - **Following the language replaces only the newest words.** What was written before a change never changes again, and nothing is corrected in the other app after it was pasted. A language is never downloaded by itself.
 - **Two language models in memory, no more**, apart from the pinned ones.
 - **A recording is cut in its pauses, about every 30 s, and each thread writes a part alone.** One core stays free, a dictation stops all of them at once, and the page shows one bar and one percentage: nobody can do anything with the parts. Text is only added at its end.
+- **A receipt holds only what was measured.** No zero and no dash for what is not known, no number worked out from a table, no totals about the person, no mark of good or bad. What is copied has no words, file names or addresses in it. Memory and processor time are read at the steps of the work, never by a clock.
 - **Text that cannot be pasted is not lost.** It is in History or on the clipboard, and the app says so.
 - **Our changes to TinyASR stay when it is upgraded.** [`NOTICE`](../NOTICE) names the files. An upgrade counts only after the same recordings went through the old and the new engine: short phrases, sentences cut in the middle, ordinary speech in several languages, processor time and memory.
 - **The app plays its sounds itself** on the Mac and on Linux, on a thread of its own. Only Windows lets the page do it.

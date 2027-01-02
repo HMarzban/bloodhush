@@ -16,7 +16,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::{
-    LEDE_ERR_CORRUPT, LEDE_ERR_INTERNAL, LEDE_ERR_INVALID_ARG, LEDE_ERR_IO, push_json_str,
+    LEDE_ERR_CORRUPT, LEDE_ERR_INTERNAL, LEDE_ERR_INVALID_ARG, LEDE_ERR_IO, LEDE_ERR_NETWORK, push_json_str,
 };
 
 const SYNC_REWRITE_TIMEOUT_SECS: u64 = 4;
@@ -156,6 +156,8 @@ fn execute_rewrite(
         .send_string(req_body)
     {
         Ok(r) => r,
+        // Nobody listens there: the text went nowhere. After any other error the program may have it
+        Err(ureq::Error::Transport(t)) if matches!(t.kind(), ureq::ErrorKind::ConnectionFailed | ureq::ErrorKind::Dns) => return Err(LEDE_ERR_NETWORK),
         Err(_) => return Err(LEDE_ERR_IO),
     };
 

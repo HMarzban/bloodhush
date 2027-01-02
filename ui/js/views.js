@@ -19,7 +19,8 @@ import {
 import { rpc, mutate, failText, isLiveBackend, reconnect, quitApp, hasNativeBridge, getTransportMode, dismissClipboardNotice, isNotSaved, OFFLINE_MESSAGE, DOWNLOAD_FAILED } from "./ipc.js";
 import { langMark, langNames, langsOf, languageNews, missingLang, nameOfLang, partsHtml } from "./language-parts.js";
 import { playEarcon } from "./earcons.js";
-import { recordingsHtml, patchRecordings, wireRecordings } from "./recordings.js";
+import { focusRecording, lengthWords, patchRecordings, placeIn, wireRecordings } from "./recordings.js";
+import { appReceiptHtml, appReceiptText, openReceipt, readAppReceipt, receiptHtml, receiptText } from "./receipt.js";
 import { mountHud } from "./presets.js";
 import { mountShortcutRecorder, renderKeycaps, renderStartKey, startKeyLabel, SHORTCUT_LABELS, SHORTCUT_MODES } from "./shortcuts.js";
 import { SpectrumRenderer } from "./spectrum.js";
@@ -48,6 +49,7 @@ const ROUTES = {
   shortcuts:  { section: "settings", tab: "shortcuts" },
   profiles:   { section: "settings", tab: "profiles" },
   dictionary: { section: "settings", tab: "vocabulary" },
+  receipt:    { section: "settings", tab: "receipt" },
 };
 
 function resolveRoute(route) {
@@ -307,7 +309,7 @@ function renderWordDiffHtml(rawText, cleanedText) {
    -------------------------------------------------------------------------- */
 const STATE_ATTRS = ["aria-pressed", "aria-checked", "aria-selected", "aria-current"];
 const STATEFUL = "button[aria-pressed], button[role=switch], button[role=tab], button.nav-item";
-const FOCUSABLE = "button, input, select, textarea, summary, a[href], [tabindex='0']";
+const FOCUSABLE = "button, input, select, textarea, summary, a[href], [tabindex='0'], [data-job]";
 
 /** Yield [key, element] pairs; the key is the id or the data-* hooks, numbered when hooks repeat. */
 function* keyedControls(root, selector) {
@@ -419,7 +421,7 @@ function computeStructuralKey(state, localUi, section) {
     state.ui, state.customHud, state.asr, state.profiles, state.shortcuts, state.rewriteConfig,
     state.dictionary, state.snippets, state.permissions, state.audio, state.languageOptions.length,
     state.history.length, state.history.map((h) => h.id), localUi.historyLimit, localUi.historySeq, state.dataNotice, state.keyNews, state.shortcutsTaken,
-    state.fileJobs.length > 0,
+    state.fileJobs.length > 0, d.transcriptId, localUi.app,
   ]);
 }
 
@@ -675,6 +677,11 @@ export function mountStudio(root) {
     if (showsMics && !localUi.showedMics) rpc("audio.refreshMics").catch(() => {});
     localUi.showedMics = showsMics;
 
+    // One reading when the tab opens, none by a clock, and none while it is closed
+    const showsReceipt = section === "settings" && localUi.settingsTab === "receipt";
+    if (!showsReceipt) localUi.app = null;
+    else if (!localUi.app) measure(localUi);
+
     // Auto-clear permission waiting rows the instant permissions.changed marks a permission granted
     for (const kind of Object.keys(localUi.permPending)) {
       const now = state.permissions?.[kind];
@@ -708,6 +715,8 @@ export function mountStudio(root) {
     prevStructuralKey = structuralKey;
 
     const followLive = Boolean(liveSurface) && isNearBottom(liveSurface);
+    // While the rows are still in the page: one whose button goes away can keep the focus
+    if (localUi.recordings?.isConnected) patchRecordings(localUi.recordings, state);
     const continuity = captureContinuity(root);
     runCleanups();
     const scrollKey = section === "settings" ? `settings-${localUi.settingsTab}` : section;
@@ -1251,6 +1260,7 @@ function renderTranscriptPanel(state, isListening) {
       <div class="row" data-live-meta><span class="ltr-isolate" data-live-words>${liveWordsHtml(dictation, isListening, formatTimer(dictation.elapsedMs))}</span><span data-live-lid>${liveLidHtml(dictation, isListening)}</span></div>
       <div class="row" data-live-actions${full ? "" : " hidden"}>
         <button type="button" class="btn btn-sm" data-action="copy-scratchpad">${icon("copy", { size: 13 })} Copy</button>
+        ${state.history.find((h) => h.id === dictation.transcriptId)?.receipt ? `<button type="button" class="btn btn-sm btn-ghost" data-action="open-receipt">Receipt</button>` : ""}
         <button type="button" class="btn btn-sm btn-ghost" data-action="clear-scratchpad">Clear</button>
       </div>
     </div>
@@ -1285,7 +1295,7 @@ function renderFilesPanel(state) {
   const exts = readableTypes(state);
   const acceptAttr = exts.map((ext) => `.${ext}`).join(",");
   return `
-    <div class="dropzone${fileJobs.length ? " is-slim" : ""}" id="file-dropzone">
+    <div class="dropzone${fileJobs.length ? " is-slim" : ""}" id="file-dropzone" title="Reads ${escapeHtml(readableWords(state))}">
       ${icon("upload", { size: fileJobs.length ? 18 : 22 })}
       <span class="ui-prose">Drop audio files</span>
       <span class="text-xs muted ui-prose">Reads ${escapeHtml(readableWords(state))}</span>
@@ -1301,7 +1311,7 @@ function renderFilesPanel(state) {
         ${connectionMode === "demo" ? `<button type="button" class="btn btn-ghost" data-action="demo-file-job">Sample</button>` : ""}
       </div>
     </div>
-    ${fileJobs.length ? `<div class="inset-group" data-recordings>${recordingsHtml(state)}</div>` : ""}
+    ${fileJobs.length ? `<div class="inset-group" data-recordings></div>` : ""}
   `;
 }
 
@@ -1391,7 +1401,7 @@ function renderHistoryView(state, localUi) {
     whenLabel(item.createdAtMs) ? `<bdi>${escapeHtml(whenLabel(item.createdAtMs))}</bdi>` : "",
     sourceFile(item) ? `<bdi class="history-file" title="${escapeHtml(sourceFile(item))}">${escapeHtml(sourceFile(item))}</bdi>` : "",
     full || !sourceFile(item) ? escapeHtml(profileLabel(state, item.profileId)) : "",
-    `<span title="${escapeHtml(langNames(langsOf(item)))}">${escapeHtml(langMark(langsOf(item)))}</span>`, `${durSec(item).toFixed(1)}s`, item.unfinishedFile ? "Not finished" : "",
+    `<span title="${escapeHtml(langNames(langsOf(item)))}">${escapeHtml(langMark(langsOf(item)))}</span>`, lengthWords(durSec(item) * 1000, true).replaceAll(" ", "\u00a0"), item.unfinishedFile ? "Not finished" : "",
   ].filter(Boolean).join(" · ");
 
   return `
@@ -1424,12 +1434,15 @@ function renderHistoryView(state, localUi) {
 
           ${selected.unfinishedFile ? `
             <div class="notice-bar" role="status">
-              <span class="ui-prose">Not finished: <span class="ltr-isolate">${escapeHtml(selected.unfinishedFile)}</span>. ${escapeHtml(BRAND.name)} ended before it was done. Add the recording again to get all of its text.</span>
+              <span class="ui-prose">Not finished: <span class="ltr-isolate">${escapeHtml(selected.unfinishedFile)}</span>. ${selected.cleanedText ? `The text ends at <span class="ltr-isolate">${placeIn(selected.durationMs)}</span>. Add the recording again to get all of it.` : "Nothing was written yet. Add the recording again."}</span>
             </div>
           ` : ""}
           <div class="transcript-surface bidi-text" dir="${selected.rtl ? "rtl" : "auto"}" tabindex="0" data-keep-scroll="history-${escapeHtml(selected.id)}-${localUi.historyViewMode}">${historyTextHtml(selected, localUi.historyViewMode)}</div>
 
-          ${renderWordChips(selected.words, { id: "history-timestamps" })}
+          <div class="history-details">
+            ${renderWordChips(selected.words, { id: "history-timestamps" })}
+            ${receiptHtml(selected)}
+          </div>
 
           <div class="transcript-footer">
             <div class="row-wrap">
@@ -1877,9 +1890,9 @@ function renderCustomHudControls({ enabled, config: cfg }, localUi) {
 }
 
 /* ==========================================================================
-   Settings: General, Shortcuts, Profiles, Vocabulary
+   Settings: General, Shortcuts, Profiles, Vocabulary, Receipt
    ========================================================================== */
-const SETTINGS_TABS = [["general", "General"], ["shortcuts", "Shortcuts"], ["profiles", "Profiles"], ["vocabulary", "Vocabulary"]];
+const SETTINGS_TABS = [["general", "General"], ["shortcuts", "Shortcuts"], ["profiles", "Profiles"], ["vocabulary", "Vocabulary"], ["receipt", "Receipt"]];
 
 function renderSettingsView(state, localUi) {
   const panels = {
@@ -1887,6 +1900,7 @@ function renderSettingsView(state, localUi) {
     shortcuts: renderShortcutSettings,
     profiles: renderProfileSettings,
     vocabulary: renderVocabularySettings,
+    receipt: (st, ui) => appReceiptHtml(st, ui.app, disclosure),
   };
   return `
     ${segmented("Settings", "settings-tab", SETTINGS_TABS, localUi.settingsTab, { tabs: true, className: "settings-tabs" })}
@@ -2596,18 +2610,15 @@ function wireViewEvents(root, state, localUi, cleanups) {
       store.pushToast(failText("File picker failed", err), "error");
     }
   });
-  const recordings = root.querySelector("[data-recordings]");
-  if (recordings) {
-    wireRecordings(recordings, {
-      cancel: (job) => mutate("file.cancel", { jobId: job.id }, { optimistic: (s) => { s.fileJobs.find((j) => j.id === job.id).status = "cancelled"; } }),
-      again: writeAgain,
-      install: startOptimisticModelDownload,
-      copy: (job) => copyText(store.getState().history.find((h) => h.id === job.transcriptId)?.cleanedText || ""),
-      open: (job) => {
-        Object.assign(localUi, { selectedHistoryId: job.transcriptId, historyQuery: "", historySource: "all" });
-        goTo(localUi, "history");
-      },
-    });
+  // The list outlives a new drawing of the page, and with it the focus and the bars
+  const place = root.querySelector("[data-recordings]");
+  if (place) {
+    if (!localUi.recordings) {
+      localUi.recordings = place;
+      wireRecordings(place, recordingActions(localUi));
+    }
+    if (place !== localUi.recordings) place.replaceWith(localUi.recordings);
+    patchRecordings(localUi.recordings, state);
   }
   root.querySelector('[data-action="demo-file-job"]')?.addEventListener("click", () => {
     enqueueFiles(["sample.wav"], "auto");
@@ -2649,11 +2660,25 @@ function wireViewEvents(root, state, localUi, cleanups) {
       mutate("history.delete", { id: hid }, { optimistic: (s) => { s.history = s.history.filter((h) => h.id !== hid); } })
         .then((r) => {
           askAgain();
-          if (r !== undefined) store.pushToast("Deleted", "info", isLiveBackend() ? { label: "Undo", run: () => undoDelete(hid, () => { localUi.selectedHistoryId = hid; askAgain(); }) } : null);
-          else store.update(() => {});
+          if (r === undefined) { store.update(() => {}); return; }
+          // Its row in Dictate > Files would offer a text that is gone
+          const rows = store.getState().fileJobs;
+          const row = rows.find((j) => j.transcriptId === hid);
+          if (row) store.update((s) => { s.fileJobs = rows.filter((j) => j !== row); });
+          const undo = () => undoDelete(hid, row, () => { localUi.selectedHistoryId = hid; askAgain(); });
+          store.pushToast("Deleted", "info", isLiveBackend() ? { label: "Undo", run: undo } : null);
         });
     });
   });
+
+  // Receipt
+  root.querySelector("[data-copy-receipt]")?.addEventListener("click", (ev) => {
+    const item = historyEntry(state, localUi, ev.currentTarget.dataset.copyReceipt);
+    if (item) copyText(receiptText(item), RECEIPT_COPIED);
+  });
+  root.querySelector('[data-action="open-receipt"]')?.addEventListener("click", () => openReceiptOf(localUi, store.getState().dictation.transcriptId));
+  root.querySelector('[data-action="measure-again"]')?.addEventListener("click", () => measure(localUi, true));
+  root.querySelector('[data-action="copy-app-receipt"]')?.addEventListener("click", () => copyText(appReceiptText(localUi.app), RECEIPT_COPIED));
 
   // Languages
   root.querySelector('[data-action="download-all-core"]')?.addEventListener("click", downloadMissingCore);
@@ -3039,9 +3064,10 @@ function wireOnboardingEvents(onboardRoot, state, localUi, cleanups) {
 /* ==========================================================================
    File queue + transcript export
    ========================================================================== */
-function addQueuedJobs(ids, names) {
+function addQueuedJobs(ids, names, instead = "") {
   if (!ids.length) return;
   store.update((s) => {
+    s.fileJobs = s.fileJobs.filter((j) => j.id !== instead);
     ids.forEach((jobId, i) => {
       const rawName = names[i] ? String(names[i]) : "";
       const cleanName = rawName ? (rawName.split(/[\\/]/).pop() || rawName) : String(jobId);
@@ -3057,12 +3083,49 @@ function addQueuedJobs(ids, names) {
   });
 }
 
-/** The same recording as new work. What failed or was cancelled makes room for it; a text stays. */
-async function writeAgain(job) {
+/** The same recording as new work. What failed or was cancelled makes room for it in the same step; a text stays. */
+async function writeAgain(job, localUi) {
   const res = await mutate("file.again", { jobId: job.id });
   if (!res?.jobId) return;
-  addQueuedJobs([res.jobId], [job.filename]);
-  if (job.status !== "done") store.update((s) => { s.fileJobs = s.fileJobs.filter((j) => j.id !== job.id); });
+  addQueuedJobs([res.jobId], [job.filename], job.transcriptId ? "" : job.id);
+  focusRecording(localUi.recordings, res.jobId);
+}
+
+/** What the buttons of a row do, by the name of their hook. */
+const recordingActions = (localUi) => ({
+  cancel: (job) => mutate("file.cancel", { jobId: job.id }, { optimistic: (s) => { s.fileJobs.find((j) => j.id === job.id).status = "cancelled"; } }),
+  remove: (job) => {
+    store.update((s) => { s.fileJobs = s.fileJobs.filter((j) => j.id !== job.id); });
+    if (!store.getState().fileJobs.length) document.querySelector("#file-dropzone :is(button, input)")?.focus();
+  },
+  again: (job) => writeAgain(job, localUi),
+  install: (job) => startOptimisticModelDownload(store.getState().models.packs.find((p) => p.languages?.includes(job.missing.lang)).id),
+  copy: (job) => copyText(store.getState().history.find((h) => h.id === job.transcriptId)?.cleanedText || ""),
+  open: (job) => openEntry(localUi, job.transcriptId),
+  receipt: (job) => openReceiptOf(localUi, job.transcriptId),
+});
+
+const RECEIPT_COPIED = "Copied. None of your words are in it.";
+
+/** Reads what the app uses now. The old numbers stay until the new ones are there. */
+async function measure(localUi, tell = false) {
+  if (localUi.app?.isReading) return;
+  localUi.app = { ...localUi.app, isReading: true };
+  const app = await readAppReceipt(tell);
+  if (!localUi.app) return; // the tab was closed meanwhile
+  localUi.app = app;
+  store.update(() => {});
+}
+
+function openEntry(localUi, id) {
+  // The last answer of the app may be older than this text
+  Object.assign(localUi, { selectedHistoryId: id, historyQuery: "", historySource: "all", historyFound: null });
+  goTo(localUi, "history");
+}
+
+function openReceiptOf(localUi, id) {
+  openEntry(localUi, id);
+  openReceipt();
 }
 
 async function handleBrowserFiles(fileList, lang) {
@@ -3116,13 +3179,14 @@ function durSec(item) {
   return (typeof item.durationMs === "number" ? item.durationMs : (item.durationSec || 0) * 1000) / 1000;
 }
 
-async function undoDelete(id, askAgain) {
+async function undoDelete(id, row, askAgain) {
   const record = await mutate("history.undoDelete", { id });
   if (!record) return;
   askAgain();
   store.update((s) => {
     const at = s.history.findIndex((h) => h.createdAtMs <= record.createdAtMs);
     if (!s.history.some((h) => h.id === id)) s.history.splice(at < 0 ? s.history.length : at, 0, normalizeRecord(record));
+    if (row) s.fileJobs = [row, ...s.fileJobs];
   });
 }
 

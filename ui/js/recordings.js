@@ -2,7 +2,9 @@
  * The rows of Dictate > Files: one for each recording, from waiting to done.
  * A row is changed in place, so a selection, the focus and the bar stay while the work goes on.
  */
+import { announce } from "./announce.js";
 import { icon } from "./icons.js";
+import { langMark, langNames, partsHtml } from "./language-parts.js";
 import { store, escapeHtml } from "./store.js";
 
 const ENDED = { done: "Done", error: "Failed", cancelled: "Cancelled" };
@@ -20,6 +22,15 @@ export function lengthWords(ms, exact = false) {
   return [min ? `${min} min` : "", s % 60 || !min ? `${s % 60} s` : ""].filter(Boolean).join(" ");
 }
 
+/** A place in a recording as a player shows it: 760000 -> "12:40", 4360000 -> "1:12:40". */
+export function placeIn(ms) {
+  const s = Math.floor(Math.max(0, ms) / 1000);
+  const [h, min, sec] = [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map((n) => String(n).padStart(2, "0"));
+  return Number(h) ? `${Number(h)}:${min}:${sec}` : `${Number(min)}:${sec}`;
+}
+
+const placeHtml = (ms) => `<span class="ltr-isolate">${placeIn(ms)}</span>`;
+
 /** The work on top, then those that wait in their order, then what has ended, the newest first. */
 function inOrder(jobs) {
   const open = jobs.filter((j) => !hasEnded(j)).reverse();
@@ -27,8 +38,13 @@ function inOrder(jobs) {
   return [...open.filter(isAtWork), ...open.filter((j) => !isAtWork(j)), ...jobs.filter(hasEnded)];
 }
 
+const isSilent = (job) => job.status === "done" && !job.transcriptId && !job.text;
+
+/** What the end of the work left out: "end missing", "25 s missing". */
+const gapWords = (job) => [job.lost && `${lengthWords(job.lost.ms)} missing`, job.readToMs && "end missing"].filter(Boolean).join(", ");
+
 function stateWords(job) {
-  if (job.status === "done") return job.readToMs ? "Done, end missing" : "Done";
+  if (job.status === "done") return ["Done", gapWords(job)].filter(Boolean).join(", ");
   if (ENDED[job.status]) return ENDED[job.status];
   if (job.status === "queued") return "Waiting";
   if (job.status === "paused") return "Paused while you dictate";
@@ -40,67 +56,97 @@ function stateWords(job) {
 /** 100 is said by "Done" alone. */
 const percent = (job) => Math.min(99, Math.floor((job.progress || 0) * 100));
 
-/** The name without its middle when there is no room: the ending tells recordings apart. */
+/** The name without its middle when there is no room: the ending tells recordings apart, and begins at a letter. */
 function nameHtml(name) {
-  const at = Math.max(0, name.length - 10);
-  return `<span class="file-job-name" title="${escapeHtml(name)}"><span class="ltr-isolate"><span>${escapeHtml(name.slice(0, at))}</span><span>${escapeHtml(name.slice(at))}</span></span></span>`;
+  let at = name.length > 24 ? name.length - 10 : 0;
+  while (at > 0 && at < name.length - 5 && /[\s,._-]/.test(name[at])) at += 1;
+  return `<span class="file-job-name" title="${escapeHtml(name)}"><span class="sr-only">${escapeHtml(name)}</span><span class="ltr-isolate" aria-hidden="true"><span>${escapeHtml(name.slice(0, at))}</span><span>${escapeHtml(name.slice(at))}</span></span></span>`;
 }
 
-/** The language file that this recording needs and that is not here. */
-const packToInstall = (job, state) => job.missing && state.models.packs.find((p) => p.languages?.includes(job.missing.lang) && p.status !== "installed");
+const packOf = (job, state) => job.missing && state.models.packs.find((p) => p.languages?.includes(job.missing.lang));
 
+const warning = (html) => `<div class="text-xs file-job-warning">${icon("alert", { size: 13 })}<span class="ui-prose">${html}</span></div>`;
+
+/** A language that this recording needs and that was not here. */
 function missingHtml(job, state) {
   const { missing } = job;
   if (!missing) return "";
-  const why = job.status === "done"
-    ? `<div class="text-xs ui-prose">Some speech between ${lengthWords(missing.fromMs)} and ${lengthWords(missing.toMs)} sounds like ${escapeHtml(missing.name)}, which is not installed. Those words may be wrong.</div>`
-    : "";
-  const pack = packToInstall(job, state);
-  if (!pack) return why;
-  return why + (["downloading", "verifying"].includes(pack.status)
-    ? `<div class="text-xs muted ui-prose">Installing ${escapeHtml(missing.name)}… ${Math.round((pack.progress || 0) * 100)}%</div>`
-    : `<div class="row"><button type="button" class="btn btn-sm" data-job-install="${escapeHtml(pack.id)}">${icon("download", { size: 13 })} Install ${escapeHtml(missing.name)}</button></div>`);
+  const pack = packOf(job, state);
+  const name = escapeHtml(missing.name);
+  const isHere = pack?.status === "installed";
+  const where = `Some speech between ${placeHtml(missing.fromMs)} and ${placeHtml(missing.toMs)} sounds like ${name}, which`;
+  const why = job.status !== "done" ? ""
+    : warning(isHere ? `${where} was not installed. Transcribe again to correct it.` : `${where} is not installed. Those words may be wrong.`);
+  if (isHere) return job.status === "done" ? why : `<div class="text-xs ui-prose">${name} is installed now. Transcribe this recording again.</div>`;
+  const comes = pack && ["downloading", "verifying"].includes(pack.status);
+  return why + (comes ? `<div class="text-xs muted ui-prose">Installing ${name}… ${Math.round((pack.progress || 0) * 100)}%</div>` : "");
+}
+
+/** The beginning of the text, each language in its own direction. */
+function beginningHtml({ text, parts }) {
+  if (!(parts?.length > 1)) return escapeHtml((text || "").slice(0, BEGINNING));
+  let room = BEGINNING;
+  const shown = [];
+  for (const p of parts) {
+    if (room <= 0) break;
+    shown.push({ ...p, text: p.text.slice(0, room) });
+    room -= p.text.length;
+  }
+  return partsHtml(shown);
 }
 
 function rowHtml(job, state) {
   const ended = hasEnded(job);
+  const id = escapeHtml(job.id);
   const name = job.filename || job.id;
-  const entry = job.status === "done" && job.transcriptId ? state.history.find((h) => h.id === job.transcriptId) : null;
-  const text = (entry?.cleanedText || job.text || "").slice(0, BEGINNING);
-  const langs = job.langs?.length ? job.langs : job.detectedLang ? [job.detectedLang] : [];
-  // In the browser of a developer the copy of the recording is gone after the work
-  const again = ended && state.connectionMode !== "http" && (job.status !== "done" || job.missing) && !packToInstall(job, state);
+  const said = escapeHtml(name);
+  const entry = ended && job.transcriptId ? state.history.find((h) => h.id === job.transcriptId) : null;
   const atWork = !ended && job.status !== "queued";
-  const silent = job.status === "done" && !job.transcriptId && !text;
-  const speed = job.status === "done" && !silent && job.lengthMs && job.workedMs
-    ? `${lengthWords(job.lengthMs)} recording, written in ${lengthWords(job.workedMs, true)}${job.wasPaused ? ", paused for dictation" : ""}` : "";
+  // Without an entry there is nothing to open or to copy, so its beginning would only promise a text
+  const text = entry ? beginningHtml({ text: entry.cleanedText, parts: entry.parts }) : atWork || job.transcriptId ? beginningHtml(job) : "";
+  const langs = job.langs?.length ? job.langs : job.detectedLang ? [job.detectedLang] : [];
+  const pack = packOf(job, state);
+  const canInstall = pack && !["installed", "downloading", "verifying"].includes(pack.status);
+  // In the browser of a developer the copy of the recording is gone after the work
+  const again = ended && state.connectionMode !== "http" && (job.status !== "done" || job.missing || job.lost) && !(pack && pack.status !== "installed");
+  const inLangs = langs.length > 2 ? ` ${langNames(langs)}` : "";
+  const speed = job.status === "done" && !isSilent(job) && job.lengthMs && job.workedMs
+    ? `${lengthWords(job.lengthMs)} recording, written in ${lengthWords(job.workedMs, true)}${job.wasPaused ? ", paused for dictation" : ""}${inLangs && `.${escapeHtml(inLangs)}`}` : "";
+  const quiet = entry ? " btn-ghost" : "";
+  const actions = [
+    entry && `<button type="button" class="btn btn-sm" data-job-copy="${id}" aria-label="Copy, ${said}">${icon("copy", { size: 13 })} Copy</button>`,
+    entry && `<button type="button" class="btn btn-sm btn-ghost" data-job-open="${id}" aria-label="Open in History, ${said}">Open in History</button>`,
+    entry?.receipt && `<button type="button" class="btn btn-sm btn-ghost" data-job-receipt="${id}" aria-label="Receipt, ${said}">Receipt</button>`,
+    again && `<button type="button" class="btn btn-sm${quiet}" data-job-again="${id}" aria-label="Transcribe Again, ${said}">${icon("rotate-ccw", { size: 13 })} Transcribe Again</button>`,
+    canInstall && `<button type="button" class="btn btn-sm${quiet}" data-job-install="${id}" aria-label="Install ${escapeHtml(job.missing.name)}, for ${said}">${icon("download", { size: 13 })} Install ${escapeHtml(job.missing.name)}</button>`,
+  ].filter(Boolean);
+  const isPart = job.lost && job.lost.ms >= job.lost.toMs - job.lost.fromMs;
   return `
-    <div class="inset-row-col file-job" data-job="${escapeHtml(job.id)}" data-job-status="${escapeHtml(job.status)}">
+    <div class="inset-row-col file-job" data-job="${id}" data-job-status="${escapeHtml(job.status)}" role="group" tabindex="-1" aria-label="${said}, ${escapeHtml(ended ? stateWords(job) : job.status === "queued" ? "Waiting" : "At work")}">
       <div class="file-job-head">
         ${nameHtml(name)}
         <span class="row text-xs muted file-job-state">
-          ${langs.length ? `<span class="mono ltr-isolate">${escapeHtml(langs.map((l) => l.toUpperCase()).join(", "))}</span>` : ""}
+          ${langs.length ? `<span class="ltr-isolate" title="${escapeHtml(langNames(langs))}" aria-hidden="true">${escapeHtml(langMark(langs))}</span><span aria-hidden="true">·</span><span class="sr-only">${escapeHtml(langNames(langs))}</span>` : ""}
           <span class="ui-prose" data-job-state>${stateWords(job)}</span>
-          ${ended ? "" : `<button type="button" class="btn btn-sm btn-ghost btn-icon" data-job-cancel aria-label="Cancel ${escapeHtml(name)}" title="Cancel">${icon("x", { size: 13 })}</button>`}
+          ${ended
+            ? `<button type="button" class="btn btn-sm btn-ghost btn-icon file-job-x" data-job-remove="${id}" aria-label="Remove ${said}" title="Remove from this list">${icon("x", { size: 13 })}</button>`
+            : `<button type="button" class="btn btn-sm btn-ghost btn-icon file-job-x" data-job-cancel="${id}" aria-label="Cancel ${said}" title="Cancel">${icon("x", { size: 13 })}</button>`}
         </span>
       </div>
-      ${atWork ? `<div class="progress-track" role="progressbar" aria-label="${escapeHtml(name)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent(job)}"><div class="progress-fill" style="inline-size:${percent(job)}%"></div></div>` : ""}
-      ${job.status === "error" && job.error ? `<div class="text-xs pack-error ui-prose">${escapeHtml(job.error)}</div>` : ""}
+      ${atWork ? `<div class="progress-track" role="progressbar" aria-label="${said}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent(job)}"><div class="progress-fill" style="--p:${percent(job)}"></div></div>` : ""}
+      ${job.status === "error" && job.error && !(pack?.status === "installed") ? `<div class="text-xs pack-error ui-prose">${escapeHtml(job.error)}</div>` : ""}
       ${speed ? `<div class="text-xs muted ui-prose" data-job-speed>${speed}</div>` : ""}
-      ${job.readToMs ? `<div class="text-xs ui-prose">The recording could be read up to ${lengthWords(job.readToMs)}.</div>` : ""}
+      ${job.keptToMs ? `<div class="text-xs ui-prose">The text up to ${placeHtml(job.keptToMs)} is in History.</div>` : ""}
+      ${job.readToMs ? warning(`The recording could be read up to ${placeHtml(job.readToMs)}.`) : ""}
+      ${job.lost ? warning(`${isPart ? "The part" : "Parts"} between ${placeHtml(job.lost.fromMs)} and ${placeHtml(job.lost.toMs)} could not be transcribed.`) : ""}
       ${missingHtml(job, state)}
-      ${text || atWork ? `<div class="bidi-text file-job-text${atWork ? " is-steady" : ""}" dir="auto">${escapeHtml(text)}</div>` : ""}
-      ${silent ? `<div class="text-xs muted ui-prose">No words were heard</div>` : ""}
-      ${entry || again ? `
-        <div class="row-wrap">
-          ${entry ? `<button type="button" class="btn btn-sm" data-job-copy aria-label="Copy the text of ${escapeHtml(name)}">${icon("copy", { size: 13 })} Copy</button>
-          <button type="button" class="btn btn-sm btn-ghost" data-job-open aria-label="Open ${escapeHtml(name)} in History">Open in History</button>` : ""}
-          ${again ? `<button type="button" class="btn btn-sm${entry ? " btn-ghost" : ""}" data-job-again aria-label="Transcribe ${escapeHtml(name)} again">${icon("rotate-ccw", { size: 13 })} Transcribe Again</button>` : ""}
-        </div>` : ""}
+      ${text || atWork ? `<div class="bidi-text file-job-text${atWork ? " is-steady" : ""}" dir="auto">${text}</div>` : ""}
+      ${isSilent(job) ? `<div class="text-xs muted ui-prose">No words were heard</div>` : ""}
+      ${actions.length ? `<div class="row-wrap">${actions.join("")}</div>` : ""}
     </div>`;
 }
 
-export const recordingsHtml = (state) => inOrder(state.fileJobs).map((job) => rowHtml(job, state)).join("");
+const recordingsHtml = (state) => inOrder(state.fileJobs).map((job) => rowHtml(job, state)).join("");
 
 /** Gives `old` the attributes and the children of `fresh`; whatever is the same is left alone. */
 function change(old, fresh) {
@@ -131,6 +177,7 @@ export function patchRecordings(list, state) {
   const fresh = document.createElement("template");
   fresh.innerHTML = html;
   const rows = new Map([...list.children].map((el) => [el.dataset.job, el]));
+  const at = [...list.children].indexOf(row);
   let before = list.firstElementChild;
   for (const node of [...fresh.content.children]) {
     const old = rows.get(node.dataset.job);
@@ -140,35 +187,31 @@ export function patchRecordings(list, state) {
     else list.insertBefore(old || node, before);
   }
   rows.forEach((el) => el.remove());
-  // A row that moved, or whose button is gone, keeps the focus in it
+  // Never to a button: a second press of the same key would do something else there
   if (active && document.activeElement !== active) {
-    (active.isConnected ? active : row?.isConnected ? row.querySelector("button") : list.querySelector("button"))?.focus({ preventScroll: true });
+    const next = active.isConnected ? active : row?.isConnected ? row : list.children[Math.min(at, list.childElementCount - 1)];
+    next?.focus({ preventScroll: true });
   }
 }
 
-/** One listener for all rows: they come and go. */
-export function wireRecordings(list, { cancel, again, install, copy, open }) {
+export const focusRecording = (list, id) => [...(list?.children || [])].find((el) => el.dataset.job === id)?.focus();
+
+/** One listener for all rows: they come and go. `actions` are named like the hooks of the buttons. */
+export function wireRecordings(list, actions) {
   list.addEventListener("click", (ev) => {
-    const btn = ev.target.closest("button");
-    const job = store.getState().fileJobs.find((j) => j.id === btn?.closest("[data-job]")?.dataset.job);
-    if (!job) return;
-    if (btn.hasAttribute("data-job-cancel")) cancel(job);
-    else if (btn.hasAttribute("data-job-again")) again(job);
-    else if (btn.hasAttribute("data-job-copy")) copy(job);
-    else if (btn.hasAttribute("data-job-open")) open(job);
-    else if (btn.dataset.jobInstall) install(btn.dataset.jobInstall);
+    const data = ev.target.closest("button")?.dataset || {};
+    const hook = Object.keys(data).find((key) => key.startsWith("job"));
+    const job = hook && store.getState().fileJobs.find((j) => j.id === data[hook]);
+    if (job) actions[hook.slice(3).toLowerCase()](job);
   });
 }
 
 /** Says the end of a recording once, wherever the person is in the app. */
 export function tellEnd(job) {
-  let host = document.getElementById("recording-news");
-  if (!host) {
-    host = Object.assign(document.createElement("div"), { id: "recording-news", className: "sr-only" });
-    host.setAttribute("role", "status");
-    document.body.append(host);
-  }
-  const how = { done: "is done", error: "failed", cancelled: "was cancelled" }[job.status];
-  // The region has to be there before its words are
-  setTimeout(() => { host.textContent = `${job.filename || "The recording"} ${how}`; }, 50);
+  const name = job.filename || "The recording";
+  if (job.status === "cancelled") return announce(`${name} was cancelled`);
+  if (job.status === "error") return announce(`${name} failed. ${job.error || ""}`.trim());
+  const gap = gapWords(job);
+  const more = isSilent(job) ? ". No words were heard" : job.missing ? ". Some words may be wrong" : "";
+  announce(`${name} is done${gap ? `, ${gap}` : ""}${more}`);
 }

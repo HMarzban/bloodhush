@@ -17,6 +17,8 @@ pub struct RawKeyEvent {
     pub is_down: bool
     pub key_code: str
     pub timestamp_ms: u64
+    /// How long ago that was when the event was read
+    pub waited_ms: u64 = 0u64
 }
 
 @derive(Eq, Copy, Show)

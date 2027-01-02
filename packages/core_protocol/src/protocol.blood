@@ -3,6 +3,9 @@
 /// matching `docs/design/ui-ux-spec.md`.
 namespace core_protocol
 
+/// The version of the app. Receipts and the command line say it.
+pub const APP_VERSION: str = "1.1.1"
+
 pub const SCHEMA_VERSION: str = "1.0.0"
 pub const APP_NAME: str = "Bloodhush"
 pub const APP_BUNDLE_ID: str = "app.bloodhush.desktop"
@@ -460,6 +463,44 @@ pub struct TranscriptSegment {
     pub text: str
 }
 
+/// What was measured while a text was made. What was not measured is not in it: no zero stands for "unknown".
+@derive(std.Json, Eq, Show)
+pub struct Receipt {
+    /// The version of the app that measured
+    @std.Json(rename_all: "camelCase") pub version: str
+    @std.Json(omit_empty: true) pub processor: Option<str> = .None
+    /// From the key or button that ended the dictation until the text was where `put` says
+    @std.Json(omit_empty: true) pub wait_ms: Option<u64> = .None
+    /// "pasted", "copied" or "text": neither of both
+    @std.Json(omit_empty: true) pub put: Option<str> = .None
+    /// How long the work on a recording took, without pauses
+    @std.Json(omit_empty: true) pub written_ms: Option<u64> = .None
+    @std.Json(omit_empty: true) pub paused_ms: Option<u64> = .None
+    /// All cores added up, when the app did nothing else in that time
+    @std.Json(omit_empty: true) pub processor_ms: Option<u64> = .None
+    /// The highest of the readings
+    @std.Json(omit_empty: true) pub memory_bytes: Option<u64> = .None
+    @std.Json(omit_empty: true) pub models: Vec<str> = []
+    /// The address of the program on this computer that was given the text to rewrite it
+    @std.Json(omit_empty: true) pub given_to: Option<str> = .None
+    /// The recording could only be read up to here
+    @std.Json(omit_empty: true) pub read_to_ms: Option<u64> = .None
+    /// So much of it could not be written
+    @std.Json(omit_empty: true) pub lost_ms: Option<u64> = .None
+}
+
+/// A file that the app asked a server for, however that ended.
+@derive(std.Json, Eq, Show)
+pub struct DownloadEntry {
+    @std.Json(rename_all: "camelCase") pub at_ms: u64
+    pub pack_id: str
+    /// "done", "failed" or "cancelled"
+    pub end: str
+    pub bytes: u64 = 0u64
+    /// Every server that was asked, also those it was passed on to
+    pub servers: Vec<str> = []
+}
+
 @derive(std.Json, Eq, Show)
 pub struct TranscriptRecord {
     @std.Json(rename_all: "camelCase") pub id: str
@@ -482,6 +523,8 @@ pub struct TranscriptRecord {
     @std.Json(omit_empty: true) pub source_file: Option<str> = .None
     /// The cleaned text, cut where its language changes. Empty for a text in one language.
     @std.Json(omit_empty: true) pub parts: Vec<TextPart> = []
+    /// Nothing for texts older than 1.2
+    @std.Json(omit_empty: true) pub receipt: Option<Receipt> = .None
 }
 
 @derive(std.Json, Eq, Show)

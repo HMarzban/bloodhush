@@ -402,7 +402,7 @@ await Promise.all([["Dynamic Notch", "notch-island"], ["Floating Pill", "glass-p
   app.push("dictation.final", { transcriptId: "tr-9", cleanedText: "seven seconds", durationMs: 7300, lang: "en", injected: true });
   await has(page, "seven seconds");
   await page.locator('[data-nav="history"]').click();
-  check("History has the length that the app measured", await has(page, /7.3s/), await text(page));
+  check("History has the length that the app measured", await has(page, /7\.3\ss/), await text(page));
 
   // A first start: declined Input Monitoring is no "ready", and pasting that never worked is no fault
   permissions = { microphone: "granted", accessibility: "denied", inputMonitoring: "denied" };

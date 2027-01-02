@@ -123,6 +123,43 @@ test "A language whose model is not here: a stretch of it is named, a whole reco
     }
 }
 
+test "A part that cannot be written leaves a gap that is named, and no wrong word about the file" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed(["en-ru-uk"])?
+        let ctrl = LedeController.init()?
+        FakeAsrCtrl.set_recording_levels(speech(60u64))
+        FakeAsrCtrl.set_recording_words([[said("One.", 500u64)], []])
+        FakeAsrCtrl.set_recording_lost(.Some(1u64))
+        let _ = rpc(mut ctrl, "file.enqueue", "{\"paths\":[\"/rec/a.wav\"],\"lang\":\"en\"}")
+        ctrl.tick(1_000u64)
+        let end = told()
+        assert any_has(end, "\"status\":\"done\"") && any_has(end, "\"lost\":{\"ms\":") && !any_has(end, "readToMs")
+        let rec = ctrl.store.history[0u64].clone()
+        assert rec.raw_text == "One."
+        let receipt = rec.receipt ?? core_protocol.Receipt { version: "" }
+        assert receipt.lost_ms is .Some(_) && receipt.read_to_ms is .None
+    }
+}
+
+test "When the model of the next language does not open, the text so far is kept as unfinished" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed(["en-ru-uk", "en-es-it-pt"])?
+        let ctrl = LedeController.init()?
+        FakeAsrCtrl.set_recording_levels(speech(60u64))
+        FakeAsrCtrl.set_recording_words([[said("One.", 500u64)]])
+        FakeAsrCtrl.set_recording_parts_most(1u64)
+        let _ = rpc(mut ctrl, "file.enqueue", "{\"paths\":[\"/rec/a.wav\"],\"lang\":\"en\"}")
+        ctrl.tick(1_000u64)
+        let Some(run) = std.mem.replace(mut ctrl.recording, .None) else { assert false; return }
+        let _ = told()
+        keep_beginning(mut ctrl, move run, "This language could not be opened.", 2_000u64)
+        let end = told()
+        assert any_has(end, "\"status\":\"error\"") && any_has(end, "could not be opened") && any_has(end, "\"keptToMs\":") && any_has(end, "\"transcriptId\":\"tr-1\"")
+        assert ctrl.store.history[0u64].raw_text == "One." && ctrl.store.history[0u64].unfinished_file == .Some("a.wav")
+        assert ctrl.file_jobs.len() == 0u64
+    }
+}
+
 test "A recording that breaks off keeps what there is, and says how far it went" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
         seed(["en-ru-uk"])?

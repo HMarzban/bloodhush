@@ -85,28 +85,7 @@ unsafe impl GlobalAlloc for BigAlloc {
 mod tests {
     use super::*;
 
-    /// `struct rusage_info_v0` (sys/resource.h).
-    #[repr(C)]
-    #[derive(Default)]
-    struct RusageInfoV0 {
-        uuid: [u8; 16],
-        user_system_wakeups_pageins_wired: [u64; 6],
-        resident_size: u64,
-        phys_footprint: u64,
-        start_exit_abstime: [u64; 2],
-    }
-
-    unsafe extern "C" {
-        fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut RusageInfoV0) -> i32;
-    }
-
-    /// Memory this process is charged for (bytes).
-    fn footprint() -> u64 {
-        let mut r = RusageInfoV0::default();
-        // SAFETY: flavor 0 (RUSAGE_INFO_V0) writes one `rusage_info_v0`.
-        assert_eq!(unsafe { proc_pid_rusage(std::process::id() as i32, 0, &mut r) }, 0);
-        r.phys_footprint
-    }
+    use crate::measure::memory_bytes as footprint;
 
     /// Buffers keep their contents as they grow and shrink across the size where mapping starts.
     #[test]

@@ -9,10 +9,15 @@
 - Notices for a language that is not installed, not chosen or cannot be opened. They replace "Detected French · Switch", which ended in an error.
 - The switch **Follow Language Changes**.
 - `recordings.js`: the rows of Dictate > Files. Waiting, starting, a percentage that only grows, time left when it can be true, paused, done with its length and time, and what went wrong, with a button for it. A row stays the same element from its first second to its last, so selection, focus and bar stay. A screen reader hears the end of a recording, not its percentages.
-- `tests/ui/languages.mjs`, `tests/ui/recordings.mjs`.
+- `receipt.js`: the receipt below a text in History, the tab Receipt in Settings, and what Copy Receipt copies. The tab asks the app once when it opens, never by a clock. Buttons in Dictate and Files lead there.
+- Recordings: Remove, a part that is missing, text that was kept when the work broke off, and what to do once a language is installed. Places are written as a player shows them, `12:40`.
+- `announce.js`: news for a screen reader, each a node of its own, so two that come together are both read.
+- `tests/ui/languages.mjs`, `tests/ui/recordings.mjs`, `tests/ui/receipt.mjs`. The last one also reads the package files and fails when the sentences under How It Is Built are no longer true.
 
 ### Changed
 
+- The rows of Dictate, Files outlive a new drawing of the page. The focus goes to the row, never to a button of another one.
+- Lengths in History are written like `22 min 4 s`.
 - With recordings in the list, the area to drop them is one line.
 - The live text in the window changes only where its words do, so a screen reader does not read finished words again and a selection in them stays.
 - The Glass Pill and the Orb do not become narrower during a dictation.

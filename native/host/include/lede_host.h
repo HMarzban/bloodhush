@@ -296,6 +296,9 @@ typedef struct {
     uint32_t working;   /* threads at work now */
     int32_t  failed;    /* lede_recording_failure says why; what was written stays */
     uint64_t worked_ms; /* without pauses and the sleep of the computer */
+    uint64_t lost;      /* samples of parts that could not be written, from the first of them to the end of the last */
+    uint64_t lost_from;
+    uint64_t lost_to;
 } lede_recording_info;
 
 /* Takes `media` over in every case. `lid` may be NULL. `hold`: samples kept at most, twice the longest part or more */
@@ -477,6 +480,8 @@ int32_t           lede_shim_download_start(lede_shim_ctx *ctx, const char *url,
 int32_t           lede_shim_download_poll(lede_shim_ctx *ctx, uint64_t job_id,
                                           lede_download_status *status_out);
 int32_t           lede_shim_download_cancel(lede_shim_ctx *ctx, uint64_t job_id);
+/* Every server that was asked for the file, also those it was passed on to: "a.org,b.org" */
+int32_t           lede_shim_download_servers(lede_shim_ctx *ctx, uint64_t job_id, char *out, size_t out_len);
 int32_t           lede_shim_sha256_file(const char *path, char *hex_out, size_t hex_out_len);
 
 /* Localhost-only OpenAI / Ollama /chat/completions rewrite client (127.0.0.1 / localhost / [::1]) */
@@ -488,6 +493,13 @@ int32_t           lede_shim_rewrite_start(lede_shim_ctx *ctx, const char *endpoi
                                           const char *text, uint64_t *job_id_out);
 int32_t           lede_shim_rewrite_poll(lede_shim_ctx *ctx, uint64_t job_id,
                                          char *out, size_t out_len, size_t *needed_out);
+
+/* Readings for the receipt. 0 or "" where the system does not say. Each call reads the system anew (a few microseconds;
+ * lede_shim_app_bytes walks the app's folder). Memory is that of this process, without those that draw the pages. */
+uint64_t          lede_shim_now_ms(void); /* the clock of lede_key_event.timestamp_ms */
+int32_t           lede_shim_measure(uint64_t *memory_bytes_out, uint64_t *processor_us_out);
+int32_t           lede_shim_processor_name(char *out, size_t out_len);
+uint64_t          lede_shim_app_bytes(void);
 
 /* Login item & codesign diagnostics (lede_shim_login_item_status allows ctx == NULL for --doctor) */
 int32_t           lede_shim_login_item_status(lede_shim_ctx *ctx);

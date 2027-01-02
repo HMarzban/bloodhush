@@ -16,7 +16,7 @@ Authoritative instructions for AI coding agents working in this repository. Keep
 Breaking any rule below requires explicit coordinator/user approval:
 
 1. **Pin Blood `0.0.28`.** `workspace.blood` pins `toolchain: "0.0.28"` (installed at `~/.blood/bin/blood`, verified `#43475fb3`). Prepend `$HOME/.blood/bin` to `PATH`.
-2. **Zero `std.Unsafe`.** All 8 Blood packages under `packages/` stay strictly free of `std.Unsafe`. Keep pure domain packages (`core_protocol`, `core_shortcuts`, `core_context`, `core_models`) at `caps: []` and `core_store` at `caps: [.Fs]`.
+2. **Zero `std.Unsafe`.** All 8 Blood packages under `packages/` stay strictly free of `std.Unsafe`. Keep pure domain packages (`core_protocol`, `core_shortcuts`, `core_context`, `core_models`) at `caps: []` and `core_store` at `caps: [.Fs]`. Never `.Net` and never without `caps` (then everything is allowed): Settings, Receipt says so, and `tests/ui/receipt.mjs` checks it.
 3. **ONE Rust `staticlib` (`native/host` -> `liblede_host.a`).** Never link two separate Rust `.a` archives (duplicate `std`/`alloc`/`rust_eh_personality`). Keep `crate-type = ["staticlib"]`, `lto = false` (prevents LLVM bitcode incompatibility with Apple Clang 21 / `ld64`), and `panic = "abort"` in [`native/host/Cargo.toml`](native/host/Cargo.toml).
 4. **COPY, never symlink native artifacts.** Blood's `lib_dirs`/`c_sources` reject `..` and symlinks. Always stage `liblede_host.a` and `lede_host.h` into `packages/host_ffi/native/{lib,include}/` via [`scripts/stage-native.sh`](scripts/stage-native.sh) (or [`scripts/stage-native.ps1`](scripts/stage-native.ps1) on Windows).
 5. **Poll-only FFI (`Arc<ShimQueues>`) & macOS `AudioQueue` Capture.** Zero foreign-thread `@c_fn` callbacks into Blood. OS callbacks (`WKWebView`, `CGEventTap`, `AudioQueue`, `cpal`) touch only `Arc<ShimQueues>`; Blood drains rings on the main thread and drives `lede_shim_pump_ui`. Never use `cpal 0.15.3` on macOS (its `Arc` disconnect-listener cycle leaks `AudioUnit` and leaves the orange macOS mic indicator lit); macOS uses native `AudioQueueNewInput` + synchronous `AudioQueueStop`/`AudioQueueDispose`. Every imported symbol must be allowlisted in `packages/host_ffi/package.blood` `ffi.symbols`.
@@ -43,14 +43,15 @@ make lint         # blood lint (0 findings)
 
 # Tests (run after modifying the corresponding surface)
 make test         # cargo test (native/host + tinyasr release) + blood test + node --check ui/js/*.js
-make test-rust    # host (70 on macOS, 101 on Linux) + vendor/tinyasr --release --features c-api --target-dir target (50 + 3 + 2; TINYASR_TEST_MODELS=<folder of models> makes the 3 use the real one)
-make test-blood   # blood test                           (228/228)
-make test-asan    # blood test --asan                    (228/228)
+make test-rust    # host (73 on macOS, 104 on Linux) + vendor/tinyasr --release --features c-api --target-dir target (50 + 3 + 2; TINYASR_TEST_MODELS=<folder of models> makes the 3 use the real one)
+make test-blood   # blood test                           (236/236)
+make test-asan    # blood test --asan                    (236/236)
 make test-ui      # node --check ui/js/*.js              (v1.0.0: 12/12 files)
 PLAYWRIGHT=<path to playwright-core> node tests/ui/check.mjs    # the page: lost app, many tabs, Quit, full disk. Not in CI: playwright-core would be a new dependency
 PLAYWRIGHT=<path to playwright-core> node tests/ui/native.mjs   # every control as on Linux and Windows
 PLAYWRIGHT=<path to playwright-core> node tests/ui/languages.mjs # a dictation in several languages, in every display
 PLAYWRIGHT=<path to playwright-core> node tests/ui/recordings.mjs # recordings, from waiting to done
+PLAYWRIGHT=<path to playwright-core> node tests/ui/receipt.mjs  # receipts, and what they say about the packages
 bash tests/linux/smoke.sh <program> <folder of models>          # also in CI: window, tray, dictation, crash, Quit, no browser
 bash tests/linux/install.sh <archive> [archive of 1.0.1]        # also in CI: update, data, removal
 bash tests/linux/memory.sh <program> <folder of models> [count] # also in CI with 30 dictations: memory of the pages, floating display alive
@@ -91,19 +92,19 @@ For UI/website edits, always verify balanced CSS braces, LF line endings (no CRL
 | `packages/core_shortcuts/` | Pure Blood shortcut FSM (Hybrid/Hold/Toggle/Double-Tap/Chord) + OS conflict checker |
 | `packages/core_context/` | Pure Blood 6 Context Profiles, deterministic cleanup, dictionary/snippets, exporters |
 | `packages/core_models/` | Pure Blood 41-file TinyASR catalog (75 langs / 94 codes), `canonical_tinyasr_lang`, SHA-256 + gzip |
-| `packages/core_store/` | Atomic local settings + NDJSON history store (`caps: [.Fs]`) |
+| `packages/core_store/` | Atomic local settings + NDJSON history and list of downloads (`caps: [.Fs]`) |
 | `packages/lede_core/` | Unified JSON-RPC 2.0 controller, Auto-LID, local rewrite orchestration, `AsrEngine`/`DesktopHost` fakes, `--emit cdylib` C ABI |
 | `packages/host_ffi/` | Safe poll-only C99 FFI bindings (`AsrEngine.Live`, `DesktopHost.Live`) + staged `native/` |
-| `packages/lede_app/` | Desktop shell (single-instance `bloodhush.lock`, pages beside the program, never from the working folder), CLI (`--self-test`, `--doctor`, `--download-model`, `--transcribe`, `--ui-server`) |
+| `packages/lede_app/` | Desktop shell (single instance, pages beside the program), CLI (`--self-test`, `--doctor`, `--download-model`, `--transcribe`, `--ui-server`) |
 | `tools/speak/` | For measurements: a recording through the real controller and models, `blood build speak.main -o out/speak` |
-| `native/host/` | Unified Rust `staticlib` (`lede_host`), sparse-vendored `vendor/tinyasr/`, `src/{lib,asr,recording,audio,media,wav,download,http_bridge,rewrite,shim}.rs`, `objc/macos_{internal.h,ui.m,audio.m,paste.m}`, `csrc/` (Linux windows, keys, tray in C), `platform/{mod,macos}.rs`, `platform/{linux,windows}/` |
+| `native/host/` | Unified Rust `staticlib` (`lede_host`), sparse-vendored `vendor/tinyasr/`, `src/{lib,asr,recording,audio,media,measure,wav,download,http_bridge,rewrite,shim}.rs`, `objc/macos_{internal.h,ui.m,audio.m,paste.m}`, `csrc/` (Linux windows, keys, tray in C), `platform/{mod,macos}.rs`, `platform/{linux,windows}/` |
 | `scripts/` | `set-repo.sh` (public address, `--check`), `third-party.py` (licence texts, rerun after a `Cargo.lock` change), `verify-abi.py`, `stage-native.{sh,ps1}`, `package-macos.sh`, `package-linux.sh`, `package-windows.ps1`, `benchmark.sh`, `install-blood.{sh,ps1}` with `blood.sha256` (the compiler for CI, checked; change all three places for a new Blood) |
 | `ui/` | Zero-build 5-section Studio (`index.html`), 6-preset HUD (`hud.html`), `styles/`, `js/` (`earcons.js`, modular `brand.js`) |
 | `website/` | The deployed site: `index.html` is generated from `design/instruments/landing.{html,js}` by `design/instruments/tools/bundle.py`. Never edit it by hand |
 | `design/instruments/ear/` | TinyASR as WebAssembly for the website (`build.sh`, `fetch.sh`, `check.mjs`, `kit/ear.js`). Its own crate, never part of `native/host` |
 | `design/instruments/` | Design rules, drawing kit, interactive pieces, website source, browser checks (`tools/check.mjs`) |
 | `.github/workflows/` | `ci.yml` (`verify-abi.py`, `entitlements.plist`, website bundle up to date, `cdylib`, `otool -L`/`ldd`, `--doctor --plain`), `release.yml` (temp macOS keychain + `if: always()` cleanup, Homebrew cask render, `gh release create`), `pages.yml` |
-| `docs/` | Start at [`docs/README.md`](docs/README.md): it says which papers are current and which are history. Research (`blood-feasibility.md`, `tinyasr-and-platform.md`), design (`blood-design-system.md`, `macos-simplification-spec.md`, `github-pages-inspiration.md`, `ui-ux-spec.md`, `app-ui-audit.md`, `website-ui-audit.md`), benchmarks (`results.{md,json}`) |
+| `docs/` | Start at [`docs/README.md`](docs/README.md): it says which papers are current and which are history; `research/`, `design/`, `benchmarks/` |
 | `Notes/` | The maintainers' own notes, ignored by git and never published: `memory/` (`MEMORY.md`, `EPISODIC.md`, `episodes/`), `marketing/`, `changelogs/` (the long ones up to 1.0.0), `history.bundle` (git history before the public repository) |
 | `CHANGELOG.md` | Root changelog; paired with [`packages/CHANGELOG.md`](packages/CHANGELOG.md), [`native/host/CHANGELOG.md`](native/host/CHANGELOG.md), [`ui/CHANGELOG.md`](ui/CHANGELOG.md), and [`website/CHANGELOG.md`](website/CHANGELOG.md) |
 

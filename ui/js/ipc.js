@@ -43,6 +43,8 @@ let demoSimTimer = null;
 let demoClockTimer = null;
 let demoPrevLang = null;
 const demoDownloadTimers = new Map();
+/** Made up, for the sample mode only */
+const SAMPLE_RECEIPT = { version: "sample", processor: "Sample Processor", memoryBytes: 124_000_000, models: ["en-ru-uk"] };
 
 export function hasNativeBridge() {
   return Boolean(
@@ -123,6 +125,7 @@ export function dispatchNotification(method, params) {
           s.dictation.interimText = "";
           s.dictation.finalText = "";
           s.dictation.parts = [];
+          s.dictation.transcriptId = "";
           s.dictation.eouProb = null;
           s.dictation.lidSuggestion = null;
           s.dictation.turnedTo = null;
@@ -195,6 +198,7 @@ export function dispatchNotification(method, params) {
         if (params.injected) s.hasPasted = true;
         s.dictation.finalText = text;
         s.dictation.parts = params.parts || [];
+        s.dictation.transcriptId = params.transcriptId || "";
         if (Array.isArray(params.words)) s.dictation.words = params.words;
         if (params.lang) s.dictation.detectedLang = params.lang;
         if (typeof params.rtl === "boolean") s.dictation.detectedLangRtl = params.rtl;
@@ -218,6 +222,7 @@ export function dispatchNotification(method, params) {
               parts: params.parts || [],
               segments: [{ startMs: 0, endMs: durationMs, text }],
               words: Array.isArray(params.words) ? params.words : [],
+              ...(params.receipt ? { receipt: params.receipt } : {}),
             });
           }
         }
@@ -394,12 +399,13 @@ export function dispatchNotification(method, params) {
         }
         // A last word about the work can come after Cancel
         if (hasEnded(job) && !hasEnded(params)) return;
-        // What is not said is not so any more, but for the beginning of the text
-        Object.assign(job, { minutesLeft: 0, missing: null, readToMs: 0 }, params, { id: params.jobId });
+        // What is not said is not so any more, but for the beginning of the text, which comes only when it has changed
+        const parts = params.text === undefined ? job.parts : params.parts || [];
+        Object.assign(job, { minutesLeft: 0, missing: null, readToMs: 0, lost: null, keptToMs: 0 }, params, { id: params.jobId, parts });
       });
       if (hasEnded(params)) tellEnd(params);
       // The app has put the text into History; this page has not seen it yet
-      if (params.status === "done" && isLiveBackend()) {
+      if (params.transcriptId && isLiveBackend()) {
         rpc("state.getSnapshot").then((snap) => store.mergeSnapshot(snap, { skipDictation: true })).catch(() => { /* the next change brings it */ });
       }
       break;
@@ -861,6 +867,7 @@ function stopDemoDictation(commit) {
     rtl: s.dictation.detectedLangRtl,
     wordCount: fullText.split(/\s+/).filter(Boolean).length,
     injected: !clipboardOnly,
+    receipt: { ...SAMPLE_RECEIPT, waitMs: 310, put: clipboardOnly ? "copied" : "pasted", processorMs: 1900 },
     notice: clipboardOnly ? `Copied, press ${s.platform === "macos" ? "⌘V" : "Ctrl+V"} where you want the text` : null,
   });
 
@@ -1098,6 +1105,7 @@ function handleDemoRpc(method, params) {
               profileId: params.profileId || "raw", lang, parts: [],
               rtl: false, wordCount: words.length, starred: false, rawText: text, cleanedText: text,
               segments: [{ startMs: 0, endMs: 12400, text }], words,
+              receipt: { ...SAMPLE_RECEIPT, writtenMs: 1000, processorMs: 4100 },
             });
           });
           tell({ status: "done", progress: 1, transcriptId, workedMs: 1000, text });
@@ -1105,6 +1113,15 @@ function handleDemoRpc(method, params) {
       }
       return { jobIds };
     }
+    case "receipt.read":
+      return {
+        version: SAMPLE_RECEIPT.version, processor: SAMPLE_RECEIPT.processor, measuredAtMs: Date.now(),
+        memoryBytes: 98_000_000, languagesBytes: 152_000_000, historyBytes: 212_000, appBytes: 4_800_000, olderDownloads: true,
+        downloads: [
+          { atMs: Date.now() - 3_600_000, packId: "fr-de", end: "done", bytes: 32_000_000, servers: ["files.example", "cdn.example"] },
+          { atMs: Date.now() - 7_200_000, packId: "fr-de", end: "failed", bytes: 0, servers: ["files.example"] },
+        ],
+      };
     case "dictionary.upsertTerm":
       store.update((st) => {
         const id = params.id || `d-${Date.now()}`;

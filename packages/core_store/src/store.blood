@@ -5,6 +5,8 @@ namespace core_store
 
 pub const SETTINGS_FILENAME: str = "settings.json"
 pub const HISTORY_FILENAME: str = "history.ndjson"
+/// One line for each file that the app asked a server for, since 1.2
+pub const DOWNLOADS_FILENAME: str = "downloads.ndjson"
 pub const CORRUPT_BACKUP_SUFFIX: str = ".corrupt"
 
 @derive(Eq, Show)
@@ -302,8 +304,45 @@ pub fn append_history_line_fs(
     data_dir: str,
     rec: core_protocol.TranscriptRecord,
 ) needs { std.sys.Fs } fails { StoreError } {
-    let path = core_protocol.join_path(data_dir, HISTORY_FILENAME)
-    let line = "${std.json.encode<core_protocol.TranscriptRecord>(rec)}\n"
+    append_line_fs(core_protocol.join_path(data_dir, HISTORY_FILENAME), "${std.json.encode<core_protocol.TranscriptRecord>(rec)}\n")?
+}
+
+/// Writes down that a file was asked for.
+pub fn append_download_fs(data_dir: str, entry: core_protocol.DownloadEntry) needs { std.sys.Fs } fails { StoreError } {
+    append_line_fs(core_protocol.join_path(data_dir, DOWNLOADS_FILENAME), "${std.json.encode<core_protocol.DownloadEntry>(entry)}\n")?
+}
+
+/// All files that were asked for, the newest first. A line that cannot be read is left out.
+pub fn load_downloads_fs(data_dir: str) -> Vec<core_protocol.DownloadEntry> needs { std.sys.Fs } fails { StoreError } {
+    let out: Vec<core_protocol.DownloadEntry> = []
+    let .Some(raw) = read_text_if_exists(core_protocol.join_path(data_dir, DOWNLOADS_FILENAME))? else { return out }
+    for line in std.text.split(raw, "\n") {
+        if (try std.json.decode<core_protocol.DownloadEntry>(line)).ok() is .Some(entry) { out.push(move entry) }
+    }
+    out.reverse()
+    out
+}
+
+/// The sizes of the files in a folder, added up. Nothing when it cannot be read.
+pub fn folder_bytes_fs(dir: str) -> Option<u64> needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(dir) ?? true) { return .Some(0u64) }
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return .None }
+    let sum: u64 = 0u64
+    for e in entries {
+        let got = std.sys.Fs.stat(core_protocol.join_path(dir, e.name)) catch { std.sys.IoError { .. } => return .None }
+        sum += got.len
+    }
+    .Some(sum)
+}
+
+/// The size of a file: 0 when it is not there, nothing when that cannot be read.
+pub fn file_bytes_fs(path: str) -> Option<u64> needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(path) ?? true) { return .Some(0u64) }
+    let got = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return .None }
+    .Some(got.len)
+}
+
+priv fn append_line_fs(path: str, move line: str) needs { std.sys.Fs } fails { StoreError } {
     let fd = std.sys.Fs.open(path, std.sys.OpenHow.Append) catch {
         _ => {
             let parent = core_protocol.parent_path(path)

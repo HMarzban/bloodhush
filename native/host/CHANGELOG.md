@@ -7,11 +7,15 @@
 - `lede_lid_hear`: voiced samples, the likeliest of the chosen languages, the likeliest of all and the probability of one language, from one pass of the speech detector and one of the model. 8 ms for 2 s of sound on an M5 Max, on one thread: two threads finish in 5 ms and cost a third more processor time. In the engine: `Model::pick` and `tinylid_pick`.
 - `lede_recording_*` (`src/recording.rs`): threads that read, listen and write parts of a recording at the same time, and give the texts out in order, with paragraphs across the parts. They keep the sound as 16-bit values and only as far as it is needed. A pause takes effect inside a pass of the model: 200 ms later the process uses no processor time. Closing one returns at once; the models are free 0.1 s later.
 - `lede_asr_all_cores`, `lede_asr_busy`.
+- `src/measure.rs`: memory, processor time, the name of the processor and the size of the app, asked from macOS, Linux or Windows. The memory is the number that the system's own tools show. `lede_shim_measure`, `lede_shim_processor_name`, `lede_shim_app_bytes`, `lede_shim_now_ms`.
+- `lede_shim_download_servers`: every server that a download asked, also those it was passed on to.
 - `src/wav.rs`: WAV piece by piece, with the same values as before.
 
 ### Changed
 
 - `tinyasr`: `par::alone` makes a thread run its passes by itself, with a small pool of buffers of its own; `Paragraphs` is taken out of `Transcription`, so that texts from several passes get their paragraphs together.
+- A part of a recording that cannot be written no longer ends the recording: `lede_recording_info` has `lost`, `lost_from` and `lost_to`.
+- Local Rewrite: `LEDE_ERR_NETWORK` when nobody listens at the address, so the app knows that the text was not given away.
 - `lede_asr_free` and `lede_lid_free` wait for a pass that is running, 5 s at most.
 - macOS: blocks from 64 KiB up have their own pages (before: 256 KiB). A dictation has 16 MB less and costs 2 % more processor time.
 

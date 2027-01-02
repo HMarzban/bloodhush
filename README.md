@@ -53,6 +53,7 @@ The current version is 1.1.0, from 2 January 2027. Bloodhush has been public sin
 
 **App**
 
+- Every text has a receipt: how long you waited, or how fast a recording was written, and what that took of your computer. All of it is measured on your machine, and **Copy Receipt** leaves your words out.
 - The macOS download is 2.3 MB and needs no other software. On Linux and Windows the app uses the web view of the system.
 - Six display styles show the dictation. One is built for the MacBook notch, and one uses only the icon in the bar of the system.
 - There are six colour themes.
@@ -115,6 +116,8 @@ In a sentence full of technical names the word error rate was 41.18%, and 5.88% 
 Bloodhush has no account and no telemetry, and it works without internet after the language download. It does not keep the sound.
 
 On macOS, your settings, languages and the history of your texts are in `~/Library/Application Support/app.bloodhush.desktop`. On Linux and Windows they are in the folder named in the guide for [Linux](docs/linux.md#data) or [Windows](docs/windows.md#data). Settings and history are plain files, without encryption. Bloodhush also reads the name of the app in front and the title of its window, to choose the profile and to help recognition. Both stay on your computer.
+
+**Settings**, **Receipt** lists every download with the servers it came from, and what the app uses on your computer.
 
 Bloodhush makes two kinds of connection:
 

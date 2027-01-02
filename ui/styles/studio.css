@@ -203,7 +203,7 @@
   }
   .notice-long { flex-wrap: nowrap; align-items: flex-start; }
   .notice-long > span { min-inline-size: 0; overflow-wrap: anywhere; }
-  /* A recording keeps its place from its first second to "Done": there is room for the text before it comes */
+  /* While at work a row keeps its height: there is room for the text before it comes */
   .file-job-text {
     display: -webkit-box;
     -webkit-box-orient: vertical;
@@ -223,6 +223,11 @@
   .file-job-name > span > :first-child { overflow: hidden; text-overflow: ellipsis; }
   .file-job-name > span > :last-child { flex: none; }
   .file-job-state { flex: none; font-variant-numeric: tabular-nums; }
+  .file-job-x { margin-inline-end: -6px; }
+  .file-job:focus-visible { outline-offset: -2px; }
+  .file-job:focus-visible::before { display: none; } /* the line between rows would cut the ring */
+  .file-job-warning { display: flex; align-items: baseline; gap: 6px; }
+  .file-job-warning > svg { flex: none; align-self: start; margin-block-start: 2px; color: var(--color-warning-ink); }
   .inset-row-col.is-disabled {
     opacity: 0.52;
   }
@@ -332,6 +337,38 @@
     padding: 10px 16px;
   }
   .dropzone.is-slim > :last-child { margin-inline-start: auto; }
+  .dropzone.is-slim { text-align: start; }
+  @media (max-width: 840px) { .dropzone.is-slim > .text-xs { order: 1; flex-basis: 100%; } }
+
+  /* Label and value as a pair: the receipt */
+  .facts { display: flex; flex-direction: column; }
+  .facts > div {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 2px 16px;
+    padding-block: 5px;
+    font-size: var(--text-sm);
+  }
+  .facts > div + div { border-block-start: 1px solid var(--border-subtle); }
+  :is(.facts, .inset-group) dt { color: var(--ink-secondary); }
+  :is(.facts, .inset-group) dt:has(> small) { flex: 1 1 0; min-inline-size: 150px; }
+  :is(.facts, .inset-group) dt > small { display: block; text-wrap: pretty; max-inline-size: 44ch; font-size: var(--text-xs); }
+  :is(.facts, .inset-group) dd {
+    min-inline-size: 0;
+    margin: 0;
+    overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
+  }
+  .facts-note { max-inline-size: 64ch; margin-block: 8px 0; padding-inline: 4px; }
+  .history-details { display: flex; flex-direction: column; gap: 2px; }
+  .history-details .btn { align-self: flex-start; }
+  .receipt-lead { color: var(--ink-primary); }
+  .receipt-app { display: flex; flex-direction: column; gap: var(--space-5); }
+  .receipt-app section > .disclosure { margin-block-start: 8px; }
+  .receipt-app .disclosure p { max-inline-size: 64ch; }
+  .download-list { display: flex; flex-direction: column; gap: 10px; margin: 0; padding: 0; list-style: none; }
+  .download-list > li { display: flex; flex-direction: column; gap: 1px; }
 
   .word-chips {
     display: flex;
@@ -979,6 +1016,20 @@
 
 /* Refinements of base.css components (see the layer rule at the top) */
 @layer components {
+  .history-details .disclosure-body > :is(.facts, .btn, p) { margin-inline: 4px; }
+  @media (max-width: 680px) { dl.inset-group > .inset-row { gap: 2px 16px; } }
+  /* Moved and not resized, so the bar of a long work costs no layout */
+  .file-job .progress-fill {
+    inline-size: 100%;
+    transform: translateX(calc(var(--p) * 1% - 100%));
+    transition: transform var(--dur-fast) linear;
+  }
+  [dir="rtl"] .file-job .progress-fill { transform: translateX(calc(100% - var(--p) * 1%)); }
+  .file-job[data-job-status="paused"] .progress-fill { background: var(--ink-secondary); }
+  @media (forced-colors: active) {
+    .file-job .progress-track { block-size: 6px; border: 1px solid; }
+    .file-job .progress-fill { background: Highlight; forced-color-adjust: none; }
+  }
   .topbar-icon-btn {
     inline-size: 28px;
     padding-inline: 0;
@@ -1289,7 +1340,7 @@
     .file-job-head { flex-wrap: wrap; }
     .file-job-name { flex: 1 0 100%; }
     .file-job-state { flex: 1; }
-    .file-job-state > :last-child { margin-inline-start: auto; }
+    .file-job-state > .file-job-x { margin-inline-start: auto; }
     .studio-main { padding: 16px 16px 32px; }
     /* A label and its control do not always fit side by side */
     .inset-group .inset-row,

@@ -798,6 +798,9 @@ pub layer AsrEngine.Live: lede_core.AsrEngine needs { HostRaw } {
             done: info.done
             ended: info.ended != 0i32
             worked_ms: info.worked_ms
+            lost: info.lost
+            lost_from: info.lost_from
+            lost_to: info.lost_to
         } }
         if info.failed != 0i32 {
             let why = Vec.filled<u8>(512u64, 0u8)

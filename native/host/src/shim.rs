@@ -1016,6 +1016,44 @@ pub unsafe extern "C" fn lede_shim_download_poll(
     }
 }
 
+/// Every server that was asked for this file, separated by commas.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_shim_download_servers(ctx: *mut LedeShimCtx, job_id: u64, out: *mut c_char, out_len: usize) -> i32 {
+    match ctx.as_ref().and_then(|c| c.downloads.servers(job_id)) {
+        Some(servers) => write_c_string(&servers, out, out_len),
+        None => LEDE_ERR_INVALID_ARG,
+    }
+}
+
+/// The clock that the key events carry.
+#[unsafe(no_mangle)]
+pub extern "C" fn lede_shim_now_ms() -> u64 {
+    monotonic_elapsed_ms()
+}
+
+/// Memory of this process now, and the time all cores have worked for it. 0 where the system does not say.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_shim_measure(memory_bytes_out: *mut u64, processor_us_out: *mut u64) -> i32 {
+    if memory_bytes_out.is_null() || processor_us_out.is_null() {
+        return LEDE_ERR_INVALID_ARG;
+    }
+    *memory_bytes_out = crate::measure::memory_bytes();
+    *processor_us_out = crate::measure::processor_time_us();
+    LEDE_OK
+}
+
+/// The name of the processor; empty when the system does not say.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_shim_processor_name(out: *mut c_char, out_len: usize) -> i32 {
+    write_c_string(&crate::measure::processor_name(), out, out_len)
+}
+
+/// The size of this app on the disk.
+#[unsafe(no_mangle)]
+pub extern "C" fn lede_shim_app_bytes() -> u64 {
+    crate::measure::app_bytes()
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lede_shim_download_cancel(ctx: *mut LedeShimCtx, job_id: u64) -> i32 {
     let Some(c) = ctx.as_ref() else {

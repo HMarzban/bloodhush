@@ -685,6 +685,8 @@ pub layer DesktopHost.Live: lede_core.DesktopHost, LiveShimCtrl needs { HostRaw,
                 }
                 evs
             }
+            let now_ms = HostRaw.shim_now_ms()
+            for i in 0u64..batch.len() { batch[i].waited_ms = now_ms - std.num.min(now_ms, ev.timestamp_ms) }
             out.append_move(move batch)
             count += 1u64
         }
@@ -1048,6 +1050,9 @@ pub layer DesktopHost.Live: lede_core.DesktopHost, LiveShimCtrl needs { HostRaw,
         if rc != LEDE_OK {
             fail lede_core.HostError.DownloadFailed { reason: "poll rc=$rc" }
         }
+        let names = Vec.filled<u8>(1024u64, 0u8)
+        let n = HostRaw.shim_download_servers(ctx, meta.native_job_id, mut names)
+        let servers = if n > 0i32 { std.text.split(cbuf_to_str(names.view_of(), n.to_u64()), ",") } else { [] }
         let is_done = st_c.state == LEDE_DL_DONE
         let is_failed = st_c.state == LEDE_DL_FAILED || st_c.state == LEDE_DL_CANCELLED
         let bytes: Vec<u8> = if is_done {
@@ -1073,6 +1078,7 @@ pub layer DesktopHost.Live: lede_core.DesktopHost, LiveShimCtrl needs { HostRaw,
             total_bytes: st_c.total_bytes
             speed_bps: 0u64
             gz_bytes: move bytes
+            servers
         }
     }
 
@@ -1172,6 +1178,7 @@ pub layer DesktopHost.Live: lede_core.DesktopHost, LiveShimCtrl needs { HostRaw,
         if rc == LEDE_ERR_UNSUPPORTED {
             fail lede_core.HostError.Unsupported
         }
+        if rc == LEDE_ERR_NETWORK { fail lede_core.HostError.NotReached }
         if rc < 0i32 {
             let reason = match rc {
                 LEDE_ERR_INVALID_ARG => "Unknown rewrite job"
@@ -1194,4 +1201,18 @@ pub layer DesktopHost.Live: lede_core.DesktopHost, LiveShimCtrl needs { HostRaw,
         let ctx_opt = state.with_mutex { mut st => st.ctx }
         HostRaw.shim_login_item_status(ctx_opt)
     }
+
+    fn measure() -> lede_core.Readings {
+        let (memory_bytes, us): (u64, u64) = (0u64, 0u64)
+        let _ = HostRaw.shim_measure(mut memory_bytes, mut us)
+        lede_core.Readings { memory_bytes, processor_ms: us / 1000u64 }
+    }
+
+    fn processor_name() -> str {
+        let buf = Vec.filled<u8>(256u64, 0u8)
+        let n = HostRaw.shim_processor_name(mut buf)
+        if n > 0i32 { cbuf_to_str(buf.view_of(), n.to_u64()) } else { "" }
+    }
+
+    fn app_bytes() -> u64 { HostRaw.shim_app_bytes() }
 }

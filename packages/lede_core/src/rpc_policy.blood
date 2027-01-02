@@ -41,6 +41,7 @@ pub fn validate_studio_route(raw: str) -> Option<str> {
         "shortcuts" | "settings/shortcuts" => .Some("/shortcuts")
         "profiles" | "settings/profiles" => .Some("/profiles")
         "dictionary" | "settings/vocabulary" => .Some("/dictionary")
+        "receipt" | "settings/receipt" => .Some("/receipt")
         _ => .None
     }
 }

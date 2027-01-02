@@ -15,6 +15,7 @@ pub fn host_error_text(e: HostError) -> str {
         HostError.PermissionDenied => "Bloodhush is not allowed to do this. See Settings."
         HostError.DownloadFailed { .. } => "The download could not be started. Check your internet connection and try again."
         HostError.IoError { .. } => "The disk could not be used. Check the free space and the rights of the data folder, then try again."
+        HostError.NotReached => REWRITE_NO_ANSWER
         HostError.Unsupported => "This does not work on this system."
     }
 }

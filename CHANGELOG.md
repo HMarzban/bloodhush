@@ -11,6 +11,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Chan
 - Each part of a recording is written in its own language. In those 22 minutes, half of them English and half Spanish, the word error rate fell from 55.7 to 7.5 %: 1.1.0 kept the language of the first sentence. In short recordings with one sentence in another language it is 9 %.
 - Recordings: the beginning of the text appears as soon as it is written. Every recording can be cancelled. Done, it says how long it is and how long it took. A recording that failed, was cancelled or has words in a language that is not installed can be transcribed again.
 - A dictation stops the work on a recording at once, and it goes on by itself afterwards.
+- **Receipt.** Below each text in History: how long you waited after the key, or how long a recording took and how many times faster than playing it that is, the processor time, the highest memory reading and the models. **Settings, Receipt** has the same for the whole app: what was downloaded and from which servers, memory now and the space on the disk. Every number is measured on your computer, and what could not be measured is not shown. **Copy Receipt** copies them without your words and without names of files or apps.
 - A text in several languages shows each part in its own direction, and a screen reader reads it in the right voice. History names and finds all of its languages.
 - The app says when a language is spoken that is not installed, and offers it afterwards. Nothing is downloaded by itself.
 
@@ -20,12 +21,16 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Chan
 - `--transcribe --threads` is the number of parts written at the same time. Standard error says how long the work took.
 - After a recording the app gives its memory back: 156 MB stay instead of 224 (macOS, two language models loaded).
 - No more than two language models stay in memory, apart from the pinned ones. Before, every language used once stayed, each about 50 MB.
+- `package.blood` of the app says what it may use, as the other seven parts do. The network is in none of them, so the compiler refuses code in Blood that opens a connection.
 - The display says **Auto** until a language was heard. It used to name the one of last time.
 
 ### Fixed
 
 - A recording in the list no longer loses your selection, the focus and an open menu with every percent.
-- A recording that breaks off keeps the text up to there, and says how far it could be read.
+- A recording that breaks off keeps the text up to there, and says how far it could be read. When one part of it cannot be transcribed, the rest is written, and the row names the place.
+- A deleted text takes its row in Dictate, Files with it, and Undo brings both back.
+- Keyboard: after Cancel, Transcribe Again or Install the focus stays at that recording. It went to a button of another one.
+- Languages says how much room the files take on the disk. It gave the size of the downloads, which are packed.
 - Captions show the newest two lines while you speak. In a long dictation they kept showing the first two.
 
 ## [Unreleased]

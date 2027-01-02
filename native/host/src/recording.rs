@@ -148,6 +148,10 @@ struct State {
     finished: bool,
     /// Samples of all parts that are written down.
     done: u64,
+    /// Samples of parts that could not be written down, from the first of them to the end of the last.
+    lost: u64,
+    lost_from: u64,
+    lost_to: u64,
     composed_to: u64,
     context: Arc<Context>,
     paused: bool,
@@ -370,9 +374,12 @@ impl Shared {
                     at = to;
                 }
             }
-            Err(e) => {
+            // The rest of the recording is still written. `failure` is only for sound that cannot be read
+            Err(_) => {
                 let mut s = self.lock();
-                s.failure = e;
+                s.lost_from = if s.lost == 0 { p.from } else { s.lost_from.min(p.from) };
+                s.lost_to = s.lost_to.max(p.to);
+                s.lost += p.to - p.from;
                 s.done += p.to - p.from;
             }
         }
@@ -487,6 +494,10 @@ pub struct LedeRecordingInfo {
     pub failed: i32,
     /// Milliseconds of work, without pauses and the sleep of the computer.
     pub worked_ms: u64,
+    /// Samples of parts that could not be written down, from the first of them to the end of the last.
+    pub lost: u64,
+    pub lost_from: u64,
+    pub lost_to: u64,
 }
 
 /// Opens a recording. Takes `media` over in every case. `lid` may be null: then nobody can be asked for a language.
@@ -567,11 +578,14 @@ pub unsafe extern "C" fn lede_recording_state(r: *const LedeRecording, wait_ms: 
         working: s.working as u32,
         failed: (!s.failure.is_empty()).into(),
         worked_ms: s.clock.worked.as_millis() as u64,
+        lost: s.lost,
+        lost_from: s.lost_from,
+        lost_to: s.lost_to,
     };
     LEDE_OK
 }
 
-/// Why something could not be read or written.
+/// Why the recording could not be read to its end.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lede_recording_failure(r: *const LedeRecording, out: *mut c_char, out_len: usize) {
     if let Some(r) = r.as_ref() {
@@ -868,6 +882,19 @@ mod tests {
         assert_eq!((s.done, s.failed), (n, 0));
         assert!(s.worked_ms > 0);
         assert_eq!(texts(r).replace("][", ",").replace("[,", "["), want);
+        unsafe { lede_recording_close(r) };
+        std::fs::remove_file(path.to_str().unwrap()).unwrap();
+
+        // A part in a language that the model does not have is lost; the one after it is written, and the file was read well
+        let path = wav_file("lost", &clip);
+        let r = open(&path, core::ptr::null(), 2, 600);
+        let n = until(r, |s| s.ended == 1).read;
+        unsafe { assert_eq!(lede_recording_write(r, m, 0, 0, n / 2, c"fr".as_ptr(), 4, 0), LEDE_OK) };
+        unsafe { assert_eq!(lede_recording_write(r, m, 1, n / 2, n, c"en".as_ptr(), 4, 0), LEDE_OK) };
+        unsafe { lede_recording_complete(r) };
+        let s = until(r, |s| s.finished == 1);
+        assert_eq!((s.done, s.failed, s.lost, s.lost_from, s.lost_to), (n, 0, n / 2, 0, n / 2));
+        assert!(texts(r).len() > 100);
         unsafe { lede_recording_close(r) };
         std::fs::remove_file(path.to_str().unwrap()).unwrap();
 

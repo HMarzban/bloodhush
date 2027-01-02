@@ -399,7 +399,9 @@ async function rest() {
   await go(cut, "history");
   const rows = await cut.locator(".history-row").allInnerTexts();
   check("History marks a recording that was cut off", /not begun <b>.wav/.test(rows[0]) && /Not finished/.test(rows[0]) && /the first half/.test(rows[1]) && /Not finished/.test(rows[1]) && !/Not finished/.test(rows[2]), rows.join(" | "));
-  check("and says what to do", await has(cut, "Add the recording again to get all of its text."));
+  check("and says what to do", await has(cut, "Nothing was written yet. Add the recording again."));
+  await cut.locator('[data-history-id="tr-8"]').click();
+  check("also when a part of it was written", await has(cut, "Add the recording again to get all of it."));
   check("no error there", u.problems.length === 0, u.problems.join(" | "));
   await u.kill();
 

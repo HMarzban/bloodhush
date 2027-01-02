@@ -1,0 +1,127 @@
+/// The receipt: what was measured while a text was made, and what the app uses on this computer. A value that the system
+/// did not give, or that holds other work too, is left out. Nothing here is worked out from a table.
+namespace lede_core
+
+/// The readings for one text, from the start of a dictation or recording to its end.
+@derive(Copy, Eq, Show)
+pub struct Meter {
+    priv started: bool = false
+    priv processor_from_ms: u64 = 0u64
+    priv highest: u64 = 0u64
+    /// Something else was done in the meantime, so the processor time is not that of this text
+    priv shared: bool = false
+}
+
+/// `alone`: the app does nothing else now.
+pub fn Meter.start(alone: bool) -> Meter needs { DesktopHost } {
+    let now = DesktopHost.measure()
+    Meter { started: true, processor_from_ms: now.processor_ms, highest: now.memory_bytes, shared: !alone }
+}
+
+/// One more reading. The processor time since the start, if it is that of this text alone.
+pub fn Meter.read(mut m: Meter, alone: bool) -> Option<u64> needs { DesktopHost } {
+    if !m.started { return .None }
+    let now = DesktopHost.measure()
+    m.highest = std.num.max(m.highest, now.memory_bytes)
+    if !alone { m.shared = true }
+    if m.shared || now.processor_ms <= m.processor_from_ms { return .None }
+    .Some(now.processor_ms - m.processor_from_ms)
+}
+
+/// The receipt with what every text has: the computer, the memory and the models that wrote it.
+pub fn Meter.receipt(mut m: Meter, alone: bool, langs: Vec<str>) -> core_protocol.Receipt needs { DesktopHost } {
+    let processor_ms = m.read(alone)
+    let name = DesktopHost.processor_name()
+    let models: Vec<str> = []
+    for l in langs {
+        let id = pack_id_for_lang(core_models.canonical_tinyasr_lang(l))
+        if !models.contains(id) { models.push(id) }
+    }
+    core_protocol.Receipt {
+        version: core_protocol.APP_VERSION
+        processor: if name != "" { .Some(name) } else { .None }
+        processor_ms
+        memory_bytes: if m.highest > 0u64 { .Some(m.highest) } else { .None }
+        models
+    }
+}
+
+/// "http://127.0.0.1:11434/v1" is "127.0.0.1:11434".
+pub fn address_of(endpoint: str) -> str {
+    let rest = endpoint.trim()
+    if rest.starts_with("http://") { rest = rest[7u64..rest.len()].clone() }
+    for i in 0u64..rest.len() {
+        if rest.byte(i) == 47u8 { return rest[0u64..i].clone() }
+    }
+    rest
+}
+
+/// What the app uses on this computer, read when the page with it opens.
+@derive(std.Json, Eq, Show)
+pub struct AppReceipt {
+    @std.Json(rename_all: "camelCase") pub version: str
+    pub measured_at_ms: u64
+    @std.Json(omit_empty: true) pub processor: Option<str> = .None
+    @std.Json(omit_empty: true) pub memory_bytes: Option<u64> = .None
+    @std.Json(omit_empty: true) pub languages_bytes: Option<u64> = .None
+    @std.Json(omit_empty: true) pub history_bytes: Option<u64> = .None
+    @std.Json(omit_empty: true) pub app_bytes: Option<u64> = .None
+    /// The newest first. Nothing when the list could not be read
+    @std.Json(omit_empty: true) pub downloads: Option<Vec<core_protocol.DownloadEntry>> = .None
+    /// Languages are here that were downloaded before the app began to write them down
+    pub older_downloads: bool = false
+}
+
+priv fn known(bytes: u64) -> Option<u64> {
+    if bytes > 0u64 { .Some(bytes) } else { .None }
+}
+
+priv fn app_receipt(ctrl: LedeController, now_ms: u64) -> AppReceipt needs { std.sys.Fs, std.sys.Clock, DesktopHost } {
+    let name = DesktopHost.processor_name()
+    let downloads = (try core_store.load_downloads_fs(ctrl.store.data_dir)).ok()
+    let older = false
+    if downloads is .Some(all) {
+        for p in ctrl.models.packs {
+            if !(p.status is core_protocol.ModelStatus.Installed) { continue }
+            let listed = for d in all { if d.pack_id == p.id && d.end == "done" { break true } } else { false }
+            if !listed { older = true }
+        }
+    }
+    AppReceipt {
+        version: core_protocol.APP_VERSION
+        measured_at_ms: wall_epoch_ms(now_ms)
+        processor: if name != "" { .Some(name) } else { .None }
+        memory_bytes: known(DesktopHost.measure().memory_bytes)
+        languages_bytes: core_store.folder_bytes_fs(models_dir_of(ctrl.store.data_dir))
+        history_bytes: core_store.file_bytes_fs(core_protocol.join_path(ctrl.store.data_dir, core_store.HISTORY_FILENAME))
+        app_bytes: known(DesktopHost.app_bytes())
+        downloads
+        older_downloads: older
+    }
+}
+
+/// Writes down that a server was asked for a file, and how it ended. On a full disk there is no line: a download must not
+/// fail because of its own record.
+priv fn note_download(
+    ctrl: LedeController,
+    pack_id: str,
+    end: str,
+    bytes: u64,
+    servers: Vec<str>,
+    now_ms: u64,
+) needs { std.sys.Fs, std.sys.Clock } {
+    let _ = (try core_store.append_download_fs(ctrl.store.data_dir, core_protocol.DownloadEntry {
+        at_ms: wall_epoch_ms(now_ms)
+        pack_id: pack_id.clone()
+        end: end.clone()
+        bytes
+        servers: servers.clone()
+    })).is_ok()
+}
+
+/// Stops a download that is still going on.
+priv fn cancel_download(ctrl: LedeController, dl: ActiveDownload, now_ms: u64) needs { std.sys.Fs, std.sys.Clock, DesktopHost } {
+    let last = (try DesktopHost.https_download_poll(dl.job_id)).ok() ?? DownloadPollState { job_id: "", pack_id: "" }
+    DesktopHost.https_download_cancel(dl.job_id)
+    note_download(ctrl, dl.pack_id, "cancelled", last.downloaded_bytes, last.servers, now_ms)
+}

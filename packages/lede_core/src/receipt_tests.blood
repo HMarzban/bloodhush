@@ -1,0 +1,147 @@
+namespace lede_core
+
+const MIB: u64 = 1_048_576u64
+
+priv fn uses(mib: u64, processor_ms: u64) -> Readings {
+    Readings { memory_bytes: mib * MIB, processor_ms }
+}
+
+priv fn newest(ctrl: LedeController) -> core_protocol.Receipt {
+    ctrl.store.history[0u64].receipt.clone() ?? core_protocol.Receipt { version: "" }
+}
+
+test "A dictation says how long the person waited after the key, and what it took" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, AsrEngine.Fake, DesktopHost.Fake } {
+        seed(["en-ru-uk"])?
+        std.sys.Clock.TestControl.advance(std.time.seconds(5))
+        let ctrl = LedeController.init()?
+        FakeHostCtrl.set_readings([uses(90u64, 1_000u64), uses(130u64, 1_200u64), uses(120u64, 1_900u64), uses(110u64, 2_500u64)])
+        let _ = rpc(mut ctrl, "dictation.setLanguage", "{\"lang\":\"en\"}")
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "AltRight", timestamp_ms: 1_000u64 })
+        ctrl.tick(5_000u64)
+        // The key went up 40 ms before the app looked
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: false, key_code: "AltRight", timestamp_ms: 2_000u64, waited_ms: 40u64 })
+        ctrl.tick(6_000u64)
+        let r = newest(ctrl)
+        assert r.wait_ms == .Some(40u64) && r.put == .Some("pasted")
+        assert r.memory_bytes == .Some(130u64 * MIB)
+        assert r.processor_ms == .Some(1_500u64)
+        assert r.models == ["en-ru-uk"]
+        assert r.processor == .Some("Test Processor")
+        assert r.version == core_protocol.APP_VERSION
+        // What belongs to a recording or to another program is not there
+        assert r.written_ms is .None && r.given_to is .None && r.paused_ms is .None
+        let line = std.sys.Fs.read_text("/bloodhush-app-data/history.ndjson")?
+        assert line.contains("\"waitMs\":40") && !line.contains("writtenMs") && !line.contains("givenTo")
+    }
+}
+
+test "What the system does not say, or what holds other work too, is not in the receipt" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed(["en-ru-uk"])?
+        let ctrl = LedeController.init()?
+        let _ = rpc(mut ctrl, "dictation.start", "{\"source\":\"mic\"}")
+        FakeHostCtrl.set_inject_outcome(InjectOutcome { injected: false, clipboard_only: true, kind: core_protocol.InjectionOutcomeKind.ClipboardOnly })
+        let _ = rpc(mut ctrl, "dictation.stop", "{\"commit\":true}")
+        assert newest(ctrl).memory_bytes is .None && newest(ctrl).processor_ms is .None
+        assert newest(ctrl).put == .Some("copied")
+
+        // A language is being downloaded meanwhile
+        FakeHostCtrl.set_readings([uses(90u64, 1_000u64), uses(90u64, 9_000u64)])
+        FakeHostCtrl.stage_download("tinypar", DownloadPollState { job_id: "dl-1", pack_id: "tinypar", total_bytes: 100u64 })
+        let _ = rpc(mut ctrl, "model.download", "{\"packId\":\"tinypar\"}")
+        let _ = rpc(mut ctrl, "dictation.start", "{\"source\":\"mic\"}")
+        let _ = rpc(mut ctrl, "dictation.stop", "{\"commit\":true}")
+        assert newest(ctrl).processor_ms is .None && newest(ctrl).memory_bytes == .Some(90u64 * MIB)
+
+        // The app ended the dictation: nobody waited for a paste
+        let _ = rpc(mut ctrl, "dictation.start", "{\"source\":\"mic\"}")
+        ctrl.screen_locked(3_000u64)
+        assert ctrl.store.history.len() == 3u64
+        assert newest(ctrl).wait_ms is .None && newest(ctrl).put is .None
+    }
+}
+
+test "A text given to the rewriting program says so, also when its answer could not be used" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed(["en-ru-uk"])?
+        let ctrl = LedeController.init()?
+        let _ = rpc(mut ctrl, "rewrite.setConfig", "{\"enabled\":true,\"endpoint\":\"http://127.0.0.1:11434/v1\",\"model\":\"m\"}")
+        for why in ["bad answer", ""] {
+            FakeHostCtrl.set_rewrite_poll_error(.Some(why.clone()))
+            let _ = rpc(mut ctrl, "dictation.start", "{\"source\":\"mic\"}")
+            let _ = rpc(mut ctrl, "dictation.stop", "{\"commit\":true}")
+            ctrl.tick(1_000u64)
+            // With nobody at the address nothing was given away
+            assert newest(ctrl).given_to == if why == "" { Option.None } else { Option.Some("127.0.0.1:11434") }
+        }
+        assert ctrl.store.history.len() == 2u64
+        assert address_of("http://localhost/v1") == "localhost" && address_of("http://[::1]:80") == "[::1]:80"
+    }
+}
+
+test "A recording says how long the work took, how long it waited for a dictation, and its highest memory" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, AsrEngine.Fake, DesktopHost.Fake } {
+        seed(["en-ru-uk"])?
+        let ctrl = LedeController.init()?
+        FakeHostCtrl.set_readings([uses(90u64, 1_000u64), uses(290u64, 9_000u64), uses(200u64, 29_000u64)])
+        let _ = rpc(mut ctrl, "file.enqueue", "{\"paths\":[\"/rec/a.wav\"],\"lang\":\"en\"}")
+        ctrl.tick(1_000u64)
+        let r = newest(ctrl)
+        assert r.written_ms is .Some(_) && r.wait_ms is .None && r.put is .None && r.paused_ms is .None
+        assert r.memory_bytes == .Some(290u64 * MIB) && r.processor_ms == .Some(28_000u64)
+
+        FakeAsrCtrl.set_recording_parts_most(0u64)
+        let _ = rpc(mut ctrl, "file.enqueue", "{\"paths\":[\"/rec/b.wav\"],\"lang\":\"en\"}")
+        ctrl.tick(2_000u64)
+        std.sys.Clock.TestControl.advance(std.time.seconds(3))
+        let _ = rpc(mut ctrl, "dictation.start", "{\"source\":\"mic\"}")
+        ctrl.tick(3_000u64)
+        let _ = rpc(mut ctrl, "dictation.stop", "{\"commit\":true}")
+        FakeAsrCtrl.set_recording_parts_most(1_000u64)
+        ctrl.tick(7_000u64)
+        assert ctrl.store.history.len() == 3u64
+        for rec in ctrl.store.history {
+            if rec.source_file == .Some("b.wav") {
+                let got = rec.receipt.clone() ?? core_protocol.Receipt { version: "" }
+                assert got.paused_ms == .Some(4_000u64) && got.processor_ms is .None
+            }
+        }
+    }
+}
+
+test "Every file that was asked for is written down with its servers, however it ended" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed(["en-ru-uk"])?
+        let ctrl = LedeController.init()?
+        FakeHostCtrl.stage_download("tinypar", DownloadPollState {
+            job_id: "dl-1", pack_id: "tinypar", total_bytes: 100u64, downloaded_bytes: 40u64, servers: ["huggingface.co", "cdn.example.org"],
+        })
+        let _ = rpc(mut ctrl, "model.download", "{\"packId\":\"tinypar\"}")
+        let _ = rpc(mut ctrl, "model.cancelDownload", "{\"packId\":\"tinypar\"}")
+        FakeHostCtrl.stage_download("en-es-it-pt", DownloadPollState { job_id: "dl-2", pack_id: "en-es-it-pt", failed: true, error: .Some("No"), servers: ["huggingface.co"] })
+        let _ = rpc(mut ctrl, "model.download", "{\"packId\":\"en-es-it-pt\"}")
+        ctrl.tick(500u64)
+        let all = core_store.load_downloads_fs("/bloodhush-app-data")?
+        assert all.len() == 2u64
+        assert all[0u64].pack_id == "en-es-it-pt" && all[0u64].end == "failed" && all[0u64].servers == ["huggingface.co"]
+        assert all[1u64].end == "cancelled" && all[1u64].bytes == 40u64 && all[1u64].servers == ["huggingface.co", "cdn.example.org"]
+    }
+}
+
+test "The page about the app reads the real sizes, once for each question" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed(["en-ru-uk"])?
+        let ctrl = LedeController.init()?
+        FakeHostCtrl.set_readings([uses(96u64, 10u64)])
+        let before = FakeHostCtrl.measure_calls()
+        let got = rpc(mut ctrl, "receipt.read", "{}")
+        assert FakeHostCtrl.measure_calls() == before + 1u64
+        for now in 1u64..50u64 { ctrl.tick(now * 1_000u64) }
+        assert FakeHostCtrl.measure_calls() == before + 1u64
+        // "PACK", "LID" and "VAD"
+        assert got.contains("\"languagesBytes\":10,")
+        assert got.contains("\"memoryBytes\":100663296") && got.contains("\"appBytes\":5000000") && got.contains("\"historyBytes\":0")
+        assert got.contains("\"downloads\":[]") && got.contains("\"olderDownloads\":true") && got.contains("\"processor\":\"Test Processor\"")
+    }
+}
