@@ -4,7 +4,7 @@ name: Bloodhush CI
 # and a start by hand with "full": also thirty dictations and speech on emulated old processors.
 on:
   push:
-    paths-ignore: ["**.md"]
+    paths-ignore: ["**.md", "tests/lab/**", "tests/ui/**"] # nothing here reads them
   pull_request:
   workflow_dispatch:
     inputs:
