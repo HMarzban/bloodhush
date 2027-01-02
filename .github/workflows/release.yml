@@ -79,7 +79,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${APPLE_CERTIFICATE_P12_BASE64:-}" ] || [ -z "${APPLE_CERTIFICATE_PASSWORD:-}" ]; then
-            echo "Developer ID secrets absent; package-macos.sh will use ad-hoc signing."
+            echo "No certificate in the secrets; package-macos.sh will use ad-hoc signing."
             exit 0
           fi
           KEYCHAIN_PATH="${RUNNER_TEMP}/bloodhush-build.keychain-db"
@@ -95,9 +95,10 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${TMP_PW}" "${KEYCHAIN_PATH}"
           security list-keychains -d user -s "${KEYCHAIN_PATH}" login.keychain-db
           rm -f "${CERT_PATH}"
-          if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
-            echo "CODESIGN_IDENTITY=${APPLE_SIGNING_IDENTITY}" >> "${GITHUB_ENV}"
-          fi
+          # Without -v: macOS does not trust a certificate of our own (scripts/make-signing-cert.sh), and signs with it all the same
+          IDENTITY="${APPLE_SIGNING_IDENTITY:-$(security find-identity -p codesigning "${KEYCHAIN_PATH}" | awk '$1 == "1)" && !id {id = $2} END {print id}')}"
+          test -n "${IDENTITY}" || { echo "The certificate in the secrets cannot sign" >&2; exit 1; }
+          echo "CODESIGN_IDENTITY=${IDENTITY}" >> "${GITHUB_ENV}"
 
       - name: Package Bloodhush.app, DMG, and tar.gz
         env:
@@ -106,6 +107,25 @@ jobs:
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_NOTARY_KEYCHAIN_PROFILE: ${{ secrets.APPLE_NOTARY_KEYCHAIN_PROFILE }}
         run: ./scripts/package-macos.sh
+
+      - name: People keep their permissions when they update from the last release
+        env:
+          CERTIFICATE_CHANGES_IN: "" # a version, for example 1.4.0: only when the certificate has to change (scripts/make-signing-cert.sh)
+        run: |
+          VERSION="$(defaults read "$PWD/out/Bloodhush.app/Contents/Info" CFBundleShortVersionString)"
+          LAST="${RUNNER_TEMP}/last-release"
+          mkdir -p "$LAST"
+          CODE="$(curl -sSL --retry 3 -o "$LAST/app.tar.gz" -w '%{http_code}' "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/Bloodhush-macos-arm64.tar.gz")"
+          case "$CODE" in
+            200) tar -xzf "$LAST/app.tar.gz" -C "$LAST" ;;
+            404) echo "No release before this one" ;;
+            *) echo "The last release could not be fetched: $CODE" >&2; exit 1 ;;
+          esac
+          if [ "$VERSION" = "$CERTIFICATE_CHANGES_IN" ] || [ "$CODE" = 404 ]; then
+            ./scripts/check-requirement.sh out/Bloodhush.app
+          else
+            ./scripts/check-requirement.sh out/Bloodhush.app "$LAST/Bloodhush.app"
+          fi
 
       - name: Clean up temporary macOS signing keychain
         if: always()

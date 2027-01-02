@@ -152,9 +152,12 @@ EOF
 plutil -lint "${APP_DIR}/Contents/Info.plist"
 
 # Inside-out code signing: inner executable first, then outer .app bundle.
+# CODESIGN_IDENTITY is a Developer ID or a certificate of our own (scripts/make-signing-cert.sh): with either, macOS keeps
+# the permissions after an update. Ad hoc it does not. Never give an ad hoc signature a requirement with the identifier
+# alone (codesign -r): that keeps them too, for every program that calls itself app.bloodhush.desktop.
 SIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
 if [[ "${SIGN_IDENTITY}" != "-" ]]; then
-  echo "[package-macos] Signing ${APP_DIR} inside-out with Developer ID '${SIGN_IDENTITY}' (Hardened Runtime)..."
+  echo "[package-macos] Signing ${APP_DIR} inside-out with '${SIGN_IDENTITY}' (Hardened Runtime)..."
   codesign --force --options runtime --timestamp \
     --entitlements "${ENTITLEMENTS_PATH}" \
     --sign "${SIGN_IDENTITY}" \
@@ -230,8 +233,10 @@ for try in 1 2 3; do
   sleep 5
 done
 
-if [[ "${SIGN_IDENTITY}" != "-" ]]; then
-  echo "[package-macos] Signing ${DMG_PATH} with Developer ID '${SIGN_IDENTITY}'..."
+# Only a disk image that Apple notarizes gets a signature. With a certificate of our own macOS refuses to open the image
+# itself, one more warning than without any (seen on macOS 15.7.7).
+if [[ "${DO_NOTARIZE}" == "1" ]]; then
+  echo "[package-macos] Signing ${DMG_PATH} with '${SIGN_IDENTITY}'..."
   codesign --force --timestamp --sign "${SIGN_IDENTITY}" "${DMG_PATH}"
   perl -e 'alarm shift; exec @ARGV' 30 codesign --verify --strict --verbose=2 "${DMG_PATH}"
 fi
