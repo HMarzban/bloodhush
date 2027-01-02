@@ -905,6 +905,14 @@ void lede_macos_keep_chords(void *ptr, bool speaking, const uint32_t *chords, si
     pthread_mutex_unlock(&tap_st->mu);
 }
 
+/* When the key moved, not when it was heard: switching the keeper on can hold this thread up for 0.2 s on a busy Mac, and a
+   tap would then count as a hold. Events carry nanoseconds of the clock that stands still while the Mac sleeps. */
+static uint64_t lede_event_ms(CGEventRef event) {
+    uint64_t ms = lede_internal_now_ms(), now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), at = CGEventGetTimestamp(event);
+    uint64_t late = at != 0 && at < now ? (now - at) / 1000000 : 0;
+    return late < 5000 && late < ms ? ms - late : ms; /* a program may send any number */
+}
+
 static CGEventRef lede_event_tap_cb(CGEventTapProxy proxy, CGEventType type,
                                     CGEventRef event, void *refcon) {
     (void)proxy;
@@ -943,7 +951,7 @@ static CGEventRef lede_event_tap_cb(CGEventTapProxy proxy, CGEventType type,
     tap_st->prev_mods = mods;
     if (mods != prev_mods) lede_switch_keeper(tap_st);
     if (kind == LEDE_KEY_DOWN && atomic_load(&g_hud_typing) && !(mods & ~LEDE_MODS_SHIFT)) return event;
-    uint64_t ts = lede_internal_now_ms();
+    uint64_t ts = lede_event_ms(event);
     if (kind == LEDE_KEY_FLAGS) {
         tap_st->last_flags_ms = ts;
     }
