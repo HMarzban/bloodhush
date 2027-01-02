@@ -20,8 +20,12 @@ set -euo pipefail
 #
 # Lost key: nobody is in danger, but the next release needs a new certificate and everybody allows the app once more.
 # Leaked key: whoever has it can build a program that macOS takes for Bloodhush, with the microphone, the keys and the
-#   pasting people allowed. There is no way to call the certificate back. Delete both secrets, make a new certificate,
-#   release with it, and tell people to remove Bloodhush from the three lists in Privacy & Security before they update.
+#   pasting people allowed. There is no way to call the certificate back, and an update alone does not help: macOS keeps the
+#   permission for the old certificate. Delete both secrets, make a new certificate, release with it, and tell people to
+#   update, quit Bloodhush, type this in Terminal, and allow Bloodhush again:
+#     tccutil reset All app.bloodhush.desktop
+#   Tried on macOS 15.7.7 and 27.3: after it a program signed with the old key has nothing. Settings is not enough, its
+#   Microphone list cannot remove an app. No such program may run meanwhile: if it asks first, it gets the next permission.
 # Expiry: 30 years. macOS goes on accepting what was signed, but codesign signs nothing new after that day.
 # A certificate that changes on purpose: write the version into CERTIFICATE_CHANGES_IN in release.yml.
 
