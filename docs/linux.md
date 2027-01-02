@@ -63,7 +63,9 @@ When you lock the screen on GNOME, a running dictation ends and its text is in H
 
 ## The window and the icon
 
-The **Close** button of the window only hides it. The icon in the panel opens it again and has **Quit**.
+The **Close** button of the window and **Ctrl+W** only hide it. The icon in the panel opens it again and has **Quit**, and so does **Ctrl+Q** in the window. The window comes back where it was and as large as it was.
+
+With the display style **Tray** there is only the icon. When a text could not be put at your cursor, a notification says so.
 
 GNOME on Debian and Fedora shows no such icons unless you add the extension [AppIndicator](https://extensions.gnome.org/extension/615/appindicator-support/). Without it, open Bloodhush again from the app menu to see its window. **Quit** is in **Settings**, **General**.
 

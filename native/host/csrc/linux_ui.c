@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <X11/Xatom.h>
 #include <gdk/gdkx.h>
 #include <glib-unix.h>
 #include <gtk/gtk.h>
@@ -26,9 +27,11 @@ bool lede_internal_ui_file(const char *ui_dir, const char *uri, char *path_out, 
 char *lede_internal_drop_script(const char *uri_list, size_t len); /* NULL: none of them is a local file */
 void lede_internal_free(char *text);
 void lede_internal_studio_closed(void);
-/* The theme and colour of the Studio's page, "light rgb(245, 245, 247)", kept from one start to the next */
-bool lede_internal_ground_last(char *out, size_t out_len);
-void lede_internal_ground_keep(const char *ground);
+/* Small things about the window, kept in the cache from one start to the next */
+#define LEDE_KEPT_GROUND "ground" /* the theme and colour of the Studio's page: "light rgb(245, 245, 247)" */
+#define LEDE_KEPT_PLACE "place"   /* x, y, width, height, and 1 when it was maximised */
+bool lede_internal_last(const char *what, char *out, size_t out_len);
+void lede_internal_keep(const char *what, const char *text);
 const uint8_t *lede_internal_icon(int32_t index, size_t *len_out);
 
 /* ---- The libraries, loaded when the first window is wanted ---- */
@@ -38,7 +41,7 @@ const uint8_t *lede_internal_icon(int32_t index, size_t *len_out);
     X(g_get_monotonic_time) X(g_set_prgname) X(g_set_application_name) X(g_timeout_add) X(g_source_remove) X(g_idle_add) \
     X(g_bus_get) X(g_bus_get_finish) X(g_dbus_connection_signal_subscribe) X(g_variant_is_of_type) X(g_variant_get) \
     X(g_unix_signal_add) X(g_free) X(g_strdup_printf) X(g_file_get_contents) X(g_list_free_full) X(g_list_append) \
-    X(g_slist_length) X(g_slist_free) X(g_strsplit) X(g_strfreev) X(g_malloc0) \
+    X(g_slist_length) X(g_slist_free) X(g_strsplit) X(g_strfreev) X(g_malloc0) X(g_usleep) \
     /* GObject and GIO */ \
     X(g_signal_connect_data) X(g_signal_emit_by_name) X(g_object_new) X(g_object_unref) X(g_object_set) X(g_type_check_instance_is_a) \
     X(g_memory_input_stream_new_from_data) X(g_settings_schema_source_get_default) X(g_settings_schema_source_lookup) \
@@ -48,7 +51,8 @@ const uint8_t *lede_internal_icon(int32_t index, size_t *len_out);
     /* GDK */ \
     X(gdk_set_allowed_backends) X(gdk_set_program_class) X(gdk_rgba_parse) X(gdk_display_get_default) \
     X(gdk_display_get_default_seat) X(gdk_seat_get_pointer) X(gdk_device_get_position) X(gdk_display_get_monitor_at_point) X(gdk_display_get_monitor_at_window) \
-    X(gdk_monitor_get_geometry) X(gdk_monitor_get_workarea) X(gdk_screen_get_default) X(gdk_screen_get_rgba_visual) \
+    X(gdk_monitor_get_geometry) X(gdk_monitor_get_workarea) X(gdk_screen_get_default) X(gdk_screen_get_rgba_visual) X(gdk_screen_is_composited) \
+    X(gdk_keymap_get_for_display) X(gdk_keymap_get_entries_for_keycode) \
     X(gdk_window_get_state) X(gdk_property_change) X(gdk_window_raise) X(gdk_window_move_resize) X(gdk_atom_intern_static_string) X(gdk_selection_owner_get) \
     X(gdk_drag_context_list_targets) X(gdk_drag_status) X(gdk_pixbuf_new_from_stream) \
     /* GTK */ \
@@ -67,6 +71,7 @@ const uint8_t *lede_internal_icon(int32_t index, size_t *len_out);
     X(gtk_file_chooser_set_select_multiple) X(gtk_file_chooser_set_do_overwrite_confirmation) \
     X(gtk_file_chooser_set_current_name) X(gtk_file_chooser_add_filter) X(gtk_file_chooser_get_filenames) \
     X(gtk_file_chooser_get_filename) X(gtk_file_filter_new) X(gtk_file_filter_set_name) X(gtk_file_filter_add_pattern) \
+    X(gtk_accelerator_get_default_mod_mask) \
     /* libsoup and WebKitGTK */ \
     X(soup_message_headers_new) X(soup_message_headers_append) X(webkit_web_context_get_type) X(webkit_website_data_manager_new_ephemeral) \
     X(webkit_memory_pressure_settings_new) X(webkit_memory_pressure_settings_free) X(webkit_memory_pressure_settings_set_memory_limit) \
@@ -92,6 +97,7 @@ const uint8_t *lede_internal_icon(int32_t index, size_t *len_out);
 #define LEDE_X11_FNS(X) \
     X(gdk_x11_display_get_type) X(gdk_x11_window_get_type) X(gdk_x11_window_get_xid) X(gdk_x11_get_server_time) X(gdk_x11_window_set_user_time) X(gdk_x11_window_set_frame_sync_enabled) \
     X(gdk_x11_get_default_xdisplay) X(gdk_x11_get_default_root_xwindow) X(gdk_x11_get_xatom_by_name) X(XSendEvent) X(XFlush) \
+    X(XGetWindowProperty) X(XFree) \
     X(XSetIOErrorHandler) X(XSetIOErrorExitHandler)
 
 static struct {
@@ -169,9 +175,12 @@ static int lede_on_screen_gone(Display *x) {
     return 0;
 }
 
+static bool g_screen_gone;
+
 static void lede_after_screen_gone(Display *x, void *data) {
     (void)x; (void)data;
     static bool told;
+    g_screen_gone = true;
     if (!told && !g_queues) _exit(1); /* nothing was begun yet */
     if (!told) G.g_idle_add(lede_end_without_screen, NULL);
     told = true;
@@ -379,9 +388,40 @@ static void lede_follow_scheme(void) {
    white bar over a dark page; there it is GTK's header bar, with the same buttons in the same places */
 static GtkCssProvider *g_colours; /* of the window and its bar */
 
-static void lede_make_bar(const char *title) {
+static bool lede_on_gnome(void) {
     const char *desktop = getenv("XDG_CURRENT_DESKTOP");
-    if (!desktop || !strstr(desktop, "GNOME")) return;
+    return desktop && strstr(desktop, "GNOME");
+}
+
+/* Does the desktop say that it draws shadows for a window with a bar of its own? */
+static bool lede_shell_ready(void) {
+    Display *x = G.gdk_x11_get_default_xdisplay();
+    Atom kind, wanted = G.gdk_x11_get_xatom_by_name("_GTK_FRAME_EXTENTS");
+    int format = 0;
+    unsigned long count = 0, rest;
+    unsigned char *known = NULL;
+    bool found = false;
+    G.XGetWindowProperty(x, G.gdk_x11_get_default_root_xwindow(), G.gdk_x11_get_xatom_by_name("_NET_SUPPORTED"), 0, 1024, False,
+                         XA_ATOM, &kind, &format, &count, &rest, &known);
+    for (unsigned long i = 0; known && format == 32 && i < count; i++) found |= ((Atom *)known)[i] == wanted;
+    if (known) G.XFree(known);
+    return found && G.gdk_screen_is_composited(G.gdk_screen_get_default());
+}
+
+/* Started by the log-in, the app is there before GNOME Shell is. GTK asks once, when the window is made, whether it may have a
+   shadow and round corners; asked too early it draws a square grey frame until the app ends. At any other start this takes
+   no time. */
+static void lede_await_shell(void) {
+    if (!lede_on_gnome() || !G.gdk_x11_display_get_type || !G.XGetWindowProperty || !G.XFree) return;
+    if (!G.g_type_check_instance_is_a((GTypeInstance *)G.gdk_display_get_default(), G.gdk_x11_display_get_type())) return;
+    for (gint64 until = G.g_get_monotonic_time() + 5000000; !g_screen_gone && !lede_shell_ready() && G.g_get_monotonic_time() < until;) {
+        while (G.g_main_context_iteration(NULL, FALSE)) {} /* GDK hears of the shell here */
+        G.g_usleep(10000);
+    }
+}
+
+static void lede_make_bar(const char *title) {
+    if (!lede_on_gnome()) return;
     GtkWidget *bar = G.gtk_header_bar_new();
     G.gtk_widget_set_name(bar, "bloodhush-bar");
     G.gtk_header_bar_set_title((GtkHeaderBar *)bar, title);
@@ -423,7 +463,7 @@ static void lede_on_ground(WebKitUserContentManager *manager, WebKitJavascriptRe
     GdkRGBA c;
     if (text && lede_read_ground(text, theme, &c)) {
         lede_set_ground(&c);
-        lede_internal_ground_keep(text);
+        lede_internal_keep(LEDE_KEPT_GROUND, text);
     }
     G.g_free(text);
 }
@@ -595,11 +635,44 @@ static gboolean lede_on_drag_drop(GtkWidget *page, GdkDragContext *context, gint
 }
 
 /* ---- Studio ---- */
+static void lede_hide_studio(void);
+
 static gboolean lede_on_close(GtkWidget *window, GdkEvent *event, gpointer data) {
     (void)event; (void)data;
-    G.gtk_widget_hide(window);
-    if (window == g_studio.window) lede_internal_studio_closed();
+    if (window != g_studio.window) {
+        G.gtk_widget_hide(window);
+        return TRUE;
+    }
+    lede_hide_studio();
+    lede_internal_studio_closed();
     return TRUE;
+}
+
+/* The letter of a key in lower case, also where the keyboard writes another alphabet: then the one it has beside it */
+static guint lede_letter(const GdkEventKey *key) {
+    guint letter = key->keyval < 0x100 ? key->keyval : 0;
+    guint *others = NULL;
+    gint count = 0;
+    GdkKeymap *map = G.gdk_keymap_get_for_display(G.gdk_display_get_default());
+    if (!letter && G.gdk_keymap_get_entries_for_keycode(map, key->hardware_keycode, NULL, &others, &count)) {
+        for (gint i = 0; i < count && !letter; i++) if (others[i] < 0x100) letter = others[i];
+        G.g_free(others);
+    }
+    return letter >= 'A' && letter <= 'Z' ? letter + 32 : letter;
+}
+
+/* Ctrl+W closes the window and Ctrl+Q quits, as everywhere. The page has every key first: where it takes one, as while a
+   shortcut is recorded, this is not called */
+static gboolean lede_on_key(GtkWidget *window, GdkEventKey *key, gpointer data) {
+    if ((key->state & G.gtk_accelerator_get_default_mod_mask()) != GDK_CONTROL_MASK) return FALSE;
+    switch (lede_letter(key)) {
+        case 'w': return lede_on_close(window, NULL, data);
+        case 'q':
+            if (g_queues) lede_internal_push_tray_cmd(g_queues, LEDE_TRAY_CMD_QUIT);
+            lede_linux_wake();
+            return TRUE;
+        default: return FALSE;
+    }
 }
 
 static gboolean lede_set_icon(gpointer data) {
@@ -631,6 +704,8 @@ static guint32 lede_now(void) {
     return lede_xid(&g_studio) ? G.gdk_x11_get_server_time(G.gtk_widget_get_window(g_studio.window)) : GDK_CURRENT_TIME;
 }
 
+static void lede_place_studio(void);
+
 /* To the front, with the keyboard. Desktops refuse that to a window whose wish is older than the person's last click, so the
    wish gets the time of now; and it is repeated the way a taskbar asks, which is always granted. */
 static void lede_present(LedeView *v, const char *startup_id) {
@@ -640,6 +715,7 @@ static void lede_present(LedeView *v, const char *startup_id) {
     }
     GtkWindow *window = (GtkWindow *)v->window;
     guint32 now = GDK_CURRENT_TIME;
+    if (!G.gtk_widget_get_visible(v->window)) lede_place_studio();
     G.gtk_widget_realize(v->window);
     unsigned long xid = lede_xid(v);
     if (xid) {
@@ -728,6 +804,74 @@ static void lede_note_size(void) {
     g_fit.h = G.gtk_widget_get_allocated_height(g_studio.page);
 }
 
+/* ---- Where the window was ---- */
+static struct {
+    gint x, y; /* when it is not maximised */
+    bool known, maximised;
+    guint timer;
+} g_place;
+
+static void lede_place_read(void) {
+    char text[64];
+    int maximised = 0;
+    if (!lede_internal_last(LEDE_KEPT_PLACE, text, sizeof(text))) return;
+    g_place.known = sscanf(text, "%d %d %d %d %d", &g_place.x, &g_place.y, &g_fit.w, &g_fit.h, &maximised) == 5
+        && g_fit.w >= 300 && g_fit.h >= 200;
+    if (!g_place.known) g_fit.w = g_fit.h = 0;
+    g_place.maximised = g_place.known && maximised;
+}
+
+static gboolean lede_place_keep(gpointer data) {
+    (void)data;
+    GdkWindowState state = lede_state(&g_studio);
+    if (g_fit.timer) return G_SOURCE_CONTINUE; /* it is being made to fit */
+    g_place.timer = 0;
+    if (g_screen_gone || !lede_is_seen(&g_studio) || state & GDK_WINDOW_STATE_FULLSCREEN) return G_SOURCE_REMOVE;
+    g_place.maximised = state & GDK_WINDOW_STATE_MAXIMIZED;
+    /* At half of the screen it keeps the place it had before, as the desktop does */
+    if (!(state & (GDK_WINDOW_STATE_MAXIMIZED | GDK_WINDOW_STATE_TILED | GDK_WINDOW_STATE_LEFT_TILED | GDK_WINDOW_STATE_RIGHT_TILED
+                   | GDK_WINDOW_STATE_TOP_TILED | GDK_WINDOW_STATE_BOTTOM_TILED))) {
+        lede_note_size();
+        G.gtk_window_get_position((GtkWindow *)g_studio.window, &g_place.x, &g_place.y);
+        g_place.known = true;
+    }
+    if (!g_place.known || !g_fit.w) return G_SOURCE_REMOVE;
+    char text[64];
+    snprintf(text, sizeof(text), "%d %d %d %d %d", g_place.x, g_place.y, g_fit.w, g_fit.h, g_place.maximised);
+    lede_internal_keep(LEDE_KEPT_PLACE, text);
+    return G_SOURCE_REMOVE;
+}
+
+/* Moved or resized: written down when it stands still */
+static gboolean lede_on_configure(GtkWidget *window, GdkEvent *event, gpointer data) {
+    (void)window; (void)event; (void)data;
+    if (g_place.timer) G.g_source_remove(g_place.timer);
+    g_place.timer = G.g_timeout_add(400, lede_place_keep, NULL);
+    return FALSE;
+}
+
+static void lede_place_now(void) {
+    if (!g_place.timer || g_fit.timer) return;
+    G.g_source_remove(g_place.timer);
+    lede_place_keep(NULL);
+}
+
+static void lede_hide_studio(void) {
+    lede_place_now();
+    G.gtk_widget_hide(g_studio.window);
+}
+
+/* Before it is shown: where it was, on a screen that is there now. A Wayland window cannot choose, so there the desktop does */
+static void lede_place_studio(void) {
+    if (!g_place.known || !lede_xid(&g_studio)) return;
+    gint x = g_place.x, y = g_place.y;
+    GdkRectangle room =
+        lede_studio_room(G.gdk_display_get_monitor_at_point(G.gdk_display_get_default(), x + g_fit.w / 2, y + g_fit.h / 2));
+    x = MAX(room.x, MIN(x, room.x + room.width - g_fit.w));
+    y = MAX(room.y, MIN(y, room.y + room.height - g_fit.h));
+    G.gtk_window_move((GtkWindow *)g_studio.window, x, y);
+}
+
 static void lede_shrink_studio(GtkWindow *window, GdkRectangle room) {
     gint h = MIN(g_fit.h, room.height), x = 0, y = 0;
     g_fit.given = MIN(g_fit.w, room.width);
@@ -799,12 +943,13 @@ int32_t lede_linux_open_studio(void *queues, const char *ui_dir, int32_t width, 
         G.g_unix_signal_add(SIGINT, lede_on_terminate, NULL);
         G.g_unix_signal_add(SIGHUP, lede_on_terminate, NULL);
         G.g_bus_get(G_BUS_TYPE_SESSION, NULL, lede_on_bus, NULL);
+        lede_await_shell();
 
         /* The window is there before its page: in the page's last colour, or at the very first start in that of the desktop.
            The page too starts in its last theme, before it has read the settings */
         char last[64], theme[32];
         GdkRGBA ground;
-        bool known = lede_internal_ground_last(last, sizeof(last)) && lede_read_ground(last, theme, &ground);
+        bool known = lede_internal_last(LEDE_KEPT_GROUND, last, sizeof(last)) && lede_read_ground(last, theme, &ground);
         char *boot = known ? G.g_strdup_printf("document.documentElement.dataset.theme = '%s';%s", theme, LEDE_BOOT_STUDIO) : NULL;
         lede_make_page(&g_studio, boot ? boot : LEDE_BOOT_STUDIO);
         G.g_free(boot);
@@ -820,12 +965,23 @@ int32_t lede_linux_open_studio(void *queues, const char *ui_dir, int32_t width, 
         G.gtk_style_context_add_provider_for_screen(G.gdk_screen_get_default(), (GtkStyleProvider *)g_colours,
                                                     GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
         lede_make_bar(title);
-        GdkRectangle room = lede_studio_room(lede_monitor());
+        lede_place_read();
+        if (g_place.known) {
+            width = g_fit.w;
+            height = g_fit.h;
+        }
+        GdkRectangle room = lede_studio_room(
+            g_place.known ? G.gdk_display_get_monitor_at_point(G.gdk_display_get_default(), g_place.x + width / 2, g_place.y + height / 2)
+                          : lede_monitor());
         G.gtk_window_set_default_size(window, MIN(width > 0 ? width : 1080, room.width), MIN(height > 0 ? height : 720, room.height));
-        G.gtk_window_set_position(window, GTK_WIN_POS_CENTER);
+        if (g_place.known && width > room.width) g_fit.given = room.width; /* its own size comes back on a larger screen */
+        if (!g_place.known) G.gtk_window_set_position(window, GTK_WIN_POS_CENTER);
+        if (g_place.maximised) G.gtk_window_maximize(window);
         G.gtk_container_add((GtkContainer *)window, g_studio.page);
         LEDE_ON(window, "delete-event", lede_on_close);
         LEDE_ON(window, "window-state-event", lede_on_state);
+        LEDE_ON(window, "configure-event", lede_on_configure);
+        G.g_signal_connect_data(window, "key-press-event", G_CALLBACK(lede_on_key), NULL, NULL, G_CONNECT_AFTER);
         LEDE_ON(window, "notify::scale-factor", lede_on_screen);
         LEDE_ON(G.gdk_screen_get_default(), "monitors-changed", lede_on_screen);
         LEDE_ON(G.gdk_screen_get_default(), "size-changed", lede_on_screen);
@@ -846,7 +1002,7 @@ int32_t lede_linux_open_studio(void *queues, const char *ui_dir, int32_t width, 
 int32_t lede_linux_show_studio(int32_t visible, const char *startup_id) {
     if (!g_studio.window) return LEDE_ERR_UNSUPPORTED;
     if (visible) lede_present(&g_studio, startup_id);
-    else G.gtk_widget_hide(g_studio.window);
+    else lede_hide_studio();
     return LEDE_OK;
 }
 
@@ -865,7 +1021,7 @@ int32_t lede_linux_window_action(int32_t action) {
             else G.gtk_window_maximize(window);
             return LEDE_OK;
         case LEDE_WIN_ACTION_MINIMIZE: G.gtk_window_iconify(window); return LEDE_OK;
-        case LEDE_WIN_ACTION_CLOSE_TO_TRAY: G.gtk_widget_hide(g_studio.window); return LEDE_OK;
+        case LEDE_WIN_ACTION_CLOSE_TO_TRAY: lede_hide_studio(); return LEDE_OK;
         default: return LEDE_ERR_INVALID_ARG;
     }
 }
@@ -1121,6 +1277,7 @@ void lede_linux_free(char **paths) {
 void lede_linux_shutdown(void) {
     g_queues = NULL;
     if (g_gtk != LEDE_UI_READY) return;
+    if (g_studio.window) lede_place_now();
     if (g_hud.window) G.gtk_widget_destroy(g_hud.window);
     if (g_studio.window) G.gtk_widget_destroy(g_studio.window);
     g_hud.window = g_hud.page = g_studio.window = g_studio.page = NULL;

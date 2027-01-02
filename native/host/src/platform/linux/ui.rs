@@ -195,24 +195,26 @@ extern "C" fn lede_internal_studio_closed() {
     tray::window_hidden();
 }
 
-fn ground_file() -> PathBuf {
-    LinuxPlatform::app_cache_dir("app.bloodhush.desktop").join("ground")
+/// The colour and the place of the window, one small file each.
+fn kept_file(what: *const c_char) -> Option<PathBuf> {
+    Some(LinuxPlatform::app_cache_dir("app.bloodhush.desktop").join(unsafe { crate::cstr_to_str(what) }?))
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn lede_internal_ground_last(out: *mut c_char, out_len: usize) -> bool {
-    std::fs::read_to_string(ground_file()).is_ok_and(|last| unsafe { write_c_string(last.trim(), out, out_len) } > 0)
+unsafe extern "C" fn lede_internal_last(what: *const c_char, out: *mut c_char, out_len: usize) -> bool {
+    let text = kept_file(what).and_then(|file| std::fs::read_to_string(file).ok());
+    text.is_some_and(|last| unsafe { write_c_string(last.trim(), out, out_len) } > 0)
 }
 
-/// The next start shows its window in this colour while the page is on its way. Losing it costs a flicker, so no error.
+/// The next start shows its window in this colour and at this place. Losing it costs a flicker or a move, so no error.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn lede_internal_ground_keep(ground: *const c_char) {
-    let (Some(ground), file) = (unsafe { crate::cstr_to_str(ground) }, ground_file()) else { return };
-    if std::fs::read_to_string(&file).is_ok_and(|last| last == ground) {
+unsafe extern "C" fn lede_internal_keep(what: *const c_char, text: *const c_char) {
+    let (Some(text), Some(file)) = (unsafe { crate::cstr_to_str(text) }, kept_file(what)) else { return };
+    if std::fs::read_to_string(&file).is_ok_and(|last| last == text) {
         return;
     }
     let _ = file.parent().map(std::fs::create_dir_all);
-    let _ = std::fs::write(&file, ground);
+    let _ = std::fs::write(&file, text);
 }
 
 // ---- No window ----
