@@ -122,6 +122,25 @@ test "a sound that was misheard changes nothing, a short sentence in another lan
     assert langs_of(split(said2, ["en", "es"])) == "en es en"
 }
 
+/// Two seconds of `b` in the middle of `a`
+priv fn among(a: str, b: str) -> str {
+    let said = sentences(a, 3u64)
+    said.push(voice(b, 20u64))
+    said.push(voice("", 6u64))
+    for v in sentences(a, 3u64) { said.push(voice(v.lang, v.steps)) }
+    langs_of(split(said, ["en", "ru", "uk"]))
+}
+
+test "a few words of Russian that sound like Ukrainian change nothing, some sentences do" {
+    assert among("ru", "uk") == "ru"
+    assert among("uk", "ru") == "uk"
+    assert among("ru", "en") == "ru en ru"
+
+    let said = sentences("ru", 3u64)
+    for v in sentences("uk", 3u64) { said.push(voice(v.lang, v.steps)) }
+    assert langs_of(split(said, ["en", "ru", "uk"])) == "ru uk"
+}
+
 test "an unsure beginning takes the language that follows" {
     let p = RecordingPlan.new(["en", "es"])
     for _ in 0u64..3u64 {
