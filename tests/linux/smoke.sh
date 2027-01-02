@@ -125,14 +125,20 @@ if [ -n "$models" ]; then
   texts() { cat "$data/history.ndjson" 2>/dev/null; }
   heard() { texts | grep -qi "fox jumps over the lazy dog"; }
   listening() { prop IconName | grep -q bloodhush-live; }
+  # GNOME's panel only gets round to asking for a new icon when its shell is at rest, and on X11 a moving display keeps it busy
+  gdbus monitor --session --dest "$item" > "$dir/told" & helpers+=($!)
+  told() { grep PropertiesChanged "$dir/told" | grep -q "'IconName': <'$1'>"; }
+  within 5 grep -q "is owned by" "$dir/told"
   began=$(date +%s%N); "$app" --toggle; echo "     --toggle took $(ms "$began") ms"
   check "--toggle starts to listen" within 5 listening
+  check "the panel is given the red icon, it need not ask" within 2 told bloodhush-live-symbolic
   paplay --device=voice "$here/clip.wav"
   sleep 0.3
   "$app" --toggle
   began=$(date +%s%N)
   check "--toggle again writes down what was said" within 20 heard || texts
   echo "     text after $(ms "$began") ms"
+  check "and the panel is given the icon for rest" within 5 told bloodhush-idle-symbolic
 
   # The lock screen: nobody can stop the microphone there, and there is nothing to paste into
   texts_now=$(texts | wc -l)
