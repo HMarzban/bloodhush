@@ -12,6 +12,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Chan
 
 ### Changed
 
+- The speech engine is the TinyASR of 1 January 2027, with our own changes kept. Ordinary speech is recognized as well as before. It uses 2 to 5 % more processor time in our measurements.
 - The text comes sooner after you let go of the key. The engine's last step is 15 to 20 ms shorter, in our measurements on two machines. The words stay the same.
 - While you speak, Bloodhush uses about 30 % less processor time on computers with more than four fast cores.
 - The Style page no longer uses the processor while nothing moves.
@@ -21,6 +22,8 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Chan
 
 ### Fixed
 
+- **A word said alone is written.** "Stop", "save" and "new line" often gave nothing. Of 45 short English phrases, spoken by three computer voices, 24 came back empty from a file and 9 from a dictation. Now none does.
+- Fewer words are lost when a recording begins in the middle of a sentence.
 - Switch Profile switches. Each press goes to the next profile, then back to Automatic, and the display names it.
 - Shortcuts made only of keys such as Ctrl and Win can be recorded.
 - Cancel and Commit & Return obey the key you choose: Esc, Enter or a function key.

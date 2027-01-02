@@ -4,7 +4,7 @@ Copyright 2026 The Bloodhush authors
 Licensed under the Apache License, Version 2.0. See LICENSE.
 
 This product includes software from TinyASR (https://github.com/dkaraush/tinyasr), Apache License 2.0,
-taken at commit c2e03f26442ab2e4b9e14c3919a85eede2f86d84 and changed by the Bloodhush authors.
+taken at commit 82df8aaa266baacd80f54f80459028dd24e55b31 and changed by the Bloodhush authors.
 The changed files, all under native/host/vendor/tinyasr/src:
 
     ffi.rs  file.rs  kernels.rs  lib.rs  lid/ffi.rs  lid/mod.rs  model.rs  session.rs

@@ -1,5 +1,5 @@
 // Added by the Bloodhush authors, 2026. See NOTICE.
-//! No span of speech may go missing (see `src/hear.rs`), checked with the real recognizer.
+//! No span of speech may go missing (see `src/hear.rs`), nor a command of one word, checked with the real recognizer.
 //!
 //! Needs macOS (`say`, `afconvert` make the clips) and the models: set `TINYASR_TEST_MODELS` to a folder with
 //! `en-ru-uk.tzf` and `silero_vad.onnx`. Without them it says so and passes; the rules themselves are tested in
@@ -90,4 +90,18 @@ fn default_beam_keeps_a_recording_that_starts_mid_sentence() {
     let late = &pcm[(7.1 * 16000.0) as usize..];
     assert_has("file", &file(&m, late, 4), &OUTAGE_HAS);
     assert_has("live", &live(&m, late, 4), &OUTAGE_HAS);
+}
+
+/// Said alone, each of these came back empty before upstream gave the decoder the start it was trained with (#165).
+#[test]
+fn one_word_alone_is_written() {
+    let Some(m) = models() else { return };
+    for word in ["stop", "save", "undo", "send", "new line"] {
+        let pcm = spoken(&word.replace(' ', "-"), word, "175");
+        for beam in [1, 4] {
+            // how it is spelled is another matter ("undoo")
+            assert!(!file(&m, &pcm, beam).is_empty(), "{word}, file, beam {beam}");
+            assert!(!live(&m, &pcm, beam).is_empty(), "{word}, live, beam {beam}");
+        }
+    }
 }

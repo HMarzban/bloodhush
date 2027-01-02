@@ -5,7 +5,8 @@
 //! a piece cut at 20 s) may miss its first word by a hair, and with no text behind it the search then answers "blank"
 //! for as long as the piece lasts. Greedy search does it most, but every hypothesis of a beam can too, and a wider beam
 //! over the same encoder output does not bring the words back. What does is a second of quiet before the audio, which
-//! is how the model has heard speech begin.
+//! is how the model has heard speech begin. Now and then it is the quiet that silences the decoder, also the 0.3 s that
+//! `compress` adds: then the audio without any is what brings them back, so that is tried last.
 //!
 //! In a good decoding speech never goes [`HOLE`] frames without a token (measured: at most 0.6 s), so nothing changes
 //! there: the second decoding runs only when there is a hole.
@@ -22,6 +23,11 @@ const HOLE: usize = 38;
 /// Frames of quiet put before the audio when it is decoded again: 1 s (the most leading silence `compress` leaves), and
 /// if speech is still left out, 0.5 s.
 const LEADS: [usize; 2] = [25, 12];
+
+/// Whole frames of digital silence before the first sound of `x`: the quiet `compress` adds, or a recording's own.
+fn quiet_frames(x: &[f32]) -> usize {
+    x.iter().position(|&v| v != 0.0).map_or(0, |i| i / FR as usize)
+}
 
 /// How a full pass is decoded.
 pub(crate) struct Search<'a> {
@@ -78,14 +84,19 @@ fn fullest(first: Vec<Token>, speech: &[bool], more: impl Iterator<Item = Vec<To
 
 impl Search<'_> {
     /// `tk`, a decoding of the audio `x` (whole frames, as from `compress`), or if it leaves out speech, a fuller one:
-    /// of the same audio after a moment of quiet, at this beam width and then greedy (or the default width if this one
-    /// is greedy). One more encoder pass (at most two), and only then.
+    /// of the same audio after a moment of quiet, or with no quiet before it, at this beam width and then greedy (or the
+    /// default width if this one is greedy). One more encoder pass (at most three), and only then.
     pub(crate) fn checked(&self, tk: Vec<Token>, x: &[f32], speech: &[bool]) -> Vec<Token> {
         let other = if self.beam > 1 { 1 } else { crate::DEFAULT_BEAM };
-        let again = LEADS.into_iter().filter_map(|lead| self.encode_after(lead, x).map(|e| (lead, e))).flat_map(|(lead, (enc, te))| {
+        let after = LEADS.into_iter().filter_map(|lead| self.encode_after(lead, x).map(|e| (-(lead as i64), e)));
+        let bare = core::iter::once_with(|| match quiet_frames(x) {
+            0 => None,
+            q => self.asr.encode_audio(&x[q * FR as usize..], self.lang).map(|e| (q as i64, e)),
+        });
+        let again = after.chain(bare.flatten()).flat_map(|(moved, (enc, te))| {
             [self.beam, other].into_iter().map(move |beam| {
                 let mut tk = self.asr.search(&enc, te, self.lang, beam, self.serial, self.ctx);
-                tk.iter_mut().for_each(|t| t.frame = t.frame.saturating_sub(lead as u32));
+                tk.iter_mut().for_each(|t| t.frame = (t.frame as i64 + moved).max(0) as u32);
                 tk
             })
         });
@@ -138,5 +149,18 @@ mod tests {
         assert_eq!(asked.get(), 1, "the first full answer is taken");
         assert_eq!(frames(fullest(vec![], &speech, more(vec![at(&[0, 50]), vec![]]))), 2, "the best of poor answers");
         assert_eq!(frames(fullest(at(&[50]), &speech, more(vec![vec![], at(&[0])]))), 1, "never a worse one");
+    }
+
+    #[test]
+    fn quiet_before_the_first_sound() {
+        let fr = FR as usize;
+        let mut x = vec![0.0; 8 * fr];
+        assert_eq!(quiet_frames(&x), 0, "nothing but silence: nothing to take away");
+        x.extend(vec![0.1; 3 * fr]);
+        assert_eq!(quiet_frames(&x), 8);
+        x[7 * fr + 5] = -0.01;
+        assert_eq!(quiet_frames(&x), 7, "only whole frames");
+        assert_eq!(quiet_frames(&[0.1, 0.0]), 0);
+        assert_eq!(quiet_frames(&[]), 0);
     }
 }

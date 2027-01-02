@@ -4,11 +4,14 @@
 
 ### Changed
 
+- TinyASR at `82df8aaa`, before `c2e03f26`. From upstream: the decoder starts as in training (#165), greedy search stands in when the beam lost most of the text, unfinished frames of the live model are left out (#162), a long open region is cut at the last sure sentence end, and the first word after a cut is kept.
+- `hear.rs` stays. It also tries the audio without the quiet before it, last: upstream now always puts 0.3 s there, and in 1 of 313 clips cut inside speech that silenced a whole sentence.
 - The engine no longer runs the live stream to its end when the key goes up. Its words were thrown away at once.
 - `threads = 0` means the fast cores, but four at most. More gained nothing, neither for a file nor for the last step of a dictation.
 
 ### Fixed
 
+- One word said alone came back empty. `tests/lost_span.rs` checks it with the real model.
 - macOS: the panel of the floating display takes the keyboard while its search is open, and the app in front stays in front.
 - macOS: every page of the window accepts a dropped file.
 - macOS: Option+Escape is reserved while Option is held and the microphone is on. The listener itself still only listens.

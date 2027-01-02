@@ -7,7 +7,7 @@ Authoritative instructions for AI coding agents working in this repository. Keep
 **Bloodhush** (`app.bloodhush.desktop`, called Lede until 1.0.0) is a private, 100% on-device cross-platform desktop voice dictation and transcription app (macOS `arm64` verified; Linux and Windows `x86_64` tested by CI and in virtual machines only). Public since 2026-12-31: [repository](https://github.com/HMarzban/bloodhush), [website](https://hmarzban.github.io/bloodhush/), release `v1.1.0` (2027-01-02). What was done so far, and why: [`docs/history.md`](docs/history.md).
 
 - **Core:** Written primarily in **Blood `0.0.28`** (`packages/` — 8 packages, zero `std.Unsafe`).
-- **Engine & Native Host:** Single unified Rust 2024 staticlib (`native/host/` -> `liblede_host.a`, `cpal` excluded on macOS) wrapping sparse-vendored `dkaraush/tinyasr@c2e03f26442ab2e4b9e14c3919a85eede2f86d84` (API v10, Apache-2.0): 38 quantized `.tzf.gz` packs (75 languages / 94 script & dialect variants), Silero VAD, TinyLID (78-language spoken LID), TinyPAR automatic paragraphing, macOS `AudioToolbox` `AudioQueueNewInput` zero-leak mic capture + streaming `lede_asr_media_{open,read,close}` non-WAV decode (`MP3`/`M4A`/`FLAC`/`AAC`/`MP4`), and a strictly localhost-fenced OpenAI/Ollama rewrite client.
+- **Engine & Native Host:** Single unified Rust 2024 staticlib (`native/host/` -> `liblede_host.a`, `cpal` excluded on macOS) wrapping sparse-vendored `dkaraush/tinyasr@82df8aaa266baacd80f54f80459028dd24e55b31` (API v10, Apache-2.0): 38 quantized `.tzf.gz` packs (75 languages / 94 script & dialect variants), Silero VAD, TinyLID (78-language spoken LID), TinyPAR automatic paragraphing, macOS `AudioToolbox` `AudioQueueNewInput` zero-leak mic capture + streaming `lede_asr_media_{open,read,close}` non-WAV decode (`MP3`/`M4A`/`FLAC`/`AAC`/`MP4`), and a strictly localhost-fenced OpenAI/Ollama rewrite client.
 - **UI & Site:** Zero-build vanilla ES module desktop frontend (`ui/`: calm 5-section native macOS Studio, 6 live HUD presets incl. MacBook Dynamic Notch, Custom HUD JSON builder, 6 themes `System | Light | Dark | OLED | Blood | Cyberpunk`, synthesized Web Audio earcons), and a one-file website (`website/index.html`) generated from `design/instruments/`.
 - **Brand (final):** Bloodhush, lower case `bloodhush` in commands and file names. App name, mark and tagline live in [`ui/js/brand.js`](ui/js/brand.js), app icon sizes in `packaging/icons/`, design rules and website source in [`design/instruments/`](design/instruments/README.md). Code symbols and packages keep the `lede_` / `Lede*` / `LEDE_*` prefix on purpose: nobody outside the code sees them.
 
@@ -43,7 +43,7 @@ make lint         # blood lint (0 findings)
 
 # Tests (run after modifying the corresponding surface)
 make test         # cargo test (native/host + tinyasr release) + blood test + node --check ui/js/*.js
-make test-rust    # host (61 on macOS, 95 on Linux) + vendor/tinyasr --release --features c-api --target-dir target (39/39)
+make test-rust    # host (61 on macOS, 95 on Linux) + vendor/tinyasr --release --features c-api --target-dir target (50 + 3 + 2; TINYASR_TEST_MODELS=<folder of models> makes the 3 use the real one)
 make test-blood   # blood test                           (1.1.0: 187/187)
 make test-asan    # blood test --asan                    (1.1.0: 187/187)
 make test-ui      # node --check ui/js/*.js              (v1.0.0: 12/12 files)
