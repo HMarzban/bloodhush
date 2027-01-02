@@ -32,6 +32,17 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Chan
 - Keyboard: after Cancel, Transcribe Again or Install the focus stays at that recording. It went to a button of another one.
 - Languages says how much room the files take on the disk. It gave the size of the downloads, which are packed.
 - Captions show the newest two lines while you speak. In a long dictation they kept showing the first two.
+- **Two dictations right after each other both arrive.** The app in front fetches the text from the clipboard a moment after the paste, and could find the second one there for the first. Now the second waits for half a second, and texts that wait for the same app go there together.
+- **Commit & Return presses Return**, after the text has arrived, so a message in a chat is sent. It used to add a new line only. It also works while you still hold the dictation key. On Windows, on Linux with X11, and on a Mac with Accessibility for all apps, the app in front no longer gets the key before the text.
+- Another key no longer throws a recording away. In the first half second it still does, because then it is a shortcut of the app in front, such as Right Ctrl + C.
+- "New line" said alone, at the beginning or at the end is a line break. It used to write a full stop.
+- macOS: the shortcuts for Switch Profile and Hands-Free no longer write "µ" or "Î" into the text.
+- Auto-Detect says when Language Detection is not installed, and has a button for it. Fetched on the command line, it works without a restart.
+- A language download goes on while you dictate. It stood at "Starting… 0%".
+- The list of languages in the floating display closes when the dictation ends. On Wayland it also closes when the pointer has left the display for 3 seconds.
+- macOS: the first timer no longer counts the time in which macOS asks for the microphone.
+- Shortcuts offers ways of pressing, such as Double-Tap, for Dictate only. For other actions they had no effect.
+- The message that a language is ready no longer covers the buttons of the guide.
 
 ## [1.1.1] - 2027-01-02
 

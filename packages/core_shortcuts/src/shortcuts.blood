@@ -786,7 +786,7 @@ pub fn check_binding(
 ) -> core_protocol.ConflictReport {
     let while_speaking = action_id == "dictate.cancel" || action_id == "dictate.send"
     let report = if while_speaking && keys.len > 0u64 && !fits_while_speaking(action_id, keys) {
-        blocked_report(platform, "Not for this action", "The app you write in gets this key too. Take a function key, such as F9.")
+        blocked_report(platform, "Not for this action", "The app you write in can get this key too. Take a function key, such as F9.")
     } else if writes_text(keys) && !while_speaking {
         let add = match platform {
             core_protocol.Platform.Macos => "⌘, ⌥ or ⌃"

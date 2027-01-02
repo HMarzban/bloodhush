@@ -216,7 +216,7 @@ export function checkShortcutConflict(keys, mode = "chord", platform = "macos", 
   }
   const blocked = (conflictWith, reason) => ({ severity: "blocked", conflictWith, reason, suggestedAlternatives: alts });
   if (WHILE_SPEAKING[actionId]) {
-    if (!fitsWhileSpeaking(actionId, keys)) return blocked("Not for this action", "The app you write in gets this key too. Take a function key, such as F9.");
+    if (!fitsWhileSpeaking(actionId, keys)) return blocked("Not for this action", "The app you write in can get this key too. Take a function key, such as F9.");
     const first = bindings.find((b) => b.actionId === "dictate.primary" && b.enabled !== false)?.keys || [];
     if (first.length && first.length < keys.length && first.every((k) => keys.includes(k))) {
       return blocked(SHORTCUT_LABELS["dictate.primary"], "Its key is a part of this one and ends the recording first. Take another key.");

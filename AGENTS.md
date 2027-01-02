@@ -44,8 +44,8 @@ make lint         # blood lint (0 findings)
 # Tests (run after modifying the corresponding surface)
 make test         # cargo test (native/host + tinyasr release) + blood test + node --check ui/js/*.js
 make test-rust    # host (73 on macOS, 104 on Linux) + vendor/tinyasr --release --features c-api --target-dir target (51 + 4 + 2; TINYASR_TEST_MODELS=<folder of models> makes the 3 use the real one)
-make test-blood   # blood test                           (237/237)
-make test-asan    # blood test --asan                    (237/237)
+make test-blood   # blood test                           (249/249)
+make test-asan    # blood test --asan                    (249/249)
 make test-ui      # node --check ui/js/*.js              (v1.0.0: 12/12 files)
 PLAYWRIGHT=<path to playwright-core> node tests/ui/check.mjs    # the page: lost app, many tabs, Quit, full disk. Not in CI: playwright-core would be a new dependency
 PLAYWRIGHT=<path to playwright-core> node tests/ui/native.mjs   # every control as on Linux and Windows
@@ -148,15 +148,13 @@ Builds are signed ad hoc and not notarized. Commit with a GitHub noreply address
 
 **Open:**
 - Languages: a dictation follows them by `core_models/src/follow.blood`, a recording by `split.blood`. Measure a change there on recordings in two languages, and on one-language ones for needless turns: with `tools/speak`, and with `--transcribe --lang auto`.
-- First for the next version, older than 1.1.1: two dictations 0.3 to 0.8 s apart can lose one text in the document (History has both; about half of the pairs in the Windows guest); any other key while the dictation key is held (Commit & Return too) discards the recording without a word; Commit & Return only adds a line break, it never presses Return, and on X11 the app in front gets Enter first; "new line" said alone writes "."; Auto-Detect without TinyLID gives gibberish and no hint; on the Mac left Option+M and Option+Shift+D also type "µ" and "Î", and the display's web process grows by 2 MB per dictation until memory is short.
+- Keys while somebody speaks (`core_shortcuts.keys_to_keep`, `lede_shim_keys_keep`) and the order of pastes (`paste_waiting`): a change needs tries in a guest on all three systems, held and tapped.
 - Linux and Windows: never on a physical computer, with a real microphone, graphics card or several monitors. Recordings are WAV only. Windows files are not signed.
 - Linux: after `apt remove` GNOME keeps the key. At 1.25x on Wayland the app is a little soft (XWayland).
 - Floating display: live text that widens the pill moves it sideways for a single frame now and then.
 - Dynamic Notch: for about half a second after the pointer has crossed it, and while the pointer rests within 12 points of its sides, its window is still large and takes clicks around it.
 - Tried only in virtual Macs (15.7.7 and 27.3) with a computer voice: download, first open, permissions, dictation, update. The website: on the owner's phone and in Safari on a simulated iPhone, never with Android or desktop Safari.
 - Deleting a text needs a little free space on the disk.
-- Floating display: the list of languages stays open when a dictation ends, and on Wayland Esc does not close it. On a Mac, the first timer also counts the time in which macOS asks for the microphone.
-- For actions other than the main key, a chosen way of pressing such as Double-Tap has no effect.
 - macOS 15.0 and 15.1: Escape with right Option held still writes an "I" into some apps.
 - After every update macOS drops the permissions, because the signature is ad hoc.
 - GitHub Pages: 100 GB a month, about 2,800 first uses of the speech model.

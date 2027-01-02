@@ -388,7 +388,8 @@ async function rest() {
   await guide.waitForTimeout(100);
   check("the helper of the first language is no news", !/Silero|is ready/.test(await text(guide)), await text(guide));
   await progress("en", "installed");
-  check("the language is", await has(guide, "English is ready. It works without the internet."), await text(guide));
+  await guide.waitForFunction(() => /English is ready/.test(document.querySelector("#app-news")?.textContent || ""));
+  check("the language is, told to a screen reader, with no message over the buttons of the guide", await guide.locator(".toast").count() === 0, await text(guide));
   await d.kill();
 
   /* A recording that a log-out cut off, with and without text */
