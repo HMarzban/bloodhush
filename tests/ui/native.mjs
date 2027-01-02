@@ -28,7 +28,7 @@ async function app(name, os, more) {
   const calls = [];
   const problems = [];
   const state = snapshot({
-    nativeEarcons: false, permissions: none, shortcuts: keys(os === "windows"), keyLabel: "", history: [spoken], supportedMediaExtensions: ["wav"],
+    nativeEarcons: os !== "windows", permissions: none, shortcuts: keys(os === "windows"), keyLabel: "", history: [spoken], supportedMediaExtensions: ["wav"],
     ui: { preset: "glass-pill", theme: "dark", uiDirection: "ltr", earconsEnabled: true, hudShowLivePreview: true }, ...more,
   });
   let gone = null;

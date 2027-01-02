@@ -1,5 +1,5 @@
 /**
- * Short synthesized sounds via Web Audio API, where the host has none of its own (only the Mac has).
+ * Short synthesized sounds via Web Audio API, where the host does not play them itself (only on Windows).
  * Zero bundled audio assets; plays strictly in the Studio window so dual Studio+HUD WebViews never double-play.
  */
 

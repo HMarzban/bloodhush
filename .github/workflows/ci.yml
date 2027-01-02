@@ -295,6 +295,12 @@ jobs:
           bloodhush --download-model all-core --model-dir /tmp/models
           SMOKE_SHOTS="$PWD/out/shots" bash tests/linux/smoke.sh bloodhush /tmp/models
 
+      - name: Thirty dictations, its memory and its floating display
+        if: ${{ !cancelled() && steps.deb.outcome == 'success' }}
+        run: |
+          bloodhush --download-model all-core --model-dir /tmp/models > /dev/null
+          bash tests/linux/memory.sh bloodhush /tmp/models 30
+
       - name: On processors without AVX and without AVX2
         if: ${{ !cancelled() && steps.deb.outcome == 'success' }}
         run: |

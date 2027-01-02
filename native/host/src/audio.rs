@@ -17,11 +17,13 @@ use crate::{
     LEDE_EARCON_START, LEDE_ERR_INVALID_ARG, LEDE_MIC_POLICY_EXPLICIT,
     LEDE_MIC_POLICY_PREFER_NON_BT, LEDE_MIC_POLICY_SYSTEM_DEFAULT, push_json_str,
 };
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
 use crate::LEDE_ERR_UNSUPPORTED;
 
 #[cfg(target_os = "linux")]
 mod pulse;
+#[cfg(target_os = "linux")]
+mod cue;
 
 /* ---- CoreAudio Transport FourCC Constants (usable on all platforms for pure-Rust ranking) ---- */
 
@@ -1124,9 +1126,13 @@ impl AudioCapture {
                 lede_macos_earcon_play(earcon_id, wav.as_ptr(), wav.len(), volume.clamp(0.0, 1.0))
             }
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         {
-            let _ = wav;
+            cue::play(wav, volume.clamp(0.0, 1.0))
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let _ = wav; // the page plays them
             LEDE_ERR_UNSUPPORTED
         }
     }

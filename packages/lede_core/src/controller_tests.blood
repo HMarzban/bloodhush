@@ -1811,11 +1811,17 @@ test "W2-B1.7: snapshot caps history to 50, emits supportedMediaExtensions/nativ
         assert cleaned.contains("/uploads/done.wav")
         assert cleaned.contains("/uploads/cancel.wav")
 
-        // Linux platform emits nativeEarcons: false and ["wav"] supportedMediaExtensions
+        // Linux platform emits nativeEarcons: true and ["wav"] supportedMediaExtensions
         FakeHostCtrl.set_platform(core_protocol.Platform.LinuxWayland)
         let ctrl_linux = LedeController.init()?
         let snap_linux = ctrl_linux.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":22,\"method\":\"state.getSnapshot\",\"params\":{}}")
-        assert snap_linux.contains("\"nativeEarcons\":false")
+        assert snap_linux.contains("\"nativeEarcons\":true")
+        // Switching the sounds on plays one; changing something else plays none
+        let before = FakeHostCtrl.earcons_played().len()
+        let _ = ctrl_linux.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":23,\"method\":\"ui.setPreferences\",\"params\":{\"earconsEnabled\":false}}")
+        let _ = ctrl_linux.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":24,\"method\":\"ui.setPreferences\",\"params\":{\"earconsEnabled\":true}}")
+        let _ = ctrl_linux.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":25,\"method\":\"ui.setPreferences\",\"params\":{\"density\":\"compact\"}}")
+        assert FakeHostCtrl.earcons_played().len() == before + 1u64
         assert snap_linux.contains("\"globalShortcuts\":false")
         assert snap_linux.contains("\"supportedMediaExtensions\":[\"wav\"]")
     }
