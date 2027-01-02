@@ -11,6 +11,7 @@ For people and AI agents who continue the work. What each version contains is in
 | 1 January 2027 | 1.0.1: about 30 repairs after tests in virtual Macs | Permissions and updates can only be judged on a clean system, not on the computer that built the app |
 | 1 January 2027 | Linux users report that they can do nothing: the app opens in the browser. On processors without AVX2 it ends at once | CI had tested that browser mode and passed. Nobody had looked at a Linux desktop as a person does |
 | 2 January 2027 | 1.1.0: Linux and Windows are apps of their own. The browser mode is gone | See below |
+| 2 January 2027 | After 1.1.0, not released yet: the speech engine is the TinyASR of 1 January | A word said alone, such as "stop", often gave nothing, and no test of ours had ever said one word alone. Now one does |
 
 ## Decisions that still hold
 
@@ -20,6 +21,7 @@ For people and AI agents who continue the work. What each version contains is in
 - **What ships is what was tested.** The release takes the very files that passed CI. Every step of a release also runs in the trial, because a step that only a real release runs is untested.
 - **A locked screen ends a dictation** and the key does nothing behind it. A meeting goes on. Up to 1.0.1 the microphone stayed on.
 - **Text that cannot be pasted is not lost.** It is in History or on the clipboard, and the app says so.
+- **Our changes to TinyASR stay when it is upgraded.** [`NOTICE`](../NOTICE) names the files. An upgrade counts only after the same recordings went through the old and the new engine: short phrases, sentences cut in the middle, ordinary speech in several languages, processor time and memory.
 - **At most four threads** by default. More gain nothing and cost processor time.
 
 ## Tried and given up
@@ -28,6 +30,7 @@ For people and AI agents who continue the work. What each version contains is in
 - **Link time optimisation in the Rust library:** Apple's linker cannot read the result.
 - **Recording Fn as a shortcut:** macOS hides it from the page, and hearing it there would put everybody's key at risk.
 - **Skipping the engine's last pass** when nobody spoke since the one before: faster, but 10 of 200 texts changed.
+- **Only TinyASR's own cure for short phrases**, which puts 0.3 s of quiet before the speech: in 1 of 313 recordings it silenced a whole sentence. So the engine also tries without it, last.
 - **One beam instead of four:** 5 to 20 % faster, with more wrong words.
 
 ## How it is tested
