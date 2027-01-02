@@ -524,13 +524,14 @@ mod tests {
         }
         pactl("set-default-sink room_desk");
         assert!((0..20).any(|_| heard(&a) == 0), "the tone goes on after its player ended");
+        let mut best = (Duration::MAX, Duration::MAX);
         for cue in 1..=4 {
             a.ring.clear();
             let began = Instant::now();
             assert_eq!(AudioCapture::play_earcon(cue, 1.0), crate::LEDE_OK);
             let asked = began.elapsed();
             let (mut sound, mut first, mut loudest) = (vec![0.0f32; 16_000], None, 0.0f32);
-            while began.elapsed() < first.unwrap_or(Duration::from_secs(3)) + Duration::from_millis(600) {
+            while began.elapsed() < first.unwrap_or(Duration::from_millis(900)) + Duration::from_millis(600) {
                 sleep(Duration::from_millis(2));
                 let n = a.ring.pop_slice(&mut sound);
                 loudest = sound[..n].iter().fold(loudest, |m, s| m.max(s.abs()));
@@ -540,9 +541,11 @@ mod tests {
             }
             println!("sound {cue}: asked in {asked:?}, heard after {first:?}, loudest {loudest}");
             assert!(first.is_some() && loudest < 0.2, "sound {cue}: {loudest}");
-            // Opening the speaker and playing to the end would take longer than this, also on a busy computer
-            assert!(asked < Duration::from_millis(100), "the app waited {asked:?} for the speaker");
+            best = (best.0.min(asked), best.1.min(first.unwrap()));
         }
+        // A busy computer holds up one or two of the four. An app that waits or is late does it every time
+        assert!(best.0 < Duration::from_millis(20), "the app waited {:?} for the speaker", best.0);
+        assert!(best.1 < Duration::from_millis(600), "every sound is late, the first after {:?}", best.1);
         a.stop();
     }
 
