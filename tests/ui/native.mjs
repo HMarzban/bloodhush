@@ -1286,10 +1286,10 @@ async function oneWay() {
   await go(page, "guide");
   await installed("en-ru-uk");
   await page.waitForTimeout(150);
-  const over = /is ready\. It works/.test(await text(page));
+  const over = await page.locator(".toast").count() > 0;
   await go(page, "dictate");
   await installed("fr-de");
-  check("a language that is ready is news, but not over the guide", !over && await has(page, /is ready\. It works without the internet/), `${over} ${await text(page)}`);
+  check("a language that is ready is news, but not over the guide", !over && await page.locator(".toast", { hasText: "is ready. It works without the internet" }).first().waitFor({ timeout: 6000 }).then(() => true, () => false), `${over} ${await text(page)}`);
   await a.kill();
 }
 
