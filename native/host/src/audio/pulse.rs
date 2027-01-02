@@ -414,7 +414,7 @@ impl Drop for Recording {
 mod tests {
     use crate::audio::{AudioCapture, TARGET_SR};
     use crate::{LEDE_AUDIO_STATE_LIVE, LEDE_AUDIO_STATE_STALLED, LEDE_MIC_POLICY_EXPLICIT, LEDE_MIC_POLICY_PREFER_NON_BT, LEDE_MIC_POLICY_SYSTEM_DEFAULT};
-    use std::process::{Command, Stdio};
+    use std::process::{Child, Command, Stdio};
     use std::thread::sleep;
     use std::time::{Duration, Instant};
 
@@ -426,15 +426,15 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).trim().to_owned()
     }
 
-    /// A speaker that plays a tone for ever, and a microphone that hears it. Returns the microphone's module.
-    fn microphone(name: &str, title: &str, hz: f64) -> String {
+    /// A speaker that plays a tone for ever, and a microphone that hears it. Returns the microphone's module and the player.
+    fn microphone(name: &str, title: &str, hz: f64) -> (String, Child) {
         pactl(&format!("load-module module-null-sink sink_name=room_{name}"));
         let module = pactl(&format!("load-module module-remap-source master=room_{name}.monitor source_name={name} source_properties=device.description={title}"));
         let tone: Vec<i16> = (0..480_000).map(|i| ((f64::from(i) * hz * core::f64::consts::TAU / TARGET_SR).sin() * 9000.0) as i16).collect();
         let file = std::env::temp_dir().join(format!("bloodhush-tone-{name}-{}.wav", std::process::id()));
         std::fs::write(&file, crate::audio::encode_wav_pcm16_mono(&tone, 16_000)).unwrap();
-        Command::new("paplay").arg(format!("--device=room_{name}")).arg(&file).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-        module
+        let player = Command::new("paplay").arg(format!("--device=room_{name}")).arg(&file).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        (module, player)
     }
 
     /// The tone of the next 0.3 s, by counting how often the wave crosses zero. 0 when nothing came.
@@ -464,8 +464,8 @@ mod tests {
         if std::env::var_os(SERVER).is_none() {
             return;
         }
-        let headset = microphone("headset", "Headset", 500.0);
-        microphone("desk", "Desk", 1500.0);
+        let (headset, mut tone_a) = microphone("headset", "Headset", 500.0);
+        let (_, mut tone_b) = microphone("desk", "Desk", 1500.0);
         pactl("set-default-source desk");
         sleep(Duration::from_millis(500));
 
@@ -509,12 +509,13 @@ mod tests {
         assert_eq!(start(&mut a, Some("headset"), LEDE_MIC_POLICY_EXPLICIT), "desk");
         assert_eq!(heard(&a), 1500);
 
-        // The sounds of the app itself, from a speaker that plays nothing else
-        pactl("load-module module-null-sink sink_name=quiet");
-        pactl("load-module module-remap-source master=quiet.monitor source_name=ear");
-        pactl("set-default-sink quiet");
+        // The sounds of the app itself: the speaker beside the microphone "desk" plays nothing else from here on
+        for tone in [&mut tone_a, &mut tone_b] {
+            tone.kill().unwrap();
+            tone.wait().unwrap();
+        }
+        pactl("set-default-sink room_desk");
         sleep(Duration::from_millis(500));
-        assert_eq!(start(&mut a, Some("ear"), LEDE_MIC_POLICY_EXPLICIT), "ear");
         assert_eq!(heard(&a), 0);
         for cue in 1..=4 {
             a.ring.clear();
