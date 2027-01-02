@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Many dictations: does the web process keep its size, and does the floating display go on? On a desktop of its own, as smoke.sh.
-# 60 dictations, 3.5 minutes.
+# Many dictations: are the words right each time, does the web process keep its size, and does the floating display go on?
+# On a desktop of its own, as smoke.sh.
+# 60 dictations, 7 minutes.
 #   bash tests/linux/memory.sh bloodhush folder-with-the-unpacked-languages [dictations]
 # Needs: what smoke.sh needs, with its sound. To see it fail: JSC_useGenerationalGC=1 in front.
 set -u
@@ -36,6 +37,7 @@ within 10 pactl info > "$dir/sound"
 pactl load-module module-null-sink sink_name=voice > /dev/null
 within 5 pactl load-module module-remap-source master=voice.monitor source_name=mic > "$dir/sound"
 within 5 pactl set-default-source mic
+pactl set-default-sink voice # chosen, not just there: see smoke.sh
 data="$HOME/.local/share/app.bloodhush.desktop"; mkdir -p "$data"; ln -s "$models" "$data/models"
 echo '{"schemaVersion":"1.0.0","onboardingCompleted":true,"activeLangSetting":"en","ui":{"preset":"glass-pill"}}' > "$data/settings.json"
 
@@ -45,17 +47,32 @@ within 20 window; sleep 2; wmctrl -ic "$wid" # closed, as most of the time
 web() { for p in $(pgrep -f '[W]ebKitWebProcess'); do tr '\0' '\n' < "/proc/$p/environ" | grep -qx "MEMORY_DIR=$dir" && echo "$p"; done | head -n 1; }
 # The app opens the display with 560x140, then the page measures itself. Until 1.1.0 a sound could stop the pages for good
 unmeasured() { for w in $(xdotool search --onlyvisible --name HUD); do xdotool getwindowgeometry "$w"; done | grep -q "Geometry: 560x140"; }
-stood=0
+stood=0; wrong=0
+texts() { cat "$data/history.ndjson"; }
+written() { [ "$(texts | wc -l)" -gt "$before" ] || [ "$SECONDS" -ge "$end" ]; }
+# The sentence, give or take three words: a busy computer makes the sound stutter. 150 whole ones had 7 to 10 of these, 4 cut ones 5 or 6.
+# And its last word, or a lost end would pass: 80 of 80 had it
+right() {
+  local w n=0
+  for w in quick brown fox jumps over lazy dog near river bank; do [[ ${text,,} != *$w* ]] || n=$((n + 1)); done
+  [ "$n" -ge 7 ] && [[ ${text,,} == *bank* ]]
+}
 mb() { awk '/^Anonymous:/ { print int($2 / 1024) }' "/proc/$(web)/smaps_rollup"; }
 for i in $(seq "$count"); do
-  "$app" --toggle > /dev/null; sleep 0.15; paplay --device=voice "$here/clip.wav" & play=$!; sleep 1.5
+  parec -d mic --rate=16000 --channels=1 --file-format=wav > "$dir/beside.wav" & beside=$!
+  before=$(texts | wc -l)
+  "$app" --toggle > /dev/null; sleep 0.3; paplay --device=voice "$here/clip.wav"
   unmeasured && stood=$((stood + 1))
-  "$app" --toggle > /dev/null; sleep 1.25; wait "$play"
+  "$app" --toggle > /dev/null; sleep 1; end=$((SECONDS + 10)); until written; do sleep 0.1; done
+  kill "$beside"; wait "$beside"
+  text=$(texts | tail -n +$((before + 1)) | grep -o '"cleanedText":"[^"]*"')
+  right || { wrong=$((wrong + 1)); echo "     $i: ${text:-no text}"; python3 "$here/beside.py" "$here/clip.wav" "$dir/beside.wav"; }
   [ "$i" = 10 ] && first=$(mb)
   [ $((i % 10)) = 0 ] && echo "     $i dictations: $(mb) MB"
 done
-last=$(mb); texts=$(wc -l < "$data/history.ndjson"); rc=0
-[ "$texts" = "$count" ] && echo "ok   each of them was written down" || { echo "FAIL $texts of $count were written down"; rc=1; }
+last=$(mb); rc=0
+[ "$(texts | wc -l)" = "$count" ] && echo "ok   each of them was written down" || { echo "FAIL $(texts | wc -l) of $count were written down"; rc=1; }
+[ "$wrong" = 0 ] && echo "ok   with the words that were said" || { echo "FAIL $wrong of $count have other words"; rc=1; }
 [ "$stood" = 0 ] && echo "ok   the floating display measured itself each time" || { echo "FAIL the floating display stood still in $stood of $count"; rc=1; }
 [ $((last - first)) -le 15 ] && echo "ok   the pages keep their size" || { echo "FAIL the pages grew by $((last - first)) MB after the 10th"; rc=1; }
 "$app" --quit > /dev/null; wait "$pid"

@@ -2,6 +2,7 @@
 # case_keys.py cancel|send|quit|early [N] : early is for X11, the keys of the first half second, while the microphone may still open
 from lib3 import *
 
+x11_only()
 kb()
 part = sys.argv[1]
 N = int(sys.argv[2]) if len(sys.argv) > 2 else 3
@@ -10,8 +11,16 @@ open(os.path.expanduser("~/fin/k.html"), "w").write(
 )
 noff()
 sh("bash ~/open.sh ff firefox --new-window file:///home/admin/fin/k.html")
-time.sleep(4.5)
-W = sh("xdotool getactivewindow")
+for _ in range(100):  # the first start of Firefox takes its time
+    W = sh("xdotool search --onlyvisible --name '^none ' 2>/dev/null").split()[:1]
+    if W:
+        break
+    time.sleep(0.2)
+else:
+    sys.exit("BAD the page did not open")
+W = W[0]
+sh(f"xdotool windowactivate --sync {W}")
+time.sleep(1)
 S = States()
 seen = []
 

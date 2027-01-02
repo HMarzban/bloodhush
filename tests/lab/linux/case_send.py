@@ -1,6 +1,7 @@
-# case_send.py set KEY | web KEY hold|tap N | apps KEY hold|tap : Commit & Return. The page writes down every keydown and every sending, with its text
+# case_send.py set KEY | web KEY hold|tap N | apps KEY hold|tap N: Commit & Return. The page writes down every keydown and every sending, with its text
 from lib3 import *
 
+x11_only()
 what = sys.argv[1]
 K = sys.argv[2]
 kb()

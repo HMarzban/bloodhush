@@ -359,10 +359,25 @@ unsafe extern "C" fn on_sound(stream: Ptr, _bytes: usize, sound: Ptr) {
         if unsafe { (api.stream_peek)(stream, &mut data, &mut bytes) } < 0 || bytes == 0 {
             return;
         }
-        if !data.is_null() {
-            sound.process_f32(unsafe { core::slice::from_raw_parts(data.cast(), bytes / 4) });
-        } // otherwise a hole in the recording
-        unsafe { (api.stream_drop)(stream) };
+        unsafe {
+            hear(sound, data.cast(), bytes / 4);
+            (api.stream_drop)(stream);
+        }
+    }
+}
+
+/// Without `data` it is a hole: sound that the server lost. It keeps its length as quiet, or the word after it would run into
+/// the one before. Up to 8 s: more would leave too little room in the ring for what comes next.
+unsafe fn hear(sound: &mut CaptureProcessor, data: *const f32, samples: usize) {
+    if !data.is_null() {
+        return sound.process_f32(unsafe { core::slice::from_raw_parts(data, samples) });
+    }
+    let mut left = samples.min(super::RING_CAP / 2);
+    while left > 0 {
+        let some = [0.0; 320];
+        let n = left.min(some.len());
+        sound.process_f32(&some[..n]);
+        left -= n;
     }
 }
 
@@ -561,8 +576,11 @@ mod tests {
         // Both of these end a helper for good: wireplumber comes before the server, or pactl makes "pulse" while pipewire-pulse does
         std::fs::create_dir_all(dir.join("pulse")).unwrap();
         std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        // What plays into the default speaker moves along when the default changes, also when the computer's own card turns up:
+        // so the default is a speaker that no tone plays into
         let script = "pipewire & for i in $(seq 500); do [ -S \"$XDG_RUNTIME_DIR/pipewire-0\" ] && break; sleep 0.02; done; \
             wireplumber & pipewire-pulse & for i in $(seq 100); do pactl info >/dev/null && break; sleep 0.1; done; \
+            pactl load-module module-null-sink sink_name=room_empty; for i in $(seq 100); do pactl set-default-sink room_empty && break; sleep 0.1; done; \
             \"$0\" --exact audio::pulse::tests::two_microphones_as_child --nocapture >&3 2>&3; rc=$?; pkill -P $$; exit $rc";
         let out = Command::new("dbus-run-session")
             .args(["--", "bash", "-c", &format!("exec 3>&1 >/dev/null 2>/dev/null; {script}")])
@@ -579,6 +597,28 @@ mod tests {
         let said = String::from_utf8_lossy(&out.stdout);
         println!("{said}");
         assert!(out.status.success(), "{said}");
+    }
+
+    #[test]
+    fn a_hole_in_the_recording_keeps_its_length() {
+        let a = AudioCapture::new();
+        let mut sound = crate::audio::CaptureProcessor::new(a.ring.clone(), a.levels.clone(), a.health.clone(), 16_000, 1);
+        let (word, mut out) = ([0.5f32; 320], vec![1.0f32; crate::audio::RING_CAP]);
+        unsafe {
+            super::hear(&mut sound, word.as_ptr(), 320);
+            super::hear(&mut sound, core::ptr::null(), 1000);
+            super::hear(&mut sound, word.as_ptr(), 320);
+        }
+        let n = a.ring.pop_slice(&mut out); // the first sample of all only starts the resampler
+        assert_eq!(n, 319 + 1000 + 320);
+        assert!(out[..319].iter().chain(&out[1319..n]).all(|&s| s == 0.5) && out[319..1319].iter().all(|&s| s == 0.0));
+        // One that is far too long leaves room for the next words
+        unsafe {
+            super::hear(&mut sound, core::ptr::null(), 10_000_000);
+            super::hear(&mut sound, word.as_ptr(), 320);
+        }
+        let n = a.ring.pop_slice(&mut out);
+        assert_eq!(out[n - 320..n], word);
     }
 
     #[test]

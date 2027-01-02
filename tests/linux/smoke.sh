@@ -67,6 +67,8 @@ pactl load-module module-null-sink sink_name=voice > /dev/null
 # What a speaker plays is not a microphone, and the app knows the difference: this one is a microphone that hears it
 within 5 pactl load-module module-remap-source master=voice.monitor source_name=mic > /dev/null 2>&1
 within 5 pactl set-default-source mic 2>/dev/null
+# Chosen, not just there: else the sentence moves to the sound card of the computer as soon as another program lets go of it
+pactl set-default-sink voice
 touch "$dir/notes"; python3 "$here/watcher.py" "$dir/notes" > "$dir/items" 2>"$dir/watcher.log" & helpers+=($!)
 if [ -n "$models" ]; then mkdir -p "$data/models"; cp "$models"/* "$data/models/"; fi
 
@@ -126,12 +128,13 @@ check "the socket is for this user only" test "$(stat -c %a "$sock")" = 600
 # ---- dictate ----
 if [ -n "$models" ]; then
   texts() { cat "$data/history.ndjson" 2>/dev/null; }
-  heard() { texts | grep -qi "fox jumps over the lazy dog"; }
+  heard() { texts | grep -qi "fox jumps over the lazy dog near the river *bank"; }
   listening() { prop IconName | grep -q bloodhush-live; }
   # GNOME's panel only gets round to asking for a new icon when its shell is at rest, and on X11 a moving display keeps it busy
   gdbus monitor --session --dest "$item" > "$dir/told" & helpers+=($!)
   told() { grep PropertiesChanged "$dir/told" | grep -q "'IconName': <'$1'>"; }
   within 5 grep -q "is owned by" "$dir/told"
+  parec -d mic --rate=16000 --channels=1 --file-format=wav > "$dir/beside.wav" & beside=$!
   began=$(date +%s%N); "$app" --toggle; echo "     --toggle took $(ms "$began") ms"
   check "--toggle starts to listen" within 5 listening
   check "the panel is given the red icon, it need not ask" within 2 told bloodhush-live-symbolic
@@ -139,9 +142,14 @@ if [ -n "$models" ]; then
   sleep 0.3
   "$app" --toggle
   began=$(date +%s%N)
-  check "--toggle again writes down what was said" within 20 heard || texts
+  check "--toggle again writes down what was said" within 20 heard || {
+    texts; kill "$beside"; wait "$beside"
+    python3 "$here/beside.py" "$here/clip.wav" "$dir/beside.wav" && echo "     from that recording: $("$app" --transcribe "$dir/beside.wav" 2>&1 | tail -n 1)"
+  }
   echo "     text after $(ms "$began") ms"
   check "and the panel is given the icon for rest" within 5 told bloodhush-idle-symbolic
+
+  kill "$beside" 2>/dev/null
 
   # The lock screen: nobody can stop the microphone there, and there is nothing to paste into
   texts_now=$(texts | wc -l)
@@ -171,25 +179,25 @@ fi
 # ---- a crash leaves nothing that blocks ----
 kill -9 "$pid"; wait "$pid" 2>/dev/null
 check "nobody runs after a crash" test "$("$app" --quit 2>&1)" = "bloodhush: not running"
+items=$(wc -l < "$dir/items")
 start
 check "after a crash it starts again" within 20 window
-item=$(tail -n 1 "$dir/items")
 
 # ---- Quit, from the tray and from a terminal ----
-within 5 eval '[ "$(wc -l < "$dir/items")" -ge 2 ]'; item=$(tail -n 1 "$dir/items")
+within 5 eval '[ "$(wc -l < "$dir/items")" -gt "$items" ]'; item=$(tail -n 1 "$dir/items")
 menu Event 5 clicked "<0>" 0 > /dev/null
-check "Quit in the tray ends it" within 10 gone; wait "$pid" 2>/dev/null
+check "Quit in the tray ends it" within 10 gone || kill -9 "$pid"; wait "$pid" 2>/dev/null
 start
 within 20 window
 at() { xdotool getwindowgeometry "$wid" | tr -d '\n' | sed 's/.*Position/Position/'; }
 xdotool windowsize --sync "$wid" 900 640 windowmove --sync "$wid" 137 91; sleep 0.3; was=$(at)
 xdotool windowfocus --sync "$wid" key ctrl+q
-check "Ctrl+Q ends it" within 10 gone; wait "$pid" 2>/dev/null
+check "Ctrl+Q ends it" within 10 gone || kill -9 "$pid"; wait "$pid" 2>/dev/null
 start
 within 20 window
 check "the window is where it was, and as large" within 5 eval '[ "$(at)" = "$was" ]' || echo "     was $was, is $(at)"
 "$app" --quit > /dev/null
-check "--quit ends it" within 10 gone; wait "$pid"; rc=$?
+check "--quit ends it" within 10 gone || kill -9 "$pid"; wait "$pid"; rc=$?
 check "without an error" test "$rc" = 0
 check "and leaves only the icons in the runtime folder" test "$(ls -d "$XDG_RUNTIME_DIR"/bloodhush*)" = "$XDG_RUNTIME_DIR/bloodhush-tray"
 check "no browser was asked at any time" test ! -e "$dir/browser" || cat "$dir/browser"

@@ -1578,6 +1578,14 @@ typedef struct {
     GVariant *results;
 } Answer;
 
+static GDBusConnection *bus_open(void) {
+    gchar *address = g.g_dbus_address_get_for_bus_sync(G_BUS_TYPE_SESSION, NULL, NULL);
+    GDBusConnection *c = address ? g.g_dbus_connection_new_for_address_sync(
+        address, G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT | G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION, NULL, NULL, NULL) : NULL;
+    g.g_free(address);
+    return c;
+}
+
 static GVariant *bus_call(GDBusConnection *c, const char *to, const char *path, const char *face, const char *method,
                           GVariant *args, int ms) {
     GError *err = NULL;
@@ -1728,12 +1736,6 @@ static bool note_write(const char *name, const char *text) {
     ok = ok && rename(fresh, path) == 0;
     if (!ok) (void)unlink(fresh);
     return ok;
-}
-
-static void note_remove(const char *name) {
-    char path[640];
-    note_path(path, sizeof path, name);
-    (void)unlink(path);
 }
 
 /* ---- Who we are for the portal: it keeps its permissions by the name of the systemd unit ---- */
@@ -2106,7 +2108,7 @@ static bool toggle_command(char *out, size_t size) {
 
 static bool is_our_command(const char *c) {
     size_t n = strlen(c);
-    if (n < 19 || strcmp(c + n - 9, " --toggle")) return false;
+    if (n < 18 || strcmp(c + n - 9, " --toggle")) return false;
     const char *end = c + n - 9;
     if (end[-1] == '\'' || end[-1] == '"') end--;
     return end - c >= 9 && !strncmp(end - 9, "bloodhush", 9);
@@ -2164,9 +2166,10 @@ static void gnome_look(void) {
     set_keys(!label[0] ? LEDE_KEYS_DESKTOP_SETUP : on ? LEDE_KEYS_DESKTOP_HOLD : LEDE_KEYS_DESKTOP_TOGGLE, label);
 }
 
+static bool gnome_there(void) { return schema_exists(MEDIA_KEYS) && schema_exists(MEDIA_KEYS ".custom-keybinding"); }
+
 static bool gnome_start(void) {
-    if (!schema_exists(MEDIA_KEYS) || !schema_exists(MEDIA_KEYS ".custom-keybinding") || !schema_exists("org.gnome.desktop.peripherals.keyboard"))
-        return false;
+    if (!gnome_there() || !schema_exists("org.gnome.desktop.peripherals.keyboard")) return false;
     const char *desktop = getenv("XDG_CURRENT_DESKTOP"); /* the schemas are on other desktops too, and nobody reads them there */
     if (!desktop || !strstr(desktop, "GNOME")) return false;
     g_bus.list = g.g_settings_new(MEDIA_KEYS);
@@ -2210,9 +2213,7 @@ static void gnome_install(void) {
     gnome_look();
 }
 
-static void gnome_remove(void) {
-    char path[256];
-    if (!g_bus.list || !gnome_find(path, sizeof path)) return;
+static void gnome_remove(const char *path) {
     gchar **list = g.g_settings_get_strv(g_bus.list, "custom-keybindings");
     size_t o = 0;
     for (size_t i = 0; list[i]; i++) {
@@ -2228,7 +2229,6 @@ static void gnome_remove(void) {
     g.g_settings_reset(set, "binding");
     g.g_object_unref(set);
     g.g_settings_sync();
-    gnome_look();
 }
 
 /* ---- The portal for shortcuts: GNOME 48, KDE Plasma 6, Hyprland ---- */
@@ -2466,12 +2466,6 @@ static void kde_end(void) {
     GVariant *r = atomic_load(&g_bus.keys) == LEDE_KEYS_DESKTOP_HOLD
         ? bus_call(g_bus.bus, KDE, KDE_PATH, KDE_FACE, "setInactive", kde_action(), BUS_CALL_MS) : NULL;
     if (r) g.g_variant_unref(r);
-}
-
-static void kde_remove(void) {
-    GVariant *r = bus_call(g_bus.bus, KDE, KDE_PATH, KDE_FACE, "unregister", g.g_variant_new("(ss)", "bloodhush", "dictate"), BUS_CALL_MS);
-    if (r) g.g_variant_unref(r);
-    set_keys(LEDE_KEYS_DESKTOP_SETUP, "");
 }
 
 static bool kde_start(void) {
@@ -2797,10 +2791,7 @@ static void *bus_main(void *arg) {
     pthread_setname_np(pthread_self(), "bloodhush-bus");
     g.g_main_context_acquire(g_bus.ctx); /* for good: a job of another thread must never run over there */
     g.g_main_context_push_thread_default(g_bus.ctx);
-    gchar *address = g.g_dbus_address_get_for_bus_sync(G_BUS_TYPE_SESSION, NULL, NULL);
-    g_bus.bus = address ? g.g_dbus_connection_new_for_address_sync(
-        address, G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT | G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION, NULL, NULL, NULL) : NULL;
-    g.g_free(address);
+    g_bus.bus = bus_open();
     if (g_bus.bus) {
         learn_app_id();
         g.g_dbus_connection_signal_subscribe(g_bus.bus, PORTAL, "org.freedesktop.portal.Session", "Closed", NULL, NULL, G_DBUS_SIGNAL_FLAGS_NONE, on_session_closed, NULL, NULL);
@@ -2850,6 +2841,10 @@ void lede_linux_input_data_dir(const char *path) {
 
 /* Wayland: finds out who can tell about the key, and listens if the person said yes before. Does not wait. */
 int32_t lede_linux_desktop_keys_start(void *rust_ctx) {
+    /* All of WebKitGTK first, while there is no second thread. Inside the loader, libsoup waits for the lock of GModule; GIO, which
+       takes its modules in on the thread of the bus, has that lock and waits for the loader. The app then stood still for ever,
+       without a window: in 2 of 350 cold starts, and in 5 of 5 with one library of libsoup made to load 1 s longer. */
+    lede_linux_symbol("gtk_init_check");
     atomic_store(&g_bus.rust, rust_ctx);
     return bus_start() ? LEDE_OK : LEDE_ERR_UNSUPPORTED;
 }
@@ -2902,31 +2897,34 @@ int32_t lede_linux_desktop_key_setup(unsigned long parent) {
     return atomic_load(&g_bus.keys) == LEDE_KEYS_NONE ? LEDE_ERR_UNSUPPORTED : ask_job(key_setup_job, parent);
 }
 
-static void key_remove_job(BusJob *j) {
-    (void)j;
-    gnome_remove();
-    if (g_bus.kde) kde_remove();
-    if (g_bus.key_session[0]) {
-        char session[200];
-        snprintf(session, sizeof session, "%s", g_bus.key_session);
-        g_bus.key_session[0] = 0;
-        portal_session_close(session);
-        set_keys(LEDE_KEYS_DESKTOP_SETUP, "");
-    }
-    note_remove(KEY_NOTE);
-}
-
 /* LEDE_PERM_*: may this app press Ctrl+V in others? Asks nobody. */
 int32_t lede_linux_paste_permission(void) { return atomic_load(&g_bus.paste); }
 
 int32_t lede_linux_paste_ask(unsigned long parent) { return ask_job(paste_ask_job, parent); }
 
-/* Takes back what the setup did. */
+/* Takes back what the setup did in GNOME and Plasma 5, for a process of its own. Looks there itself: the start of the bus thread would
+ * take KWin's news of the app in front away from the running app. Also from ssh, where nothing names the desktop.
+ * LEDE_ERR_DEVICE_UNAVAIL: there is no key of ours. LEDE_ERR_UNSUPPORTED: could not look. LEDE_ERR_IO: it is still there. */
 int32_t lede_linux_desktop_key_remove(void) {
-    if (!bus_start()) return LEDE_ERR_UNSUPPORTED;
-    BusJob j = {.run = key_remove_job};
-    bus_do(&j);
-    return LEDE_OK;
+    GDBusConnection *bus = gio_ready() ? bus_open() : NULL;
+    if (!bus) return LEDE_ERR_UNSUPPORTED;
+    const char *desktop = getenv("XDG_CURRENT_DESKTOP");
+    bool looked = false, gone = false, stays = false;
+    if (gnome_there()) {
+        char path[256];
+        g_bus.list = g.g_settings_new(MEDIA_KEYS);
+        looked = desktop && strstr(desktop, "GNOME");
+        for (int i = 0; i < 9 && (stays = gnome_find(path, sizeof path)); i++) gnome_remove(path), gone = true; /* one made by hand too */
+    }
+    /* Only when it runs: a call would start it in GNOME */
+    GVariant *r = bus_call(bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", g.g_variant_new("(s)", KDE), BUS_CALL_MS);
+    gboolean runs = FALSE, had = FALSE;
+    if (r) g.g_variant_get(r, "(b)", &runs), g.g_variant_unref(r);
+    r = runs ? bus_call(bus, KDE, KDE_PATH, KDE_FACE, "unregister", g.g_variant_new("(ss)", "bloodhush", "dictate"), BUS_CALL_MS) : NULL;
+    if (r && g.g_variant_is_of_type(r, VT("(b)"))) g.g_variant_get(r, "(b)", &had), looked = true;
+    if (r) g.g_variant_unref(r);
+    g.g_dbus_connection_close_sync(bus, NULL, NULL);
+    return stays ? LEDE_ERR_IO : gone || had ? LEDE_OK : looked ? LEDE_ERR_DEVICE_UNAVAIL : LEDE_ERR_UNSUPPORTED;
 }
 
 /* ------------------------------------------------------------------------------------------------ paste */

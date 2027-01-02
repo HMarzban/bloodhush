@@ -250,7 +250,7 @@ unsafe extern "C" {
     fn getsockopt(fd: RawFd, level: i32, name: i32, value: *mut c_void, len: *mut u32) -> i32;
 }
 
-fn uid() -> u32 {
+pub(super) fn uid() -> u32 {
     unsafe { getuid() }
 }
 

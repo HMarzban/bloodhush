@@ -10,6 +10,7 @@ pub enum CliMode {
     /// Starts or stops a dictation in the running app; starts the app when there is none.
     Toggle { ui_dir: Option<str> }
     Quit
+    RemoveKey
     SelfTest
     Doctor { format: DoctorFormat }
     Version
@@ -72,6 +73,7 @@ pub fn parse_args(args: [str]) -> CliMode {
     let want_ui_server = false
     let want_toggle = false
     let want_quit = false
+    let want_remove_key = false
     let has_non_doctor_opt = false
     let download_target: Option<str> = .None
     let transcribe_wav: Option<str> = .None
@@ -89,6 +91,7 @@ pub fn parse_args(args: [str]) -> CliMode {
             "--ui-server" => { want_ui_server = true; i += 1u64 }
             "--toggle" => { want_toggle = true; has_non_doctor_opt = true; i += 1u64 }
             "--quit" => { want_quit = true; has_non_doctor_opt = true; i += 1u64 }
+            "--remove-key" => { want_remove_key = true; has_non_doctor_opt = true; i += 1u64 }
             "--ui-dir" => {
                 if i + 1u64 >= args.len {
                     return CliMode.Invalid { message: "--ui-dir requires a path" }
@@ -241,12 +244,13 @@ pub fn parse_args(args: [str]) -> CliMode {
     }
     if want_toggle { return CliMode.Toggle { ui_dir } }
     if want_quit { return CliMode.Quit }
+    if want_remove_key { return CliMode.RemoveKey }
     CliMode.Desktop { ui_dir }
 }
 
-/// `--toggle` and `--quit` are for desktops whose own shortcut starts the dictation. The Mac app has its key.
+/// `--toggle`, `--quit` and `--remove-key` are for desktops whose own shortcut starts the dictation. The Mac app has its key.
 pub fn usage_text(on_mac: bool) -> str {
-    let commands = if on_mac { "" } else { "  bloodhush --toggle                                 Start or stop a dictation in the running app (for a shortcut of your desktop)\n  bloodhush --quit                                   Quit the running app\n" }
+    let commands = if on_mac { "" } else { "  bloodhush --toggle                                 Start or stop a dictation in the running app (for a shortcut of your desktop)\n  bloodhush --quit                                   Quit the running app\n  bloodhush --remove-key                             Linux: take the key for dictation out of GNOME or Plasma, before you remove the app\n" }
     "Bloodhush ${LEDE_VERSION} — Say it out loud. It stays here.\n\nUsage:\n  bloodhush [--ui-dir <dir>]                         Open the app, or bring the running one to the front\n${commands}  bloodhush --self-test                              Verify TinyASR v10 + shim + LedeController snapshot\n  bloodhush --doctor [--json | --plain]              Read-only zero-PII host, permission, store & model diagnostics (exit 0/1/2)\n  bloodhush --download-model <pack-id|all-core> [--model-dir <dir>]\n                                                Download (OS TLS), verify SHA-256 & gunzip TinyASR pack(s)\n  bloodhush --transcribe <file> [--lang en|auto] [--model-dir <dir>] [--profile raw|code|chat|email|terminal|meetings] [--format txt|md|srt|vtt|json]\n                    [--beam 1-4] [--threads 0=auto] [--low-cpu] [--no-para] [--context \"a,b\"] [--context-score 1.3]\n                                                Writes a recording down, without the internet. WAV everywhere, on macOS also MP3, M4A, AAC and FLAC. Languages, TinyLID and TinyPAR as in the app\n  bloodhush --ui-server [--port 0] [--ui-dir ./ui]   Serve the pages on localhost, for development\n  bloodhush --version | --help\n"
 }
 
@@ -1015,6 +1019,17 @@ priv fn run_quit() -> u8 needs { std.sys.Stdio, host_ffi.LiveShimCtrl } {
     0u8
 }
 
+/// `--remove-key`, before the app is removed: a package must not change the settings of a person, and GNOME keeps the key.
+pub fn remove_key_answer(rc: i32) -> (str, u8) {
+    match rc {
+        host_ffi.LEDE_OK => ("the key is taken out of the keyboard settings", 0u8)
+        host_ffi.LEDE_ERR_DEVICE_UNAVAIL => ("found no key of Bloodhush in GNOME or Plasma 5", 0u8)
+        host_ffi.LEDE_ERR_PERMISSION_DENIED => ("this desktop keeps the key itself. Delete it in its keyboard settings", 1u8)
+        host_ffi.LEDE_ERR_UNSUPPORTED => ("could not look for the key. Run this in a terminal on your desktop, GNOME or Plasma 5, and without sudo", 1u8)
+        _ => ("could not take the key out. Delete it in the keyboard settings of your desktop", 1u8)
+    }
+}
+
 pub fn main() -> u8 {
     provide {
         std.sys.Host,
@@ -1051,6 +1066,11 @@ pub fn main() -> u8 {
             CliMode.Desktop { ui_dir } => run_desktop(ui_dir, host_ffi.LEDE_TRAY_CMD_OPEN_STUDIO)
             CliMode.Toggle { ui_dir } => run_toggle(ui_dir)
             CliMode.Quit => run_quit()
+            CliMode.RemoveKey => {
+                let (text, code) = remove_key_answer(host_ffi.HostRaw.shim_key_remove())
+                write_line("bloodhush: $text")
+                code
+            }
             CliMode.Invalid { message } => {
                 std.sys.Stdio.eprintln("bloodhush: $message")
                 2u8

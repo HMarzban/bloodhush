@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # The .tar.gz: install for one user, update from 1.0.1, start on its data, remove. Needs no desktop. About 10 s.
 #   bash tests/linux/install.sh out/bloodhush-linux-x86_64.tar.gz [the tarball of 1.0.1]
-# Needs: desktop-file-utils python3
+# Needs: desktop-file-utils python3 python3-gi dbus-daemon
 set -u
-for c in desktop-file-validate python3; do
-  command -v $c > /dev/null || { echo "no $c: this test needs desktop-file-utils and python3"; exit 2; }
+for c in desktop-file-validate python3 dbus-run-session; do
+  command -v $c > /dev/null || { echo "no $c: this test needs desktop-file-utils, python3 and dbus-daemon"; exit 2; }
 done
+python3 -c 'from gi.repository import Gio' || { echo "this test needs python3-gi"; exit 2; }
 tarball=$(realpath "$1")
 old=${2:+$(realpath "$2")}
 dir=$(mktemp -d)
@@ -13,7 +14,7 @@ running=
 trap '[ -z "$running" ] || kill "$running" 2>/dev/null; rm -rf "$dir"' EXIT
 failed=0
 export HOME="$dir/my home" XDG_RUNTIME_DIR="$dir/run"
-unset XDG_DATA_HOME XDG_CACHE_HOME XDG_CONFIG_HOME DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
+unset XDG_DATA_HOME XDG_CACHE_HOME XDG_CONFIG_HOME XDG_CURRENT_DESKTOP KDE_SESSION_VERSION DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
 mkdir -p "$HOME" "$dir/new"; mkdir -m 700 "$dir/run"
 share="$HOME/.local/share"
 own="$share/app.bloodhush.desktop"
@@ -128,12 +129,68 @@ keep
 mkdir -p "$HOME/.config/autostart"; touch "$HOME/.config/autostart/app.bloodhush.desktop.desktop"
 cache="$HOME/.cache/app.bloodhush.desktop"
 mkdir -p "$cache/downloads" "$cache/uploads/run-1"; echo 1 > "$cache/downloads/half.tzf"; echo sound > "$cache/uploads/run-1/a.wav"
-export GSETTINGS_BACKEND=keyfile # the settings of this HOME, without a session
+export GSETTINGS_BACKEND=keyfile GIO_USE_VFS=local # the settings of this HOME, without a session, and no gvfsd that outlives the test
 keys=org.gnome.settings-daemon.plugins.media-keys; at=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings
 has_gnome=$(gsettings list-keys $keys 2>/dev/null | grep -x custom-keybindings)
 if [ -n "$has_gnome" ]; then
-  gsettings set $keys custom-keybindings "['$at/custom0/', '$at/bloodhush/']"
-  gsettings set $keys.custom-keybinding:$at/bloodhush/ command "\"'$app' --toggle\""
+  set_key() {
+    gsettings set $keys custom-keybindings "['$at/custom0/', '$at/bloodhush/']"
+    gsettings set $keys.custom-keybinding:$at/bloodhush/ command "\"'$app' --toggle\""
+  }
+  ours() { gsettings get $keys custom-keybindings | grep -q bloodhush; }
+  remove_key() { said=$("$@" "$app" --remove-key 2>&1); rc=$?; } # "$@": where it runs
+  set_key
+  remove_key env XDG_CURRENT_DESKTOP=GNOME dbus-run-session --
+  check "--remove-key takes the key out of GNOME" says "taken out" "$said"
+  check "and no other" test "$(gsettings get $keys custom-keybindings)" = "['$at/custom0/']"
+  remove_key env XDG_CURRENT_DESKTOP=GNOME dbus-run-session --
+  check "a second time there is none" eval 'says "found no key" "$said" && [ "$rc" = 0 ]'
+  set_key
+  gsettings set $keys custom-keybindings "['$at/custom0/', '$at/custom1/', '$at/bloodhush/']"
+  gsettings set $keys.custom-keybinding:$at/custom1/ command "bloodhush --toggle" # by hand, as the guide says
+  remove_key env XDG_CURRENT_DESKTOP=GNOME dbus-run-session --
+  check "a key made by hand goes too" test "$(gsettings get $keys custom-keybindings)" = "['$at/custom0/']"
+  # Who could not look must not say that there is none: the person removes the app, and the dead key stays
+  set_key
+  remove_key env
+  check "without the bus of the desktop it says that it could not look" eval 'says "could not look" "$said" && [ "$rc" = 1 ] && ours' || echo "$said"
+  if [ "$(id -u)" != 0 ] && sudo -n true 2>/dev/null; then
+    remove_key sudo -n XDG_CURRENT_DESKTOP=GNOME dbus-run-session --
+    check "nor does it look at the settings of root" eval 'says "without sudo" "$said" && [ "$rc" = 1 ]' || echo "$said"
+  fi
+  remove_key dbus-run-session --
+  check "from ssh, where nothing names the desktop, it finds the key" eval 'says "taken out" "$said" && ! ours' || echo "$said"
+  remove_key dbus-run-session --
+  check "and when it finds none there, it does not promise" eval 'says "could not look" "$said" && [ "$rc" = 1 ]' || echo "$said"
+  # GNOME 48, Plasma 6: the desktop has the key, and the app knows it only from this note
+  echo portal > "$own/desktop-key"
+  remove_key env XDG_CURRENT_DESKTOP=GNOME dbus-run-session --
+  check "a key that the desktop keeps is not forgotten" eval 'says "Delete it" "$said" && [ "$rc" = 1 ] && [ -s "$own/desktop-key" ]' || echo "$said"
+  rm -f "$own/desktop-key"
+  # Plasma 5, a stand-in of its two services: the key goes, and KWin goes on telling the running app which window is in front
+  cat > "$dir/plasma.py" <<'PY'
+import subprocess, sys
+from gi.repository import Gio, GLib
+bus, loop, xml = Gio.bus_get_sync(Gio.BusType.SESSION), GLib.MainLoop(), "<node><interface name='%s'>%s</interface></node>"
+def called(c, who, path, face, method, args, call):
+    print(method, *args.unpack(), flush=True)
+    call.return_value({"unregister": GLib.Variant("(b)", (True,)), "allMainComponents": GLib.Variant("(aas)", ([],)),
+                       "loadScript": GLib.Variant("(i)", (1,)), "unloadScript": GLib.Variant("(b)", (True,))}.get(method))
+def offer(name, path, face, methods):
+    bus.register_object(path, Gio.DBusNodeInfo.new_for_xml(xml % (face, methods)).interfaces[0], called, None, None)
+    bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName", GLib.Variant("(su)", (name, 0)), None, 0, -1, None)
+way = lambda name, takes, gives: f"<method name='{name}'>" + "".join(f"<arg type='{t}' direction='in'/>" for t in takes) + f"<arg type='{gives}' direction='out'/></method>"
+offer("org.kde.kglobalaccel", "/kglobalaccel", "org.kde.KGlobalAccel", way("unregister", "ss", "b") + way("allMainComponents", "", "aas"))
+offer("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", way("loadScript", "ss", "i") + way("unloadScript", "s", "b") + "<method name='start'/>")
+app = Gio.Subprocess.new(sys.argv[1:], 0)
+app.wait_async(None, lambda *a: loop.quit())
+loop.run(); sys.exit(app.get_exit_status())
+PY
+  echo kde > "$own/desktop-key"
+  remove_key env XDG_CURRENT_DESKTOP=KDE KDE_SESSION_VERSION=5 dbus-run-session -- python3 "$dir/plasma.py"
+  check "it takes the key out of Plasma 5" eval 'says "taken out" "$said" && says "unregister bloodhush dictate" "$said" && [ ! -e "$own/desktop-key" ]' || echo "$said"
+  check "and leaves KWin alone" not says "Script" "$said" || echo "$said"
+  set_key
 fi
 said=$(bash "$share/bloodhush/install.sh" --uninstall 2>&1); rc=$?
 check "it removes itself" test "$rc" = 0 || echo "$said"
