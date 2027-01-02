@@ -251,9 +251,10 @@ export function wireWordChips(root) {
   });
 }
 
-/** The language that is written now; in a finished text all of them. Empty until the first one is found. */
+/** The language that is written now; in a finished text all of them. Empty until the first one is found, if none was chosen. */
 export function shownLangs(d) {
-  return d.phase === "committed" ? langsOf({ parts: d.parts, lang: d.detectedLang }) : langsOf({ lang: d.detectedLang });
+  const lang = d.detectedLang || (d.activeLangSetting === "auto" ? null : d.activeLangSetting);
+  return langsOf({ parts: d.phase === "committed" ? d.parts : null, lang });
 }
 
 export function lidPill(dictation) {

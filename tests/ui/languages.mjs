@@ -16,6 +16,7 @@ async function open(path, more = {}) {
   page.setDefaultTimeout(8000);
   page.on("pageerror", (e) => check("no error in the page", false, e.message));
   const state = snapshot({ platform: "macos", history: [mixed, old], ui: { preset: "caption-bar", theme: "dark", uiDirection: "ltr", earconsEnabled: false, hudShowLivePreview: true, ...more.ui } });
+  if (more.dictation) state.dictation = more.dictation;
   await page.exposeBinding("toApp", (_, json) => {
     const { id, method, params } = JSON.parse(json);
     calls.push({ method, params });
@@ -49,6 +50,10 @@ await Promise.all(["glass-pill", "notch-island", "kinetic-orb", "caption-bar", "
     const a = [...range.getClientRects()].at(start ? 0 : -1); const b = el.getBoundingClientRect();
     return a.bottom <= b.bottom + 1 && a.top >= b.top - 1 && a.right > b.left && a.left < b.right;
   }, [words, start]);
+  const chosen = await open("/hud.html", { ui: { preset }, dictation: { activeLangSetting: "es" } });
+  await chosen.begin("s1");
+  check(`${preset}: a language that was chosen is named from the start`, await chosen.see(chip) === "ES", await chosen.see(chip));
+
   await page.begin("s1");
   check(`${preset}: no language is named before one is heard`, await page.see(chip) === "Auto", await page.see(chip));
   await page.hear("en");
