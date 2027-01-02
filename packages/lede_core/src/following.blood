@@ -226,7 +226,7 @@ pub fn finish_parts(
         for w in parts[i].words { out.words.push(w.clone()) }
         if raw == "" { continue }
         append_text(mut out.raw, raw)
-        let cleaned = core_context.post_process(raw, if i + 1u64 == n { prof } else { inner }, terms, snippets)
+        let cleaned = core_context.post_process(raw, core_context.profile_for_language(if i + 1u64 == n { prof } else { inner }, parts[i].lang), terms, snippets)
         if cleaned != "" { append_text(mut out.cleaned, cleaned) }
         let part = text_part(parts[i].lang, cleaned)
         part.raw = raw

@@ -24,6 +24,18 @@ const HOLE: usize = 38;
 /// if speech is still left out, 0.5 s.
 const LEADS: [usize; 2] = [25, 12];
 
+/// Frames with a sound in them (0.2 s) that a recording needs to have speech in it: the shortest
+/// word measured, "up", has 9.
+const SOUNDING: usize = 5;
+/// Peaks up to this (-80 dBFS) are not a sound: the microphone is off or muted, or a noise gate is shut.
+const FAINT: f32 = 1e-4;
+
+/// Whether `x` has enough sound in it to hold a word. On a click in digital silence, such as the app's own start sound
+/// coming back through a muted room, the model writes a sentence nobody said ("What do you want?").
+pub(crate) fn sounds(x: &[f32]) -> bool {
+    x.chunks(FR as usize).filter(|f| f.iter().any(|v| v.abs() > FAINT)).nth(SOUNDING - 1).is_some()
+}
+
 /// Whole frames of digital silence before the first sound of `x`: the quiet `compress` adds, or a recording's own.
 fn quiet_frames(x: &[f32]) -> usize {
     x.iter().position(|&v| v != 0.0).map_or(0, |i| i / FR as usize)
@@ -118,6 +130,19 @@ mod tests {
 
     fn at(frames: &[u32]) -> Vec<Token> {
         frames.iter().map(|&frame| Token { id: 1, frame, logp: 0.0 }).collect()
+    }
+
+    #[test]
+    fn a_click_in_silence_is_not_speech() {
+        let f = FR as usize;
+        let mut x = vec![0.0; 40 * f];
+        assert!(!sounds(&x));
+        x[10 * f..14 * f].fill(0.3);
+        assert!(!sounds(&x));
+        x[30 * f] = -0.3; // sounds apart from each other count together
+        assert!(sounds(&x));
+        assert!(!sounds(&vec![FAINT; 40 * f]));
+        assert!(sounds(&vec![0.001; 5 * f])); // a quiet microphone is heard
     }
 
     #[test]

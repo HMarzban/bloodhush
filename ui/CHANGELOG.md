@@ -26,7 +26,7 @@
 
 - Captions show the newest two lines while someone speaks.
 
-## [Unreleased]
+## [1.1.1] - 2027-01-02
 
 ### Added
 

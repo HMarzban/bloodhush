@@ -103,6 +103,17 @@ test "Smart shortcut -> active-app Code profile -> transcribe -> cleanup -> inje
             if m.contains("\"method\":\"dictation.final\"") { saw_final = true }
         }
         assert saw_spectrum && saw_final
+
+        // The next one is German: "um" and "er" are words there
+        FakeAsrCtrl.set_next_step(AsrStepResult { stable_text: "er kommt", interim_text: "", detected_lang: .Some("de") })
+        FakeAsrCtrl.set_next_final_text("er kommt um acht")
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "AltRight", timestamp_ms: 9000u64 })
+        FakeHostCtrl.push_pcm_samples([0.1f32, -0.2f32, 0.3f32, -0.1f32])
+        ctrl.tick(9000u64)
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: false, key_code: "AltRight", timestamp_ms: 9500u64 })
+        ctrl.tick(9500u64)
+        let both = FakeHostCtrl.injected_texts()
+        assert both[both.len() - 1u64].contains("Er kommt um acht")
     }
 }
 

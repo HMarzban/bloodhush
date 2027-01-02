@@ -27,6 +27,10 @@ test "Post-processor removes fillers safely without corrupting real words" {
         [],
     )
     assert cleaned == "Hello, bring an umbrella for the human error"
+    // The same small words are words of their own in other languages
+    let de = post_process("er kommt um 8 Uhr", profile_for_language(chat, "de"), [], [])
+    assert de == "Er kommt um 8 Uhr"
+    assert post_process("um hello", profile_for_language(chat, "en"), [], []) == "Hello"
 }
 
 test "Post-processor handles self-correction, spoken commands, dictionary, and snippets" {

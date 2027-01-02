@@ -244,6 +244,15 @@ test "stretches are cleaned one by one, and a full stop is left out only at the 
     assert text.words.len() == 4u64
 }
 
+test "only English loses its um: each stretch is cleaned by the rules of its own language" {
+    let prof = core_protocol.ContextProfile { id: "chat", name: "Chat", icon: "", badge_label: "", cleanup: core_protocol.CleanupOptions { remove_fillers: true } }
+    let parts: Vec<SpokenPart> = [
+        SpokenPart { lang: "en", words: [said("um", 0u64), said("Hello.", 300u64)] },
+        SpokenPart { lang: "de", words: [said("Er", 900u64), said("kommt", 1_000u64), said("um", 1_200u64), said("acht.", 1_400u64)] },
+    ]
+    assert finish_parts(move parts, prof, [], []).cleaned == "Hello. Er kommt um acht."
+}
+
 priv fn loaded_ids() -> str needs { AsrEngine } {
     let out = ""
     for m in AsrEngine.inspect_loaded_models() { out = "$out ${m.pack_id}" }

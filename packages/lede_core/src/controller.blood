@@ -2480,12 +2480,7 @@ priv fn stop_dictation_internal(
     }
 
     let prof = resolve_effective_profile(ctrl)
-    let cleaned = core_context.post_process(
-        raw_text,
-        prof,
-        ctrl.store.settings.dictionary.view_of(),
-        ctrl.store.settings.snippets.view_of(),
-    )
+    let cleaned = ""
     let parts: Vec<core_protocol.TextPart> = []
     if spoken.written.len() > 0u64 {
         let all = spoken.written
@@ -2504,6 +2499,15 @@ priv fn stop_dictation_internal(
         } else {
             "en"
         }
+    }
+    // A text in several languages is cleaned by now, each part by the rules of its language
+    if parts.len() == 0u64 {
+        cleaned = core_context.post_process(
+            raw_text,
+            core_context.profile_for_language(prof, lang),
+            ctrl.store.settings.dictionary.view_of(),
+            ctrl.store.settings.snippets.view_of(),
+        )
     }
     let rtl = core_models.is_rtl_language(lang)
 

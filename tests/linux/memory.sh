@@ -15,7 +15,7 @@ if [ -z "${MEMORY_DIR:-}" ]; then
   exit "$rc"
 fi
 dir=$MEMORY_DIR
-app=$(realpath "$1"); models=$(realpath "$2"); count=${3:-60}
+app=$(realpath -s "$(command -v "$1")"); models=$(realpath "$2"); count=${3:-60}
 here=$(realpath "$(dirname "$0")")
 helpers=()
 finish() { pkill -9 -P $$ -x bloodhush; for p in "${helpers[@]}"; do kill "$p"; done; wait; }
@@ -26,6 +26,9 @@ within() { local end=$((SECONDS + $1)); shift; until "$@"; do [ "$SECONDS" -lt "
 Xvfb -displayfd 3 -screen 0 1280x900x24 -nolisten tcp 3> "$dir/display" & helpers+=($!)
 within 10 test -s "$dir/display"; DISPLAY=":$(cat "$dir/display")"; export DISPLAY
 openbox > /dev/null & helpers+=($!)
+# A window that asks to be shown while openbox is still starting is never shown: wait until it answers for one
+xev -name probe > /dev/null & probe=$!
+within 10 eval 'xprop -name probe WM_STATE | grep -q Normal'; kill "$probe"
 for s in pipewire wireplumber pipewire-pulse; do "$s" > /dev/null & helpers+=($!); done
 within 10 pactl info > "$dir/sound"
 pactl load-module module-null-sink sink_name=voice > /dev/null

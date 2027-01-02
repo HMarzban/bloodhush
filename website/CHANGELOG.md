@@ -1,9 +1,11 @@
 # Changelog: website
 
-## [Unreleased]
+## [1.1.1] - 2027-01-02
 
 ### Changed
 - The speech engine in the page is the one of the app again: a word said alone is written.
+- "Tested, and not yet" speaks about 1.1.1: 259 tests that pass on a Mac, and a new known fault, two languages in one dictation.
+- The size of the download and the lines of code are those of 1.1.1.
 
 ## [1.1.0] - 2027-01-02
 

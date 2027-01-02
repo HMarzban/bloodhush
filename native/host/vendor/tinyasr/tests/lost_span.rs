@@ -1,5 +1,6 @@
 // Added by the Bloodhush authors, 2026. See NOTICE.
-//! No span of speech may go missing (see `src/hear.rs`), nor a command of one word, checked with the real recognizer.
+//! No span of speech may go missing (see `src/hear.rs`), nor a command of one word, nor may a click in
+//! silence become words, checked with the real recognizer.
 //!
 //! Needs macOS (`say`, `afconvert` make the clips) and the models: set `TINYASR_TEST_MODELS` to a folder with
 //! `en-ru-uk.tzf` and `silero_vad.onnx`. Without them it says so and passes; the rules themselves are tested in
@@ -103,5 +104,24 @@ fn one_word_alone_is_written() {
             assert!(!file(&m, &pcm, beam).is_empty(), "{word}, file, beam {beam}");
             assert!(!live(&m, &pcm, beam).is_empty(), "{word}, live, beam {beam}");
         }
+    }
+}
+
+/// The app's own start sound (`synth_earcon_pcm` in the host: 58 ms, rising from 523 to 659 Hz) in a muted room. It
+/// became "What do you want?" and "What is the best?".
+#[test]
+fn a_click_in_silence_writes_nothing() {
+    let Some(m) = models() else { return };
+    let n = 928;
+    let edge = |i: usize, fade: f64| if (i as f64) < fade { 0.5 - 0.5 * (std::f64::consts::PI * i as f64 / fade).cos() } else { 1.0 };
+    for (lead, gain, len) in [(460, 1.0, 20800), (460, 0.35, 24000), (690, 0.7, 24000), (1840, 1.0, 16000), (2300, 0.5, 16000)] {
+        let mut pcm = vec![0.0f32; len];
+        let mut phase = 0.0f64;
+        for i in 0..n {
+            let wave = (phase.sin() + 0.12 * (2.0 * phase).sin()) / 1.12;
+            pcm[lead + i] = (wave * 0.42 * edge(i, 80.0) * edge(n - 1 - i, 128.0)) as f32 * gain;
+            phase += std::f64::consts::TAU * (523.25 + 136.0 * i as f64 / (n - 1) as f64) / 16000.0;
+        }
+        assert_eq!(live(&m, &pcm, tinyasr::DEFAULT_BEAM), "", "lead {lead}, gain {gain}");
     }
 }

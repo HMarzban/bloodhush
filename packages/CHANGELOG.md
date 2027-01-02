@@ -24,7 +24,7 @@
 - `AsrEngine.recording_*` replaces `file_*`, `detect_wav_language` and `transcribe_wav_file`. The command line uses the same `RecordingRun` as the app.
 - `AsrEngine.hear_language` replaces `detect_language`, `detect_language_detailed` and `lid_speech_samples`: one pass of the model instead of up to three.
 
-## [Unreleased]
+## [1.1.1] - 2027-01-02
 
 ### Added
 
@@ -36,6 +36,7 @@
 - `lede_core`: `profile.switcher` goes through the profiles and back to the automatic choice, which lasts until the app closes.
 - `core_shortcuts`: Cancel and Commit & Return take Esc, Enter and function keys, and end a recording with the key that was chosen. A stored key that does not fit goes back to the default.
 - `lede_core`: a term of the vocabulary is spelled as typed, also when the recognizer wrote it by itself.
+- `core_context`: `profile_for_language` keeps the English fillers away from texts in other languages.
 - `lede_core`: the host plays the sounds on Linux too (`nativeEarcons`). Switching Sound Effects on plays one. The tray says the text of an error.
 
 ## [1.1.0] - 2027-01-02

@@ -15,7 +15,7 @@ Hold a key, speak, and let go. Bloodhush transcribes the speech on your own comp
 
 ## Status
 
-The current version is 1.1.0, from 2 January 2027. Bloodhush has been public since 31 December 2026, so expect rough edges.
+The current version is 1.1.1, from 2 January 2027. Bloodhush has been public since 31 December 2026, so expect rough edges.
 
 | Platform | Support | What works | Start here |
 | --- | --- | --- | --- |
@@ -41,7 +41,7 @@ The current version is 1.1.0, from 2 January 2027. Bloodhush has been public sin
 **Text**
 
 - Six profiles set the cleanup: code, terminal, chat, mail, meetings, and word for word. Bloodhush picks one from the app in front. With the meetings profile, the text stays in Bloodhush and is not pasted.
-- Cleanup removes filler words and applies spoken corrections such as "scratch that".
+- Cleanup removes English filler words and applies spoken corrections such as "scratch that".
 - A dictionary replaces words, snippets insert saved text, and context terms tell the engine which names to expect.
 - Local Rewrite, off by default, sends the text to a language model on your own machine.
 
@@ -188,6 +188,7 @@ make run          # open the app
 - The macOS build is not notarized. After every update, macOS blocks the first start and drops the permissions.
 - Nobody has tried the Linux and Windows apps on a physical computer yet. Please [report](https://github.com/HMarzban/bloodhush/issues) what you see.
 - On Linux and Windows, recordings must be WAV.
+- Bloodhush finds the language once, at the start of a dictation or a file. What is said in another language after that comes out wrong.
 - The Windows files are not signed.
 - When a history or settings file is damaged, the app keeps what it can read but does not tell you.
 

@@ -68,7 +68,7 @@
   });
 
   /* ================= figures. every number is in docs/benchmarks/results.json, tools/check.mjs compares them ================= */
-  const MB = (n) => (n / 1e6).toFixed(2) + " MB", APP = 2258192, VAD = 1936861, MORE = 3877996 + 714826;
+  const MB = (n) => (n / 1e6).toFixed(2) + " MB", APP = 2273800, VAD = 1936861, MORE = 3877996 + 714826;
   const mine = () => { const k = Tongue.pack(Tongue.byHand ? Tongue.now.id : Tongue.wants.find((w) => Tongue.pack(w)) || "en") || Tongue.pack("en"), names = [...new Set(k[2].map((l) => LANGS.names[l][0].replace(/ \(.*/, "")))]; return { bytes: k[1], said: names.length > 3 ? names.slice(0, 2).join(", ") + " +" + (names.length - 2) : names.join(", ") }; };
   const FIG = {
     speed: () => ({ axis: ["speech", "hatched is speech, red is writing", ""], rows: [["59.5 seconds", 0.8196 / 59.53, "0.82 s"], ["28.2 seconds", 0.403 / 28.24, "0.40 s", 28.24 / 59.53], ["5.4 seconds", 0.159 / 5.38, "0.16 s", 5.38 / 59.53]] }),

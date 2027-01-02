@@ -17,7 +17,7 @@
 <meta name="twitter:card" content="summary_large_image">
 <script type="application/ld+json">
 {"@context":"https://schema.org","@graph":[
-{"@type":"SoftwareApplication","@id":"https://hmarzban.github.io/bloodhush/#app","name":"Bloodhush","url":"https://hmarzban.github.io/bloodhush/","description":"A free dictation app for Mac, Linux and Windows, written in Blood. Hold a key, speak, and the text lands at your cursor. It hears with TinyASR, the open speech model Telegram published, on your own computer. Days old, hardly tried by people yet. The Linux and Windows apps are new in 1.1.0 and were tried in virtual machines only. Not made or endorsed by Telegram, the authors of TinyASR or the Blood team.","applicationCategory":"UtilitiesApplication","applicationSubCategory":"Dictation, speech to text","operatingSystem":"macOS 15 or later, Linux (Ubuntu 22.04, Debian 12 or newer), Windows 11","processorRequirements":"Apple silicon on a Mac, x86_64 on Linux and Windows","softwareVersion":"1.1.0","datePublished":"2026-12-31","fileSize":"2.3 MB","storageRequirements":"30 to 40 MB for each language pack","downloadUrl":["https://github.com/HMarzban/bloodhush/releases/latest/download/Bloodhush-macos-arm64.dmg","https://github.com/HMarzban/bloodhush/releases/latest/download/bloodhush-linux-x86_64.deb","https://github.com/HMarzban/bloodhush/releases/latest/download/bloodhush-windows-x86_64-setup.exe"],"releaseNotes":"https://github.com/HMarzban/bloodhush/blob/main/CHANGELOG.md","image":"https://hmarzban.github.io/bloodhush/press.png","license":"https://www.apache.org/licenses/LICENSE-2.0","isAccessibleForFree":true,"offers":{"@type":"Offer","price":0,"priceCurrency":"USD"},"permissions":"Microphone. On a Mac also Input Monitoring and Accessibility","featureList":["75 languages in 38 packs","works without internet once a language is fetched","writes differently in a code editor, a terminal, a chat and a mail","no account and no telemetry"],"sameAs":"https://github.com/HMarzban/bloodhush"},
+{"@type":"SoftwareApplication","@id":"https://hmarzban.github.io/bloodhush/#app","name":"Bloodhush","url":"https://hmarzban.github.io/bloodhush/","description":"A free dictation app for Mac, Linux and Windows, written in Blood. Hold a key, speak, and the text lands at your cursor. It hears with TinyASR, the open speech model Telegram published, on your own computer. Days old, hardly tried by people yet. The Linux and Windows apps are new in 1.1.0 and were tried in virtual machines only. Not made or endorsed by Telegram, the authors of TinyASR or the Blood team.","applicationCategory":"UtilitiesApplication","applicationSubCategory":"Dictation, speech to text","operatingSystem":"macOS 15 or later, Linux (Ubuntu 22.04, Debian 12 or newer), Windows 11","processorRequirements":"Apple silicon on a Mac, x86_64 on Linux and Windows","softwareVersion":"1.1.1","datePublished":"2026-12-31","fileSize":"2.3 MB","storageRequirements":"30 to 40 MB for each language pack","downloadUrl":["https://github.com/HMarzban/bloodhush/releases/latest/download/Bloodhush-macos-arm64.dmg","https://github.com/HMarzban/bloodhush/releases/latest/download/bloodhush-linux-x86_64.deb","https://github.com/HMarzban/bloodhush/releases/latest/download/bloodhush-windows-x86_64-setup.exe"],"releaseNotes":"https://github.com/HMarzban/bloodhush/blob/main/CHANGELOG.md","image":"https://hmarzban.github.io/bloodhush/press.png","license":"https://www.apache.org/licenses/LICENSE-2.0","isAccessibleForFree":true,"offers":{"@type":"Offer","price":0,"priceCurrency":"USD"},"permissions":"Microphone. On a Mac also Input Monitoring and Accessibility","featureList":["75 languages in 38 packs","works without internet once a language is fetched","writes differently in a code editor, a terminal, a chat and a mail","no account and no telemetry"],"sameAs":"https://github.com/HMarzban/bloodhush"},
 {"@type":"SoftwareSourceCode","@id":"https://github.com/HMarzban/bloodhush#code","name":"Bloodhush source code","codeRepository":"https://github.com/HMarzban/bloodhush","programmingLanguage":[{"@type":"ComputerLanguage","name":"Blood","url":"https://blood-lang.org/"},"Rust","C","Objective-C","JavaScript"],"license":"https://www.apache.org/licenses/LICENSE-2.0","targetProduct":{"@id":"https://hmarzban.github.io/bloodhush/#app"}},
 {"@type":"WebSite","@id":"https://hmarzban.github.io/bloodhush/#site","name":"Bloodhush","url":"https://hmarzban.github.io/bloodhush/","inLanguage":"en","about":{"@id":"https://hmarzban.github.io/bloodhush/#app"}}
 ]}</script>
@@ -83,7 +83,7 @@ h3[data-still]{margin:var(--g3) 0 -10px;font:inherit;color:var(--white)}
         <p>it hears with <a class="stamp" href="https://github.com/dkaraush/tinyasr" data-layer="tinyasr">TinyASR</a>, the model Telegram published.</p>
         <p>your voice stays <span style="white-space:nowrap"><a class="stamp" href="#private">on your own computer</a>.</span></p>
       </div>
-      <p class="state"><span class="kick">days old.</span> it has passed 247 tests. <a href="#proof">see what is untested</a></p>
+      <p class="state"><span class="kick">days old.</span> it has passed 259 tests. <a href="#proof">see what is untested</a></p>
       <div class="install" data-install>
 <!-- still --><div data-still>
 <div class="slab"><span>2.3 MB<span>Apple silicon, macOS 15 or later</span></span><a class="stamp" href="https://github.com/HMarzban/bloodhush/releases/latest/download/Bloodhush-macos-arm64.dmg" aria-label="download Bloodhush for Mac">download<i></i></a></div><p class="offer-note">macOS blocks it. <a href="#steps">how to open it</a>. a language adds 30 to 40 MB.</p>
@@ -170,10 +170,10 @@ h3[data-still]{margin:var(--g3) 0 -10px;font:inherit;color:var(--white)}
 <caption>what a Mac downloads for English, Russian and Ukrainian</caption>
 <thead><tr><th scope="col">part</th><th scope="col">red is the share of the download</th><th scope="col">size</th></tr></thead>
 <tbody>
-<tr><th scope="row">the app</th><td><span class="meter" aria-hidden="true"><i style="--at:5.35%"></i></span></td><td>2.3 MB</td></tr>
+<tr><th scope="row">the app</th><td><span class="meter" aria-hidden="true"><i style="--at:5.39%"></i></span></td><td>2.3 MB</td></tr>
 <tr><th scope="row">voice detector</th><td><span class="meter" aria-hidden="true"><i style="--at:4.59%"></i></span></td><td>1.94 MB</td></tr>
-<tr><th scope="row">two extras, optional</th><td><span class="meter" aria-hidden="true"><i style="--at:10.89%"></i></span></td><td>4.59 MB</td></tr>
-<tr><th scope="row">English, Russian, Ukrainian</th><td><span class="meter" aria-hidden="true"><i style="--at:79.17%"></i></span></td><td>33.40 MB</td></tr>
+<tr><th scope="row">two extras, optional</th><td><span class="meter" aria-hidden="true"><i style="--at:10.88%"></i></span></td><td>4.59 MB</td></tr>
+<tr><th scope="row">English, Russian, Ukrainian</th><td><span class="meter" aria-hidden="true"><i style="--at:79.14%"></i></span></td><td>33.40 MB</td></tr>
 </tbody></table>
 </div><!-- /still --><div class="figures" id="figures"></div><p id="fignote"></p></div>
   </section>
@@ -232,7 +232,7 @@ Package {
     ..
 }
 
-// packages/lede_core/src/controller.blood:2062
+// packages/lede_core/src/controller.blood:2133
 priv fn finalize_dictation_commit(
     mut ctrl: LedeController,
     move payload: CommitPayload,
@@ -276,7 +276,7 @@ Package {
     ..
 }
 
-// packages/core_context/src/context.blood:823
+// packages/core_context/src/context.blood:930
 priv fn strip_trailing_single_period(text: str) -&gt; str {
     let trimmed = text.trim()
     let n = trimmed.len()
@@ -286,7 +286,7 @@ priv fn strip_trailing_single_period(text: str) -&gt; str {
     }
     trimmed
 }</code></pre>
-<p>15,694 lines of Blood. microphone, windows and download are 22,220 more in Rust, C and Objective-C.</p>
+<p>15,994 lines of Blood. microphone, windows and download are 22,670 more in Rust, C and Objective-C.</p>
 </div><!-- /still --></div>
   </section>
 
@@ -335,7 +335,7 @@ priv fn strip_trailing_single_period(text: str) -&gt; str {
     <div class="rail"><h2>tested, and not yet</h2><p>a dot is a test that passes. a ring is something nobody has tried. a crossed ring fails.</p><p>try a ring and tell us.</p><p class="links"><a class="out" href="https://github.com/HMarzban/bloodhush/issues/new">tell us</a></p></div>
     <div class="stage" id="checks">
 <!-- still --><div data-still>
-<p class="cap"><b>247 tests, all passed on a Mac.</b></p>
+<p class="cap"><b>259 tests, all passed on a Mac.</b></p>
 <h3>nobody has tried</h3>
 <ul>
 <li><b>Linux or Windows on a real computer</b> both ran in virtual ones, with a microphone made of software.</li>
@@ -377,6 +377,7 @@ priv fn strip_trailing_single_period(text: str) -&gt; str {
 <li><b>Windows: apps that run as administrator.</b> Windows lets nobody type there. the text waits on the clipboard.</li>
 <li><b>a damaged history.</b> it opens and keeps what it can read. but it does not tell you that something was damaged.</li>
 <li><b>deleting a text on a full disk.</b> it needs a little room to write the shorter list. without it the text stays.</li>
+<li><b>two languages in one dictation.</b> it listens for the language once, at the start. what comes in another one turns into nonsense.</li>
 <li><b>rare names.</b> of 17 words full of technical names, 7 came out wrong. with the names in your list first, 1.</li>
 </ul>
 </div><!-- /still --></div>
