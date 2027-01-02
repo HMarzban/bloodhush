@@ -1,6 +1,7 @@
 # case_keys.py: keys Enter and Escape in another app, before, during and after dictations. The page writes down each key it gets
 from lib3 import *
 
+x11_only()
 kb()
 part = sys.argv[1]
 N = int(sys.argv[2]) if len(sys.argv) > 2 else 3

@@ -305,6 +305,24 @@ def bh(page=None, tab=None):
         press(tab, wait=0.5)
 
 
+def x11_only():
+    if os.environ.get("XDG_SESSION_TYPE") == "wayland":
+        sys.exit("only for X11: a Wayland desktop tells the app about its own key and no other")
+
+
 def noff():
     sh("pkill -f '[f]irefox'")
     time.sleep(0.5)
+
+
+_hud = hud
+
+
+def hud():
+    """the controls of the floating display; the tree can change while it is read, then it is read again"""
+    for _ in range(6):
+        try:
+            return list(_hud())
+        except Exception:
+            time.sleep(0.05)
+    return []

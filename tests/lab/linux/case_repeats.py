@@ -1,6 +1,7 @@
 # case_repeats.py: keys held 1.5 s with real key repeats. Enter ends a dictation (tap, hold), the Hands-Free chord starts and ends one. The page must get no repeat, the action happens once
 from lib3 import *
 
+x11_only()
 kb()
 noff()
 N = 3
