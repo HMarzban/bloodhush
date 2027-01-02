@@ -151,8 +151,8 @@ Builds are signed ad hoc and not notarized. Commit with a GitHub noreply address
 - Keys while somebody speaks (`core_shortcuts.keys_to_keep`, `lede_shim_keys_keep`) and the order of pastes (`paste_waiting`): a change needs tries in a guest on all three systems, held and tapped.
 - Linux and Windows: never on a physical computer, with a real microphone, graphics card or several monitors. Recordings are WAV only. Windows files are not signed.
 - Linux: after `apt remove` GNOME keeps the key. At 1.25x on Wayland the app is a little soft (XWayland).
-- Floating display: live text that widens the pill moves it sideways for a single frame now and then.
-- Dynamic Notch: for about half a second after the pointer has crossed it, and while the pointer rests within 12 points of its sides, its window is still large and takes clicks around it.
+- Floating display: a banner or a menu that opens during a dictation still changes the size of the window. On Linux and Windows the window of Dynamic Notch stays large for 0.6 s.
+- macOS: the display's web process grows by about 2 MB per dictation until memory is short.
 - Tried only in virtual Macs (15.7.7 and 27.3) with a computer voice: download, first open, permissions, dictation, update. The website: on the owner's phone and in Safari on a simulated iPhone, never with Android or desktop Safari.
 - Deleting a text needs a little free space on the disk.
 - macOS 15.0 and 15.1: Escape with right Option held still writes an "I" into some apps.

@@ -42,6 +42,8 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Chan
 - The list of languages in the floating display closes when the dictation ends. On Wayland it also closes when the pointer has left the display for 3 seconds.
 - macOS: the first timer no longer counts the time in which macOS asks for the microphone.
 - Shortcuts offers ways of pressing, such as Double-Tap, for Dictate only. For other actions they had no effect.
+- Live text no longer moves the floating display sideways for a moment. On Linux and Windows the display takes its full size with the first words.
+- macOS: clicks beside the floating display reach the app below, also around Dynamic Notch.
 - The message that a language is ready no longer covers the buttons of the guide.
 
 ## [1.1.1] - 2027-01-02
