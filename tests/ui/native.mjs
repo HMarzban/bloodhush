@@ -418,6 +418,15 @@ async function rest() {
   check("one that is connected is enough", (await has(silent, "Granted")) && !/No microphone found/.test(await text(silent)));
   await m.kill();
 
+  /* A dictation that starts before the page knows who plays the sounds. On Linux one from the page can stop every page of the app */
+  const early = await app("early sound", "linux", { platform: "linux_x11", keyMode: "raw", hold: ["state.getSnapshot"] });
+  const first = await early.open();
+  await first.tell("dictation.state", { phase: "listening_speech", sessionId: "s1", elapsedMs: 0 });
+  await first.waitForTimeout(200);
+  check("a page that does not know yet who plays the sounds plays none", (await first.evaluate(() => window.sounds.length)) === 0);
+  await early.release();
+  await early.kill();
+
   /* What the host can change while the window is open, and the sounds */
   const a = await app("sounds", "windows", { platform: "windows", keyMode: "raw" });
   const page = await a.open();

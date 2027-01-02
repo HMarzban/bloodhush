@@ -539,7 +539,7 @@ export function createInitialState() {
     supportedMediaExtensions: platform === "macos"
       ? ["wav", "mp3", "m4a", "aac", "flac", "alac", "aiff", "caf", "mp4", "mov"]
       : ["wav"],
-    nativeEarcons: false,
+    nativeEarcons: true, // until the app says that the page has to play them
     // Who hears the key: "raw" this app, "desktop_hold" and "desktop_toggle" the desktop, "desktop_setup" nobody until the
     // person agrees, "none" nobody, "" not known yet
     keyMode: platform === "macos" ? "raw" : "",
