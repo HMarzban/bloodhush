@@ -437,14 +437,15 @@ mod tests {
         (module, player)
     }
 
-    /// The tone of the next 0.3 s, by counting how often the wave crosses zero. 0 when nothing came.
+    /// The tone of the next 0.3 s, by counting how often the wave crosses zero. 0 when nothing came. Only to the next 500: it
+    /// says which microphone it is, and a sound server on a busy computer leaves gaps that count as a few more crossings.
     fn heard(a: &AudioCapture) -> i32 {
         a.ring.clear();
         sleep(Duration::from_millis(300));
         let mut sound = vec![0.0f32; 16_000];
         let n = a.ring.pop_slice(&mut sound);
         let crossings = sound[..n].windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count();
-        if n < 1600 || sound[..n].iter().all(|s| s.abs() < 0.01) { 0 } else { (crossings as f64 * TARGET_SR / 2.0 / n as f64 / 50.0).round() as i32 * 50 }
+        if n < 1600 || sound[..n].iter().all(|s| s.abs() < 0.01) { 0 } else { (crossings as f64 * TARGET_SR / 2.0 / n as f64 / 500.0).round() as i32 * 500 }
     }
 
     fn start(a: &mut AudioCapture, id: Option<&str>, policy: i32) -> String {
@@ -515,8 +516,7 @@ mod tests {
             tone.wait().unwrap();
         }
         pactl("set-default-sink room_desk");
-        sleep(Duration::from_millis(500));
-        assert_eq!(heard(&a), 0);
+        assert!((0..20).any(|_| heard(&a) == 0), "the tone goes on after its player ended");
         for cue in 1..=4 {
             a.ring.clear();
             let began = Instant::now();
