@@ -28,6 +28,8 @@ permissions:
 env:
   BLOOD_VERSION: "0.0.28"
   CARGO_TERM_COLOR: always
+  # A full run also builds the native library from nothing. A small one takes it from an earlier run if nothing in it changed
+  FULL: ${{ inputs.full || github.event_name == 'pull_request' || github.ref == 'refs/heads/main' }}
 
 jobs:
   size:
@@ -38,8 +40,6 @@ jobs:
       full: ${{ steps.size.outputs.full }}
     steps:
       - id: size
-        env:
-          FULL: ${{ inputs.full || github.event_name == 'pull_request' || github.ref == 'refs/heads/main' }}
         run: echo "full=$FULL" | tee -a "$GITHUB_OUTPUT"
 
   ui-check:
@@ -130,9 +130,13 @@ jobs:
           print("entitlements.plist verified:", data)
           PY
 
-      - name: Build and stage liblede_host.a + lede_host.h (copy, no symlinks)
+      - name: liblede_host.a + lede_host.h
+        uses: ./.github/actions/native-library
+        with:
+          fresh: ${{ env.FULL }}
+
+      - name: They are copies, and have what Blood calls
         run: |
-          ./scripts/stage-native.sh
           test -f packages/host_ffi/native/lib/liblede_host.a
           test ! -L packages/host_ffi/native/lib/liblede_host.a
           test -f packages/host_ffi/native/include/lede_host.h
@@ -217,11 +221,14 @@ jobs:
       - name: Install Blood ${{ env.BLOOD_VERSION }}
         run: bash scripts/install-blood.sh
 
+      - name: liblede_host.a + lede_host.h
+        uses: ./.github/actions/native-library
+        with:
+          fresh: ${{ env.FULL }}
+
       - name: Build
         run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           mkdir -p out
-          ./scripts/stage-native.sh
           blood build lede_app.main -o out/bloodhush
 
       - name: Package
@@ -269,9 +276,13 @@ jobs:
         working-directory: native/host
         run: cargo test
 
-      - name: Build and stage liblede_host.a + lede_host.h (copy, no symlinks)
+      - name: liblede_host.a + lede_host.h
+        uses: ./.github/actions/native-library
+        with:
+          fresh: ${{ env.FULL }}
+
+      - name: They are copies, and have what Blood calls
         run: |
-          ./scripts/stage-native.sh
           test -f packages/host_ffi/native/lib/liblede_host.a
           test ! -L packages/host_ffi/native/lib/liblede_host.a
           test -f packages/host_ffi/native/include/lede_host.h
@@ -496,12 +507,16 @@ jobs:
         shell: pwsh
         run: pwsh -File scripts/install-blood.ps1
 
-      - name: Build and stage lede_host.lib + lede_host.h (copy, no symlinks)
+      - name: lede_host.lib + lede_host.h
         id: stage
         if: ${{ !cancelled() }}
+        uses: ./.github/actions/native-library
+        with:
+          fresh: ${{ env.FULL }}
+
+      - name: They are where Blood links them
         shell: pwsh
         run: |
-          pwsh -File scripts/stage-native.ps1
           if (-not (Test-Path packages\host_ffi\native\include\lede_host.h)) { exit 1 }
           if (-not ((Test-Path packages\host_ffi\native\lib\lede_host.lib) -or (Test-Path packages\host_ffi\native\lib\liblede_host.a))) { exit 1 }
 

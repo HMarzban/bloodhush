@@ -18,6 +18,10 @@ pub mod wav;
 
 use core::ffi::{CStr, c_char};
 
+/// What this library was built from, for `scripts/native-key.sh`. Only CI sets it.
+#[used]
+static BUILT_FROM: Option<&str> = option_env!("LEDE_BUILT_FROM");
+
 /* ---- Status / result codes ---- */
 pub const LEDE_OK: i32 = 0;
 pub const LEDE_INJECT_CLIPBOARD_ONLY: i32 = 1;
