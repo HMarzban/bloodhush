@@ -1095,7 +1095,9 @@ async function small() {
   const first = await at();
   await page.keyboard.press("ArrowDown");
   const second = await at();
-  check("arrow keys walk through the list of languages", first === "auto" && second && second !== "auto", `${first} ${second}`);
+  const below = await page.evaluate(() => { const r = (e) => e.getBoundingClientRect(); const a = r(document.activeElement); const first = r(document.querySelector("[data-lang-pick=auto]")); return a.top > first.top && a.left === first.left; });
+  check("arrow keys walk through the list of languages", first === "auto" && second && below, `${first} ${second} ${below}`);
+  await shot("langs-at");
   await page.keyboard.press("ArrowUp");
   await page.keyboard.press("ArrowUp");
   check("and back into the search", await at() === "capture", await at());

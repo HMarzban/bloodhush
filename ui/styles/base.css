@@ -785,7 +785,8 @@
     background: var(--bg-active);
     color: var(--ink-primary);
   }
-  .lang-option-btn:focus-visible { outline-offset: -2px; }
+  /* Not :focus-visible: after a click the web view of Linux shows nothing there, although the arrow keys move it */
+  .lang-option-btn:focus { outline: 2px solid var(--ring-focus); outline-offset: -2px; }
   .lang-pill { min-block-size: 30px; }
   .lang-pill .bidi-text {
     max-inline-size: 220px;

@@ -1596,7 +1596,8 @@ function renderPackRow(p, localUi) {
       ${p.status === "error" ? `<span class="badge badge-danger">Failed</span>` : ""}
       ${renderDownloadButton(p.id, p.status)}
     `;
-  return `<div class="pack-row" title="${packTooltip(p)}">${renderPackName(p)}<div class="row">${actions}</div></div>`;
+  // A tooltip would lie over the buttons of the question
+  return `<div class="pack-row" ${localUi.packAsked === p.id ? "" : `title="${packTooltip(p)}"`}>${renderPackName(p)}<div class="row">${actions}</div></div>`;
 }
 
 function renderCoreModelCard(state, cm) {

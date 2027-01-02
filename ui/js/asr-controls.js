@@ -129,10 +129,12 @@ export function renderLanguagePanel(state, { scope, query, value, includeAuto = 
                   <span class="truncate ui-prose">${escapeHtml(langName(o))}</span>
                   <span class="truncate muted bidi-text" dir="auto">${escapeHtml(o.labelNative)}</span>
                 </span>
-                <span class="row" style="gap:4px;flex-shrink:0">
+                <span class="col" style="gap:0;flex-shrink:0;align-items:flex-end">
+                  <span class="row" style="gap:4px">
+                    ${o.rtl ? `<span class="badge">RTL</span>` : ""}
+                    <span class="mono muted ltr-isolate">${escapeHtml(o.code)}</span>
+                  </span>
                   ${here.has(o.packId) ? "" : `<span class="muted ui-prose">Not installed</span>`}
-                  ${o.rtl ? `<span class="badge">RTL</span>` : ""}
-                  <span class="mono muted ltr-isolate">${escapeHtml(o.code)}</span>
                 </span>
               </button>`).join("")}
             ${!showAuto && !matches.length ? `<div class="text-xs muted ui-prose">No matches</div>` : ""}
@@ -174,12 +176,16 @@ export function wireLanguagePickers(root, ui, { onPick, rerender }) {
     });
   });
   root.querySelectorAll(".lang-picker-panel").forEach((panel) => panel.addEventListener("keydown", (ev) => {
-    const step = { ArrowDown: 1, ArrowUp: -1 }[ev.key];
+    const options = [...panel.querySelectorAll("[data-lang-pick]")];
+    const at = options.indexOf(document.activeElement);
+    const list = getComputedStyle(panel.querySelector(".lang-picker-list"));
+    const inRow = list.gridTemplateColumns.split(" ").length;
+    const forward = list.direction === "rtl" ? -1 : 1;
+    const step = at < 0 ? { ArrowDown: 1 }[ev.key] : { ArrowDown: inRow, ArrowUp: -inRow, ArrowRight: forward, ArrowLeft: -forward }[ev.key];
     if (!step) return;
     ev.preventDefault();
-    const rows = [...panel.querySelectorAll("[data-lang-pick]")];
-    const next = rows.indexOf(document.activeElement) + step;
-    (next < 0 ? panel.querySelector("[data-lang-search]") : rows[Math.min(next, rows.length - 1)])?.focus();
+    const next = at + step;
+    (next < 0 ? panel.querySelector("[data-lang-search]") : options[Math.min(next, options.length - 1)])?.focus();
   }));
   root.querySelectorAll("[data-lang-pick]").forEach((btn) => {
     btn.addEventListener("click", () => {
