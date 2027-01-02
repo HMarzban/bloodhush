@@ -623,7 +623,8 @@ static void lede_give_back_option_escape(void *unused);
    Escape cancels the dictation, but the listener below only listens, so the app in front gets Option+Escape as well: "complete
    the word", and TextEdit writes one. A listener that may swallow keys would have every key of the Mac wait for this process.
    So macOS is asked for this one shortcut instead (our listener still hears it), from the moment the microphone goes on with
-   Option down until Option is let go. All other keys, and Option+Escape at any other time, are left alone. */
+   Option down until Option is let go. All other keys, and Option+Escape at any other time, are left alone.
+   macOS 15.0 and 15.1 refuse a shortcut with Option alone. There the keeper below takes it, if it has its permission. */
 #define LEDE_MODS_SHIFT ((1u << 0) | (1u << 1))
 #define LEDE_MODS_OPTION ((1u << 4) | (1u << 5))
 static EventHotKeyRef g_option_escape = NULL; /* main thread */
@@ -648,7 +649,7 @@ void lede_macos_mic_is_on(void) {
         g_option_escape = NULL;
     }
     /* Let go in the meantime: the listener may have heard it before it knew */
-    if (!g_option_escape || !lede_option_is_down()) lede_give_back_option_escape(NULL);
+    if (!lede_option_is_down()) lede_give_back_option_escape(NULL);
 }
 
 /* ---- Global CGEventTap hotkey state (mutex synchronized) ---- */
@@ -837,8 +838,8 @@ static CGEventRef lede_keeper_cb(CGEventTapProxy proxy, CGEventType type, CGEven
     }
     if (lede_has_key(tap_st->kept, kc)) return NULL; /* its repeats */
     if (atomic_load_explicit(&g_screen_locked, memory_order_acquire)) return event;
-    uint32_t chord = kc | (lede_cg_flags_to_mods(CGEventGetFlags(event)) & LEDE_MODS_SIDES) << 16;
-    bool ours = false;
+    uint32_t mods = lede_cg_flags_to_mods(CGEventGetFlags(event)) & LEDE_MODS_SIDES, chord = kc | mods << 16;
+    bool ours = kc == kVK_Escape && mods && !(mods & ~LEDE_MODS_OPTION) && atomic_load(&g_option_escape_held);
     pthread_mutex_lock(&tap_st->mu);
     for (size_t i = 0; i < tap_st->n_chords; i++) ours |= tap_st->chords[i] == chord;
     for (size_t i = 0; i < tap_st->n_speaking; i++) ours |= tap_st->speaking[i] == chord;
@@ -882,6 +883,7 @@ static void lede_switch_keeper(LedeEventTapState *tap_st) {
     uint32_t mods = tap_st->prev_mods & LEDE_MODS_SIDES;
     pthread_mutex_lock(&tap_st->mu);
     bool on = tap_st->n_speaking > 0 || (tap_st->kept[0] | tap_st->kept[1]) != 0;
+    on |= (mods & LEDE_MODS_OPTION) && atomic_load(&g_option_escape_held);
     for (size_t i = 0; mods && i < tap_st->n_chords; i++) on |= tap_st->chords[i] >> 16 == mods;
     pthread_mutex_unlock(&tap_st->mu);
     if (on == (tap_st->keeper_on != 0)) return;

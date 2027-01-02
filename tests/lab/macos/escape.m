@@ -116,7 +116,7 @@ int main(int c, char **v) {
         printf("%llu after %d ms: not a try, the tap took %llu ms\n", pressed, ms, held / 1000);
         continue;
       }
-      printf("%llu after %d ms: mic before %s, off after %d ms, app got %d\n", pressed, ms, on ? "on" : "off", off, got);
+      printf("%llu after %d ms: mic before %s, off after %d ms, app got %d, tap %llu ms\n", pressed, ms, on ? "on" : "off", off, got, held / 1000);
       sum[d][0]++, sum[d][1] += on, sum[d][2] += got != 0, sum[d][3] += off < 0;
     }
   }
