@@ -4,7 +4,7 @@ Authoritative instructions for AI coding agents working in this repository. Keep
 
 ## 1. Project Overview
 
-**Bloodhush** (`app.bloodhush.desktop`, called Lede until 1.0.0) is a private, 100% on-device cross-platform desktop voice dictation and transcription app (macOS `arm64` verified; Linux and Windows `x86_64` tested by CI and in virtual machines only). Public since 2026-12-31: [repository](https://github.com/HMarzban/bloodhush), [website](https://hmarzban.github.io/bloodhush/), release `v1.1.0` (2027-01-02). What was done so far, and why: [`docs/history.md`](docs/history.md).
+**Bloodhush** (`app.bloodhush.desktop`, called Lede until 1.0.0) is a private, 100% on-device cross-platform desktop voice dictation and transcription app (macOS `arm64` verified; Linux and Windows `x86_64` tested by CI and in virtual machines only). Public since 2026-12-31: [repository](https://github.com/HMarzban/bloodhush), [website](https://hmarzban.github.io/bloodhush/), release `v1.1.0` (2027-01-02); `1.1.1` is in work and not released. What was done so far, and why: [`docs/history.md`](docs/history.md).
 
 - **Core:** Written primarily in **Blood `0.0.28`** (`packages/` — 8 packages, zero `std.Unsafe`).
 - **Engine & Native Host:** Single unified Rust 2024 staticlib (`native/host/` -> `liblede_host.a`, `cpal` excluded on macOS) wrapping sparse-vendored `dkaraush/tinyasr@c2e03f26442ab2e4b9e14c3919a85eede2f86d84` (API v10, Apache-2.0): 38 quantized `.tzf.gz` packs (75 languages / 94 script & dialect variants), Silero VAD, TinyLID (78-language spoken LID), TinyPAR automatic paragraphing, macOS `AudioToolbox` `AudioQueueNewInput` zero-leak mic capture + streaming `lede_asr_media_{open,read,close}` non-WAV decode (`MP3`/`M4A`/`FLAC`/`AAC`/`MP4`), and a strictly localhost-fenced OpenAI/Ollama rewrite client.
@@ -43,9 +43,9 @@ make lint         # blood lint (0 findings)
 
 # Tests (run after modifying the corresponding surface)
 make test         # cargo test (native/host + tinyasr release) + blood test + node --check ui/js/*.js
-make test-rust    # host (61 on macOS, 95 on Linux) + vendor/tinyasr --release --features c-api --target-dir target (39/39)
-make test-blood   # blood test                           (1.1.0: 187/187)
-make test-asan    # blood test --asan                    (1.1.0: 187/187)
+make test-rust    # host (64 on macOS, 95 on Linux) + vendor/tinyasr --release --features c-api --target-dir target (39/39)
+make test-blood   # blood test                           (195/195)
+make test-asan    # blood test --asan                    (195/195)
 make test-ui      # node --check ui/js/*.js              (v1.0.0: 12/12 files)
 PLAYWRIGHT=<path to playwright-core> node tests/ui/check.mjs    # the page: lost app, many tabs, Quit, full disk. Not in CI: playwright-core would be a new dependency
 PLAYWRIGHT=<path to playwright-core> node tests/ui/native.mjs   # every control as on Linux and Windows
@@ -142,6 +142,8 @@ For UI/website edits, always verify balanced CSS braces, LF line endings (no CRL
 Builds are signed ad hoc and not notarized. Commit with a GitHub noreply address.
 
 **Open:**
+- **Short phrases such as "stop" can come back empty:** 24 of 45 with a computer voice in 1.1.0. The vendored TinyASR (`c2e03f26`) is the cause; upstream `82df8aaa` gave text for all 45 in a scratch copy. Not merged. Keep `hear.rs`; only `session.rs` conflicts.
+- One language for each dictation and file, found once at its start. Speech that changes language in the middle comes out wrong.
 - Linux and Windows: never on a physical computer, with a real microphone, graphics card or several monitors. Recordings are WAV only. Windows files are not signed.
 - Linux: after `apt remove` GNOME keeps the key. At 1.25x on Wayland the app is a little soft (XWayland).
 - Floating display: live text that widens the pill moves it sideways for a single frame now and then. Only the look.

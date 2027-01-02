@@ -11,6 +11,7 @@ For people and AI agents who continue the work. What each version contains is in
 | 1 January 2027 | 1.0.1: about 30 repairs after tests in virtual Macs | Permissions and updates can only be judged on a clean system, not on the computer that built the app |
 | 1 January 2027 | Linux users report that they can do nothing: the app opens in the browser. On processors without AVX2 it ends at once | CI had tested that browser mode and passed. Nobody had looked at a Linux desktop as a person does |
 | 2 January 2027 | 1.1.0: Linux and Windows are apps of their own. The browser mode is gone | See below |
+| 2 January 2027 | 1.1.1, **in work, not released**: about 30 repairs from the tests of 1.1.0, less work for the processor, and a build whose tools are fixed. Its list is under "Unreleased" in the [changelog](../CHANGELOG.md) | Faults that need many dictations, or a real log-in, do not show in a short test. The display stood still from the second dictation on, and memory grew for hundreds |
 
 ## Decisions that still hold
 
@@ -20,6 +21,9 @@ For people and AI agents who continue the work. What each version contains is in
 - **What ships is what was tested.** The release takes the very files that passed CI. Every step of a release also runs in the trial, because a step that only a real release runs is untested.
 - **A locked screen ends a dictation** and the key does nothing behind it. A meeting goes on. Up to 1.0.1 the microphone stayed on.
 - **Text that cannot be pasted is not lost.** It is in History or on the clipboard, and the app says so.
+- **The app plays its sounds itself** on the Mac and on Linux, on a thread of its own. Only Windows lets the page do it.
+- **Cancel and Commit & Return** take only Esc, Enter and function keys: the app in front gets the key too, so it must not write anything there.
+- **The compiler is checked** against `scripts/blood.sha256`, and build steps are fixed to a commit.
 - **At most four threads** by default. More gain nothing and cost processor time.
 
 ## Tried and given up
@@ -28,10 +32,12 @@ For people and AI agents who continue the work. What each version contains is in
 - **Link time optimisation in the Rust library:** Apple's linker cannot read the result.
 - **Recording Fn as a shortcut:** macOS hides it from the page, and hearing it there would put everybody's key at risk.
 - **Skipping the engine's last pass** when nobody spoke since the one before: faster, but 10 of 200 texts changed.
+- **Sounds from the page on Linux:** WebKit wakes its sound device on the thread that draws. When the sound server did not answer, the window and the floating display stood still for good: 10 of 10 starts in a closed X11 session, never seen in GNOME.
+- **Changing the page so that its memory does not grow:** it looked right for 100 dictations and failed at 300. The cause is WebKit's collector, which skips old elements; a setting of WebKit repairs it.
 - **One beam instead of four:** 5 to 20 % faster, with more wrong words.
 
 ## How it is tested
 
-- **On every change:** tests in Blood and Rust, and the packages are installed, opened and used on Linux and Windows by CI.
+- **On every change:** tests in Blood and Rust, and the packages are installed, opened and used on Linux and Windows by CI. On Linux also 30 dictations in a row, for memory and the floating display.
 - **Before a release:** people's paths by hand in virtual machines: macOS 15.7 and 27.3, Ubuntu 24.04 with Wayland and X11, Windows 11. KDE Plasma 5.27 and Xfce 4.18 for 1.1.0.
 - **Never yet:** a physical Linux or Windows computer, Windows 10, Plasma 6, several monitors, real or Bluetooth microphones in a planned test. [Reports](https://github.com/HMarzban/bloodhush/issues) help.
