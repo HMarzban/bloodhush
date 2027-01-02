@@ -123,6 +123,7 @@ For UI/website edits, always verify balanced CSS braces, LF line endings (no CRL
 - **Linux:** GTK and WebKitGTK come through `dlopen`, never `ldd`. GDK runs on X11 also in a Wayland session: only there can the display be placed, stay on top and leave the focus. Typed letters never leave the key thread.
 - **Windows:** never `std.path` without `host_flavor()`. `GetAsyncKeyState` says "up" for a key whose press the hook swallowed: never ask it about a kept key. The two C runtime DLLs travel beside the program. COM stays open as long as the process lives (`audio.rs`).
 - **HTTP Bridge & Cross-Window Sync:** `POST /rpc` replies synchronously with `HTTP/1.1 200 OK` (falls back to `202 Accepted` + SSE `/events` only on timeout). Both macOS `WKWebView`s share `defaultDataStore`; `state.getSnapshot` is authoritative for `hudVisible`, `customHud`, and `rewriteConfig` (`ui.hud_visibility_changed`, `ui.custom_hud_changed`). In `ui/js/ipc.js`, per-window IDs prevent collisions and `msg.error` carries `noFallback = true`.
+- **CSS:** a value that changes while someone speaks is never inherited (`@property … inherits: false`) and is set on the element that uses it: WebKit keeps a style for every element below.
 - **UI Safety & Zero-Glitch Streaming:** Escape all dynamic HTML via shared `escapeHtml` (`ui/js/asr-controls.js`). Patch live partials in-place (`patchDictateLive`/`patchLive`) without replacing `<canvas>`. Always destroy prior `SpectrumRenderer` before rebuilding HUD DOM (0 leaked RAF loops, 0% idle CPU). Apply `set_hud_anchor` before `set_hud_geometry`, keep macOS HUD frame changes synchronous, and never restart audio capture on preset switch. `ui/js/earcons.js` plays on Windows only, in Studio only: it returns early when `store.getState().nativeEarcons` is true, because on Linux WebKit's `ctx.resume()` can stop all pages for good (the host plays there: `native/host/src/audio/cue.rs`).
 
 ## 6. Agent Maintenance Protocol (Mandatory)
@@ -155,7 +156,8 @@ Builds are signed ad hoc and not notarized. Commit with a GitHub noreply address
 - Linux and Windows: never on a physical computer, with a real microphone, graphics card or several monitors. Recordings are WAV only. Windows files are not signed.
 - Linux: after `apt remove` GNOME keeps the key. At 1.25x on Wayland the app is a little soft (XWayland).
 - Floating display: a banner or a menu that opens during a dictation still changes the size of the window. On Linux and Windows the window of Dynamic Notch stays large for 0.6 s.
-- macOS: the display's web process grows by about 2 MB per dictation until memory is short.
+- Auto-Detect is weak on less than a second of speech: of 80 short English phrases it took 32 for Russian or Ukrainian ("New line" among them; 1.1.1 too). Staying with the language before only moves the mistake to the first word after a change (29 to 6 %, but 33 to 85 %).
+- macOS 27, rare, cause unknown: Escape that cancels also reached the app in front (2 of about 159); once a text came as single letters without its Return.
 - Tried only in virtual Macs (15.7.7 and 27.3) with a computer voice: download, first open, permissions, dictation, update. The website: on the owner's phone and in Safari on a simulated iPhone, never with Android or desktop Safari.
 - Deleting a text needs a little free space on the disk.
 - macOS 15.0 and 15.1: Escape with right Option held still writes an "I" into some apps.

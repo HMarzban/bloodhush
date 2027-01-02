@@ -24,6 +24,7 @@
 
 ### Fixed
 
+- The strength of the voice (`--hud-energy`) and the kept width (`--hud-kept`) are registered as not inherited, and the first is set only on the shape that draws from it. WebKit kept a new style for every element below, 20 times a second.
 - Captions show the newest two lines while someone speaks.
 - Menus of the display close with the dictation, and, where the desktop hears the keys, 3 seconds after the pointer has left the display.
 - Live text no longer moves the display: on the Mac its window has room for the longest text, on Linux and Windows the display takes its full size with the first words.

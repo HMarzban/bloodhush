@@ -1,5 +1,5 @@
 # helpers; source in bash. VM=guest name
-export VM=${VM:?the name of the guest}; source "${LAB:?the folder of the lab}/env.sh"; Q=${OUT:-$VMROOT/results/macos}; S=$Q/shots; L=$Q/logs
+export VM=${VM:?the name of the guest}; source "${LAB:?the folder of the lab}/env.sh"; T=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); Q=${OUT:-$VMROOT/results/macos}; S=$Q/shots; L=$Q/logs
 K=/tmp/$VM-key; mkdir -p $K; SO="-q -i $VMROOT/lab_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 -o ControlMaster=auto -o ControlPath=$K/cm -o ControlPersist=300"
 [ -s $K/ip ] || tart ip $VM > $K/ip; IP=$(cat $K/ip)
 # gx: in the guest, in the login session (tart agent); G: by ssh

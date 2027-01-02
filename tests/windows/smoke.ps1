@@ -176,6 +176,7 @@ try {
         $Entry = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{7C1B6E0B-6B0D-4F5E-9E43-5B1F5D0A7B11}_is1"
         $Run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
         # As the switch "Start with Windows" in the app writes it
+        if (-not (Test-Path $Run)) { New-Item -Force $Run | Out-Null } # a fresh account may not have it yet
         Set-ItemProperty $Run "Bloodhush" ('"{0}"' -f $Exe)
         $Mine = Join-Path $Dir "not-from-the-installer.txt"; Set-Content $Mine "mine"
         Check "it is in the start menu and in the list of installed apps" ((Test-Path $StartMenu) -and (Test-Path $Entry))

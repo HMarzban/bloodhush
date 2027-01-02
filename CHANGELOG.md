@@ -26,6 +26,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Chan
 
 ### Fixed
 
+- macOS: the floating display no longer takes 2 MB more with every dictation. After 60 dictations it holds 34 MB instead of 101 (macOS 27, virtual Mac).
 - A recording in the list no longer loses your selection, the focus and an open menu with every percent.
 - A recording that breaks off keeps the text up to there, and says how far it could be read. When one part of it cannot be transcribed, the rest is written, and the row names the place.
 - A deleted text takes its row in Dictate, Files with it, and Undo brings both back.

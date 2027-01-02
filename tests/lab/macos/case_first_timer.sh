@@ -1,0 +1,3 @@
+# guest: micask.sh SECS : point 7. The microphone was never asked for; a tap starts a dictation, macOS asks, Allow is pressed SECS later; the timer of the display right after it
+. ~/t/lib.sh; sw_vers -productVersion; tccutil reset Microphone app.bloodhush.desktop >/dev/null; killall bloodhush; sleep 1; (open /Applications/Bloodhush.app >/dev/null 2>&1 &); sleep 3; front; clr; ./seq d 61 p 60 u 61 p 1500 >/dev/null; screencapture -x /tmp/a0.png
+sleep $1; echo "Allow at ${ALLOW:-?}"; date +%T; [ -n "$ALLOW" ] && { python3 ui.py c ${ALLOW/,/ }; sleep .8; screencapture -x /tmp/a1.png; ./seq play f2.wav wait p 300 >/dev/null; screencapture -x /tmp/a2.png; ./seq d 61 p 60 u 61 p 1200 >/dev/null; echo "[$(te)]"; tail -1 "$H" | grep -o '"durationMs":[0-9]*'; }

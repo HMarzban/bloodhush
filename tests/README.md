@@ -31,6 +31,8 @@ On this computer: `make lint test-rust test-blood`, and the page suites in `test
 | `linux/smoke.sh`, a shortcut with Ctrl+W | without the care for recorded keys it failed every second time |
 | `recording.rs`, the only part has all threads | before the repair: 1.0 threads at work of 4 |
 | "All of it is green" in `ci.yml` | made-up results: one failed, one skipped, memory skipped in a full run |
+| `ui/native.mjs`, the strength of the voice is not inherited | on the UI before the repair, in all four styles |
+| `linux/` tests of the crate with a screen and a sound server | in CI without these packages: red, not skipped |
 | All others | not written down yet. Add a line when you touch one |
 
 Known gap: no check in CI reads a pasted text in another app. Only the lab does.
