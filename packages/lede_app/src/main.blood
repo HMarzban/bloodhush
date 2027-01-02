@@ -1024,7 +1024,9 @@ pub fn remove_key_answer(rc: i32) -> (str, u8) {
     match rc {
         host_ffi.LEDE_OK => ("the key is taken out of the keyboard settings", 0u8)
         host_ffi.LEDE_ERR_DEVICE_UNAVAIL => ("found no key of Bloodhush in GNOME or Plasma 5", 0u8)
-        _ => ("there is no desktop here that keeps a key for Bloodhush", 1u8)
+        host_ffi.LEDE_ERR_PERMISSION_DENIED => ("this desktop keeps the key itself. Delete it in its keyboard settings", 1u8)
+        host_ffi.LEDE_ERR_UNSUPPORTED => ("could not look for the key. Run this in a terminal on your desktop, GNOME or Plasma 5, and without sudo", 1u8)
+        _ => ("could not take the key out. Delete it in the keyboard settings of your desktop", 1u8)
     }
 }
 

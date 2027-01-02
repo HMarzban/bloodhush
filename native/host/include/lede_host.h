@@ -453,7 +453,8 @@ int32_t           lede_shim_key_poll(lede_shim_ctx *ctx, lede_key_event *out);
 int32_t           lede_shim_key_mode(lede_shim_ctx *ctx); /* LEDE_KEYS_*; quick, asked often */
 /* Asks the desktop to give the app a shortcut. May show a dialog of the desktop; does not wait for its answer. */
 int32_t           lede_shim_key_setup(lede_shim_ctx *ctx);
-/* Takes that shortcut away again. Needs no ctx, for a process of its own. LEDE_ERR_DEVICE_UNAVAIL: there is none. */
+/* Takes that shortcut away again. Needs no ctx, for a process of its own. LEDE_ERR_DEVICE_UNAVAIL: there is none.
+ * LEDE_ERR_UNSUPPORTED: could not look. LEDE_ERR_PERMISSION_DENIED: the desktop keeps it, only the person can delete it. */
 int32_t           lede_shim_key_remove(void);
 /* The shortcut that the desktop holds for the app, in words for people ("Ctrl+Alt+Space"), or "". */
 int32_t           lede_shim_key_label(lede_shim_ctx *ctx, char *out, size_t out_len);

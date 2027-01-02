@@ -627,8 +627,11 @@ test "--remove-key says whether there was a key" {
     assert gone.contains("taken out") && ok == 0u8
     let (none, fine) = remove_key_answer(host_ffi.LEDE_ERR_DEVICE_UNAVAIL)
     assert none.contains("no key") && fine == 0u8
-    let (_, bad) = remove_key_answer(host_ffi.LEDE_ERR_UNSUPPORTED)
-    assert bad == 1u8
+    // None of these may look like "there is no key": the person would remove the app, and the dead key stays
+    for (rc, word) in [(host_ffi.LEDE_ERR_UNSUPPORTED, "could not look"), (host_ffi.LEDE_ERR_PERMISSION_DENIED, "Delete it"), (host_ffi.LEDE_ERR_IO, "could not take")] {
+        let (text, bad) = remove_key_answer(rc)
+        assert text.contains(word) && bad == 1u8
+    }
 }
 
 test "--help on the Mac names no command that does not work there" {
