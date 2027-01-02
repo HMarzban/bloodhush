@@ -753,6 +753,32 @@ pub fn LocalStore.delete_transcript(
     true
 }
 
+/// Undo for a text that was deleted a moment ago: back to its place by date.
+pub fn LocalStore.restore_transcript(
+    mut store: LocalStore,
+    rec: core_protocol.TranscriptRecord,
+) needs { std.sys.Fs } fails { StoreError } {
+    if store.history.any({ r => r.id == rec.id }) { return }
+    let before = store.history.clone()
+    let next: Vec<core_protocol.TranscriptRecord> = Vec.with_capacity(before.len() + 1u64)
+    let placed = false
+    for r in before {
+        if !placed && r.created_at_ms <= rec.created_at_ms {
+            next.push(rec.clone())
+            placed = true
+        }
+        next.push(r.clone())
+    }
+    if !placed { next.push(rec.clone()) }
+    store.history = move next
+    store.save_history() catch {
+        e => {
+            store.history = move before
+            fail e
+        }
+    }
+}
+
 pub fn LocalStore.export_transcript_text(
     store: LocalStore,
     id: str,
@@ -820,7 +846,7 @@ priv fn score_record(
     let raw_l = std.text.lower(rec.raw_text)
     let lang_l = std.text.ascii_lower_str(rec.lang)
     let prof_l = std.text.ascii_lower_str(rec.profile_id)
-    let file_l = std.text.lower(rec.unfinished_file ?? "")
+    let file_l = std.text.lower(rec.source_file ?? (rec.unfinished_file ?? ""))
 
     let score: u64 = 0u64
     if phrase_lower != "" && clean_l.contains(phrase_lower) {

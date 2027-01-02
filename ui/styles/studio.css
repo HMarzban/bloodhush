@@ -385,6 +385,17 @@
     transition: background-color var(--dur-tactile) ease;
   }
   .history-row > * { max-inline-size: 100%; } /* the WebKit of macOS 15 lets a long line run out of the button */
+  .history-file {
+    display: inline-block;
+    max-inline-size: 24ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: bottom;
+  }
+  .history-detail > .row-between:first-child { flex-wrap: wrap; }
+  .history-detail > .row-between:first-child > :first-child { flex-shrink: 0; }
+  .history-detail > .row-between:first-child > :last-child { min-inline-size: 0; }
   .history-row:hover { background: var(--bg-hover); }
   .history-row[aria-selected="true"] { background: var(--bg-active); }
   .history-row:focus-visible { outline-offset: -2px; }
@@ -1048,6 +1059,9 @@
     min-block-size: calc(44px * var(--density-scale));
     padding: calc(11px * var(--density-scale)) 16px;
   }
+  .pack-row:has([data-model-keep]) { flex-wrap: wrap; }
+  .pack-row:has([data-model-keep]) > :last-child { flex-wrap: wrap; justify-content: flex-end; margin-inline-start: auto; }
+  .pack-row:has([data-model-keep]) > :first-child { min-inline-size: 180px; }
   .pack-error { color: var(--color-danger-ink); }
   .pack-row > :first-child {
     flex: 1;

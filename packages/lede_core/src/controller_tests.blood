@@ -1597,6 +1597,14 @@ test "W2-B1.5: history.export rejects external destPath and writes only via save
         let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
         let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
 
+        // Deleted, and taken back; what was never deleted cannot be
+        let gone = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"history.delete\",\"params\":{\"id\":\"tr-1\"}}")
+        assert gone.contains("\"deleted\":true") && ctrl.store.history.len() == 0u64
+        let back = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":22,\"method\":\"history.undoDelete\",\"params\":{\"id\":\"tr-1\"}}")
+        assert back.contains("export safety test") && ctrl.store.history.len() == 1u64
+        let twice = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":23,\"method\":\"history.undoDelete\",\"params\":{\"id\":\"tr-1\"}}")
+        assert twice.contains("error") && ctrl.store.history.len() == 1u64
+
         // External destPath MUST be rejected with RPC_INVALID_PARAMS (-32602) and zero disk write
         let r_bad = ctrl.handle_rpc_json(
             "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"history.export\",\"params\":{\"id\":\"tr-1\",\"format\":\"txt\",\"destPath\":\"/etc/pwn.txt\"}}"

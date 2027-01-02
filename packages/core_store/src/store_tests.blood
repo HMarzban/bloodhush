@@ -283,8 +283,10 @@ test "History search over Persian, CJK and curly-quoted text uses Unicode word b
     // Capital letters of any script, and the name of a recording that was not finished
     let cut_off = sample_rec("u1", 5000u64, "file", "ru", "chat", "Привет из Ёлок", "Привет из Ёлок", false)
     cut_off.unfinished_file = .Some("Överblick.wav")
-    let more: Vec<core_protocol.TranscriptRecord> = [cut_off]
-    for q in ["привет", "ПРИВЕТ ёлок", "överblick", "ÖVERBLICK.WAV"] {
+    let whole = sample_rec("u2", 6000u64, "file", "en", "chat", "nets", "Nets", false)
+    whole.source_file = .Some("Interview 7.mp3")
+    let more: Vec<core_protocol.TranscriptRecord> = [cut_off, whole]
+    for q in ["привет", "ПРИВЕТ ёлок", "överblick", "ÖVERBLICK.WAV", "interview 7"] {
         let found = search_records(more.view_of(), HistoryQuery { q: .Some(q.clone()), limit: 10u64 })
         std.test.assert_eq("$q", found.total_matched, 1u64)
     }
@@ -754,6 +756,25 @@ test "A history that cannot be read at the start is never written over" {
         assert (try store.delete_transcript("tr-3")).is_err()
         std.test.assert_eq("still in the list", store.history.len(), 1u64)
         std.test.assert_eq("all three are in the file", ids_after_open(dir)?.len(), 3u64)
+    }
+}
+
+test "A deleted text that is taken back stands where it stood, also after a restart" {
+    provide { std.sys.MemFs } {
+        let dir = "/undo"
+        let store = LocalStore.open(dir, core_protocol.Platform.Macos)?
+        for (n, at) in [("a", 1u64), ("b", 2u64), ("c", 3u64)] {
+            store.append_transcript(sample_rec(n, at, "mic", "en", "chat", n, n, false))?
+        }
+        for gone in ["a", "b", "c"] {
+            let rec = store.get_transcript(gone)?
+            assert store.delete_transcript(gone)?
+            store.restore_transcript(rec)?
+            store.restore_transcript(rec)?
+            let ids: Vec<str> = []
+            for r in LocalStore.open(dir, core_protocol.Platform.Macos)?.history { ids.push(r.id.clone()) }
+            assert ids == ["c", "b", "a"]
+        }
     }
 }
 

@@ -1033,12 +1033,13 @@ class LedeStore {
     this.update((s) => { s.profileNotice = { text, icon: s.profiles.find((p) => p.id === profileId)?.icon || "sliders" }; });
   }
 
-  pushToast(message, kind = "info") {
+  /** `action` is `{ label, run }`: a button, and more time to reach it. */
+  pushToast(message, kind = "info", action = null) {
     const id = `t-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    this.update((s) => { s.toasts = [...s.toasts.slice(-3), { id, message, kind }]; });
+    this.update((s) => { s.toasts = [...s.toasts.slice(-3), { id, message, kind, action }]; });
     setTimeout(() => {
       this.update((s) => { s.toasts = s.toasts.filter((t) => t.id !== id); });
-    }, kind === "error" ? 8000 : 3200);
+    }, action ? 10000 : kind === "error" ? 8000 : 3200);
   }
 
   isReducedMotion() {

@@ -500,6 +500,8 @@ pub struct LedeController {
     pub models: core_protocol.ModelsSnapshot
     pub audio: core_protocol.AudioSnapshot
     pub clipboard_only_notice: Option<str> = .None
+    /// The last texts that were deleted, for Undo. In memory only, so they are gone for good when the app ends.
+    priv deleted_texts: Vec<core_protocol.TranscriptRecord> = []
     pub meeting_mode: bool = false
     pub hud_visible: bool = false
     /// Set by `app.quit`; the app's main loop ends when it sees it.
@@ -3524,8 +3526,28 @@ priv fn dispatch_rpc(
             core_protocol.RpcResponse.ok(move id, ob.finish())
         }
 
+        "history.undoDelete" => {
+            let tid = j_str(params, "id") ?? ""
+            let back = for r in ctrl.deleted_texts { if r.id == tid { break Option.Some(r.clone()) } } else { Option.None }
+            let rec = match back {
+                .Some(r) => r
+                .None => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INVALID_PARAMS, "This text cannot be brought back any more.")
+            }
+            ctrl.store.restore_transcript(rec) catch {
+                core_store.StoreError.Io { .. }
+                | core_store.StoreError.CorruptData { .. }
+                | core_store.StoreError.NotFound { .. } => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "Not brought back. The disk is full or History cannot be written. Free some space and try again.")
+            }
+            ctrl.deleted_texts.retain { r => r.id != tid }
+            let rv = core_protocol.to_json_value<core_protocol.TranscriptRecord>(rec) catch {
+                std.json.Bad { .. } => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "encode failed")
+            }
+            core_protocol.RpcResponse.ok(move id, move rv)
+        }
+
         "history.delete" => {
             let tid = j_str(params, "id") ?? ""
+            let gone = for r in ctrl.store.history { if r.id == tid { break Option.Some(r.clone()) } } else { Option.None }
             let deleted = ctrl.store.delete_transcript(tid) catch {
                 core_store.StoreError.Io { .. }
                 | core_store.StoreError.CorruptData { .. }
@@ -3534,6 +3556,11 @@ priv fn dispatch_rpc(
                 } else {
                     "Not deleted. The disk is full or History cannot be written. Free some space and try again."
                 })
+            }
+            if deleted && gone is .Some(rec) {
+                let kept: Vec<core_protocol.TranscriptRecord> = [rec]
+                for r in ctrl.deleted_texts { if kept.len() < 4u64 { kept.push(r.clone()) } }
+                ctrl.deleted_texts = move kept
             }
             let ob = new_obj()
             ob.push("deleted", std.json.Value.Bool { value: deleted })
@@ -3558,7 +3585,9 @@ priv fn dispatch_rpc(
             let save_dialog = j_bool(params, "saveDialog") ?? false
             let ob = new_obj()
             if save_dialog {
-                let default_name = "${tid}.${export_format_ext(fmt)}"
+                // The page knows the time zone and the way the person writes dates
+                let proposed = j_str(params, "fileName") ?? ""
+                let default_name = if proposed != "" { proposed } else { "${tid}.${export_format_ext(fmt)}" }
                 emit_notif<FileDialogEvent>("app.file_dialog", FileDialogEvent { open: true })
                 let answer = DesktopHost.save_file_dialog(default_name)
                 emit_notif<FileDialogEvent>("app.file_dialog", FileDialogEvent { open: false })
@@ -4637,6 +4666,7 @@ priv fn file_record(
         injected: false
         segments: segments_from_words(job.words.view_of(), cleaned, duration_ms)
         words: job.words.clone()
+        source_file: .Some(core_protocol.file_name_of(job.path))
     }
 }
 

@@ -403,7 +403,7 @@ function computeStructuralKey(state, localUi, section) {
     localUi.settingsTab, state.hudVisible, localUi.langOpen, localUi.langQuery,
     localUi.historyQuery, localUi.historySource, localUi.selectedHistoryId, localUi.historyViewMode,
     localUi.modelQuery, localUi.modelRegion, localUi.selectedProfileId, localUi.selectedActionId,
-    localUi.dictTab, localUi.customImportOpen, localUi.permPending, localUi.rewriteTest,
+    localUi.dictTab, localUi.packAsked, localUi.customImportOpen, localUi.permPending, localUi.rewriteTest,
     d.phase, d.lastError, d.clipboardOnlyNotice, d.lidSuggestion, d.activeLangSetting, d.activeProfileId, d.pinnedProfileId, d.meetingMode,
     state.supportedMediaExtensions,
     state.toasts.map((t) => [t.id, t.message]),
@@ -713,11 +713,17 @@ export function mountStudio(root) {
           <div class="toast">
             ${icon(t.kind === "error" ? "alert" : "check", { size: 15 })}
             <span class="ui-prose">${escapeHtml(t.message)}</span>
+            ${t.action ? `<button type="button" class="btn btn-sm" data-toast-action="${escapeHtml(t.id)}">${escapeHtml(t.action.label)}</button>` : ""}
           </div>
         `).join("")}
       </div>
     `;
 
+    root.querySelectorAll("[data-toast-action]").forEach((btn) => btn.addEventListener("click", () => {
+      const toast = store.getState().toasts.find((t) => t.id === btn.dataset.toastAction);
+      store.update((s) => { s.toasts = s.toasts.filter((t) => t !== toast); });
+      toast?.action.run();
+    }));
     wireShellEvents(root, state, localUi);
     const viewHost = root.querySelector("#studio-view-host");
     if (viewHost) {
@@ -1294,6 +1300,21 @@ function findHistory(state, localUi) {
   }, localUi.historyQuery.trim() ? 120 : 0);
 }
 
+/** Date and time the way the person's system writes them. */
+const whenLabel = (ms) => (ms > 0 ? new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(ms) : "");
+
+const sourceFile = (item) => item.sourceFile || item.unfinishedFile || "";
+
+/** Sorts by date in any folder, and every system accepts it: "2027-01-02 14-05 interview.txt" */
+function exportName(item, format) {
+  const d = new Date(item.createdAtMs || Date.now());
+  const two = (n) => String(n).padStart(2, "0");
+  const when = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}-${two(d.getMinutes())}`;
+  const chars = [...sourceFile(item).replace(/\.[^.]*$/, "").replace(/[\\/<>:"|?*\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim()];
+  while (new TextEncoder().encode(chars.join("")).length > 180) chars.pop(); // file systems count bytes, and stop at 255
+  return `${[when, chars.join("").trim()].filter(Boolean).join(" ")}.${format}`;
+}
+
 function renderHistoryView(state, localUi) {
   if (!state.history.length) {
     return `
@@ -1320,7 +1341,7 @@ function renderHistoryView(state, localUi) {
     if (!q) return true;
     return (
       item.cleanedText.toLowerCase().includes(q) ||
-      (item.unfinishedFile || "").toLowerCase().includes(q) ||
+      sourceFile(item).toLowerCase().includes(q) ||
       item.rawText.toLowerCase().includes(q) ||
       item.lang.toLowerCase().includes(q) ||
       item.profileId.toLowerCase().includes(q)
@@ -1328,7 +1349,13 @@ function renderHistoryView(state, localUi) {
   });
   const selected = filtered.find((h) => h.id === localUi.selectedHistoryId) || filtered[0] || null;
   if (selected) localUi.selectedHistoryId = selected.id;
-  const metaLine = (item) => `${profileLabel(state, item.profileId)} · ${item.lang.toUpperCase()} · ${durSec(item).toFixed(1)}s${item.unfinishedFile ? " · Not finished" : ""}`;
+  // The list names the recording where the profile would stand; the text beside it has room for both
+  const metaLine = (item, full) => [
+    whenLabel(item.createdAtMs) ? `<bdi>${escapeHtml(whenLabel(item.createdAtMs))}</bdi>` : "",
+    sourceFile(item) ? `<bdi class="history-file" title="${escapeHtml(sourceFile(item))}">${escapeHtml(sourceFile(item))}</bdi>` : "",
+    full || !sourceFile(item) ? escapeHtml(profileLabel(state, item.profileId)) : "",
+    escapeHtml(item.lang.toUpperCase()), `${durSec(item).toFixed(1)}s`, item.unfinishedFile ? "Not finished" : "",
+  ].filter(Boolean).join(" · ");
 
   return `
     <div class="history-split">
@@ -1338,8 +1365,8 @@ function renderHistoryView(state, localUi) {
         <div class="history-list" data-keep-scroll="history-list" role="listbox" aria-label="Recordings">
           ${filtered.map((item) => `
             <button type="button" class="history-row" role="option" aria-selected="${selected?.id === item.id}" data-history-id="${escapeHtml(item.id)}">
-              <span class="bidi-text truncate" dir="${item.rtl ? "rtl" : "auto"}">${escapeHtml(item.cleanedText || item.unfinishedFile || "")}</span>
-              <span class="text-xs muted ltr-isolate">${escapeHtml(metaLine(item))}</span>
+              <span class="bidi-text truncate" dir="${item.rtl ? "rtl" : "auto"}">${escapeHtml(item.cleanedText || sourceFile(item))}</span>
+              <span class="text-xs muted ltr-isolate">${metaLine(item, false)}</span>
             </button>
           `).join("")}
         </div>
@@ -1355,7 +1382,7 @@ function renderHistoryView(state, localUi) {
         <section class="history-detail" aria-label="Transcript">
           <div class="row-between">
             ${segmented("View", "history-mode", [["cleaned", "Cleaned"], ["diff", "Diff"], ["raw", "Raw"]], localUi.historyViewMode, { tabs: true })}
-            <span class="text-xs muted ltr-isolate">${escapeHtml(metaLine(selected))}</span>
+            <span class="text-xs muted ltr-isolate">${metaLine(selected, true)}</span>
           </div>
 
           ${selected.unfinishedFile ? `
@@ -1538,12 +1565,17 @@ function renderPackName(p) {
 
 const packTooltip = (p) => escapeHtml(`${p.filename} · ${p.languages.join(", ")}`);
 
-function renderPackRow(p) {
-  const actions = isBusyStatus(p.status)
+function renderPackRow(p, localUi) {
+  const name = escapeHtml(plainName(p.nameEn));
+  const actions = p.status === "installed" && localUi.packAsked === p.id ? `
+      <span class="ui-prose" id="pack-question">Delete it? To get it back you download <span class="ltr-isolate">${formatBytes(p.sizeBytes)}</span> again.</span>
+      <button type="button" class="btn btn-sm btn-danger" data-model-delete-yes="${escapeHtml(p.id)}" aria-label="Delete ${name}">Delete</button>
+      <button type="button" class="btn btn-sm" data-model-keep aria-describedby="pack-question">Keep</button>
+    ` : isBusyStatus(p.status)
     ? renderDownloadProgressControl(p.id, p.status, p.progress, p.speedBps)
     : p.status === "installed" ? `
       <button type="button" class="btn btn-sm" aria-pressed="${Boolean(p.pinnedInRam)}" data-model-pin="${escapeHtml(p.id)}" title="Keep in memory">${icon("pin", { size: 13 })} ${p.pinnedInRam ? "Pinned" : "Pin"}</button>
-      <button type="button" class="btn btn-sm btn-ghost btn-icon" data-model-delete="${escapeHtml(p.id)}" aria-label="Delete ${escapeHtml(plainName(p.nameEn))}" title="Delete">${icon("trash", { size: 13 })}</button>
+      <button type="button" class="btn btn-sm btn-ghost btn-icon" data-model-delete="${escapeHtml(p.id)}" aria-label="Delete ${name}" title="Delete">${icon("trash", { size: 13 })}</button>
     ` : `
       ${p.status === "error" ? `<span class="badge badge-danger">Failed</span>` : ""}
       ${renderDownloadButton(p.id, p.status)}
@@ -1600,7 +1632,7 @@ function renderLanguagesView(state, localUi) {
     </div>
 
     ${packs.length
-      ? `<div class="inset-group">${packs.map(renderPackRow).join("")}</div>`
+      ? `<div class="inset-group">${packs.map((p) => renderPackRow(p, localUi)).join("")}</div>`
       : `<div class="quiet-empty"><span class="ui-prose">No matches</span></div>`}
 
     ${disclosure("languages-advanced", "Advanced", `
@@ -2560,7 +2592,7 @@ function wireViewEvents(root, state, localUi, cleanups) {
       mutate("history.delete", { id: hid }, { optimistic: (s) => { s.history = s.history.filter((h) => h.id !== hid); } })
         .then((r) => {
           askAgain();
-          if (r !== undefined) store.pushToast("Deleted", "info");
+          if (r !== undefined) store.pushToast("Deleted", "info", isLiveBackend() ? { label: "Undo", run: () => undoDelete(hid, () => { localUi.selectedHistoryId = hid; askAgain(); }) } : null);
           else store.update(() => {});
         });
     });
@@ -2574,7 +2606,24 @@ function wireViewEvents(root, state, localUi, cleanups) {
   });
   wireLocalPick("model-region", "modelRegion");
   root.querySelectorAll("[data-model-delete]").forEach((btn) => {
-    btn.addEventListener("click", () => mutate("model.delete", { packId: btn.dataset.modelDelete }));
+    btn.addEventListener("click", () => {
+      localUi.packAsked = btn.dataset.modelDelete;
+      store.update(() => {});
+      document.querySelector("[data-model-keep]")?.focus();
+    });
+  });
+  const keepPack = () => {
+    const id = localUi.packAsked;
+    localUi.packAsked = null;
+    store.update(() => {});
+    [...document.querySelectorAll("[data-model-delete]")].find((b) => b.dataset.modelDelete === id)?.focus();
+  };
+  root.querySelector("[data-model-keep]")?.addEventListener("click", keepPack);
+  root.querySelector("[data-model-keep]")?.closest(".pack-row").addEventListener("keydown", (ev) => { if (ev.key === "Escape") keepPack(); });
+  root.querySelector("[data-model-delete-yes]")?.addEventListener("click", (ev) => {
+    localUi.packAsked = null;
+    mutate("model.delete", { packId: ev.currentTarget.dataset.modelDeleteYes });
+    store.update(() => {});
   });
   root.querySelectorAll("[data-model-pin]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -3002,10 +3051,20 @@ function durSec(item) {
   return (typeof item.durationMs === "number" ? item.durationMs : (item.durationSec || 0) * 1000) / 1000;
 }
 
+async function undoDelete(id, askAgain) {
+  const record = await mutate("history.undoDelete", { id });
+  if (!record) return;
+  askAgain();
+  store.update((s) => {
+    const at = s.history.findIndex((h) => h.createdAtMs <= record.createdAtMs);
+    if (!s.history.some((h) => h.id === id)) s.history.splice(at < 0 ? s.history.length : at, 0, normalizeRecord(record));
+  });
+}
+
 async function exportTranscript(item, format) {
   if (hasNativeBridge() || getTransportMode() === "native") {
     try {
-      const res = await rpc("history.export", { id: item.id, format, saveDialog: true });
+      const res = await rpc("history.export", { id: item.id, format, saveDialog: true, fileName: exportName(item, format) });
       if (res && !res.cancelled) {
         store.pushToast(`Exported .${format}`, "success");
       }
@@ -3040,7 +3099,7 @@ async function exportTranscript(item, format) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = `${BRAND.exportPrefix}-${item.id}.${format}`;
+  a.download = exportName(item, format);
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   store.pushToast(`Exported .${format}`, "success");

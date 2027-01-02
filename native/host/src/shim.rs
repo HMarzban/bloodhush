@@ -939,7 +939,7 @@ pub unsafe extern "C" fn lede_shim_dialog_open_files(
 pub fn sanitize_save_default_name(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
-        .filter(|&ch| ch != '/' && ch != '\\' && !ch.is_control())
+        .filter(|&ch| !r#"/\<>:"|?*"#.contains(ch) && !ch.is_control())
         .collect();
     let trimmed = cleaned
         .trim_start_matches(|ch: char| ch == '-' || ch == '.' || ch.is_whitespace())
@@ -1943,6 +1943,7 @@ mod tests {
         assert_eq!(sanitize_save_default_name("../../etc/passwd"), "etcpasswd");
         assert_eq!(sanitize_save_default_name("..\\..\\evil.txt"), "evil.txt");
         assert_eq!(sanitize_save_default_name("\x00\n--bad\r\tname.txt"), "badname.txt");
+        assert_eq!(sanitize_save_default_name("2027-01-02 14-05 what: now?.txt"), "2027-01-02 14-05 what now.txt");
         assert_eq!(sanitize_save_default_name("---"), "transcript.txt");
         assert_eq!(sanitize_save_default_name("///..."), "transcript.txt");
         assert_eq!(sanitize_save_default_name(""), "transcript.txt");

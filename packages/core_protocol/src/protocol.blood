@@ -466,6 +466,8 @@ pub struct TranscriptRecord {
     pub words: Vec<WordTimestamp> = []
     /// The name of a recording that the system cut off when it ended the app: the text is what there was until then.
     @std.Json(omit_empty: true) pub unfinished_file: Option<str> = .None
+    /// The name of the recording the text was made from. Nothing for what was spoken, and for texts older than 1.1.1.
+    @std.Json(omit_empty: true) pub source_file: Option<str> = .None
 }
 
 @derive(std.Json, Eq, Show)

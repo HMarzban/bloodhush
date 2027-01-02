@@ -31,6 +31,7 @@ async function app(name, os, more) {
     nativeEarcons: false, permissions: none, shortcuts: keys(os === "windows"), keyLabel: "", history: [spoken], supportedMediaExtensions: ["wav"],
     ui: { preset: "glass-pill", theme: "dark", uiDirection: "ltr", earconsEnabled: true, hudShowLivePreview: true }, ...more,
   });
+  let gone = null;
   const held = []; // answers to methods named in `more.hold` wait until the test lets them go
   const answer = (method, params) => {
     calls.push({ method, params });
@@ -44,7 +45,8 @@ async function app(name, os, more) {
     if (method === "data.noticeRead") state.dataNotice = "";
     if (method === "shortcut.newsRead") state.keyNews = false;
     if (method === "shortcut.save") Object.assign(state.shortcuts.find((k) => k.actionId === params.actionId), params);
-    if (method === "history.delete" && more.all) { more.all.splice(more.all.findIndex((r) => r.id === params.id), 1); state.history = more.all.slice(0, 50); return { deleted: true }; }
+    if (method === "history.delete" && more.all) { gone = more.all.findIndex((r) => r.id === params.id); gone = [gone, more.all.splice(gone, 1)[0]]; state.history = more.all.slice(0, 50); return { deleted: true }; }
+    if (method === "history.undoDelete" && gone) { more.all.splice(gone[0], 0, gone[1]); state.history = more.all.slice(0, 50); return gone[1]; }
     if (method === "history.query") {
       const hits = (more.all || state.history).filter((r) => (!params.source || r.source === params.source) && r.cleanedText.toLowerCase().includes((params.q || "").toLowerCase()));
       return { items: hits.slice(0, params.limit), totalMatched: hits.length };
@@ -696,11 +698,70 @@ async function kept() {
   await page.locator("[data-delete-history]").click();
   await shows(0, "an old entry can be deleted");
   check("and is gone for the app too", a.called("history.delete")[0]?.params.id === "tr-311" && await has(page, "No matches"), await text(page));
+  const undo = page.locator(".toast [data-toast-action]");
+  check("with a way back", await undo.innerText() === "Undo");
+  await undo.click();
+  await shows(1, "Undo brings it back to the list");
+  check("and its text, and the button goes", a.called("history.undoDelete").at(-1).params.id === "tr-311" && await has(page, "Entry number 311.") && await undo.count() === 0, await text(page));
+  await page.locator("[data-delete-history]").click();
+  await shows(0, "and it can be deleted again");
   await page.locator("#history-search").fill("");
   await page.locator("[data-history-source=file]").click();
   await shows(50, "only recordings of files, from all entries");
   check("with their number", await has(page, "50 of 159"), await text(page));
   await a.kill();
+
+  // Date, time and the name of the recording, in the list and in the name of an export
+  const at = new Date(2027, 0, 2, 14, 5).getTime();
+  const c = await app("dates", "linux", { ...linux, history: [
+    { ...spoken, id: "tr-3", createdAtMs: at, source: "file", sourceFile: "Interview: part 1?.final.mp3" },
+    { ...spoken, id: "tr-2", createdAtMs: at - 60000 },
+    { ...spoken, id: "tr-1", createdAtMs: at - 120000, source: "file", sourceFile: `${"ß".repeat(300)}.wav` },
+  ] });
+  const dated = await c.open();
+  await go(dated, "history");
+  const here = await dated.evaluate((ms) => new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(ms), at);
+  const plain = (s) => s.replace(/\s/g, " ");
+  const said = await dated.locator(".history-row").allInnerTexts();
+  check("History says when, the way the system writes it", plain(said[0]).includes(plain(here)), `${here} || ${said}`);
+  check("and for a file which recording", said[0].includes("Interview: part 1?.final.mp3") && !/mp3|wav/.test(said[1]), String(said));
+  for (const [id, name] of [["tr-3", "2027-01-02 14-05 Interview part 1 .final.txt"], ["tr-2", "2027-01-02 14-04.txt"]]) {
+    await dated.locator(`[data-history-id="${id}"]`).click();
+    await dated.locator('[data-export-fmt="txt"]').click();
+    await dated.waitForTimeout(50);
+    check(`the export of ${id} is named after its date`, c.called("history.export").at(-1).params.fileName === name, c.called("history.export").at(-1).params.fileName);
+  }
+  await dated.locator('[data-history-id="tr-1"]').click();
+  await dated.locator('[data-export-fmt="srt"]').click();
+  await dated.waitForTimeout(50);
+  const long = c.called("history.export").at(-1).params.fileName;
+  check("a very long name still fits into a file system", Buffer.byteLength(long) < 220 && long.endsWith("ß.srt"), long);
+  for (const width of [1100, 860, 390]) {
+    await dated.setViewportSize({ width, height: 760 });
+    const over = await dated.evaluate(() => [document.documentElement.scrollWidth - innerWidth, ...[...document.querySelectorAll(".history-row, .history-detail > .row-between")].map((e) => e.scrollWidth - e.clientWidth)]);
+    check(`and into the page, ${width} wide`, over.every((px) => px <= 0), String(over));
+    if (process.env.SHOTS) await dated.screenshot({ path: `${process.env.SHOTS}/history-${width}.png` });
+  }
+  await dated.setViewportSize({ width: 1100, height: 760 });
+
+  // A language is a download: it is asked about first
+  await go(dated, "languages");
+  const bin = dated.locator("[data-model-delete]").first();
+  await bin.click();
+  check("deleting a language asks first, with the size, and Keep has the keyboard", c.called("model.delete").length === 0 && /To get it back you download [\d.]+ MiB again/.test(await text(dated)) && await dated.evaluate(() => document.activeElement.matches("[data-model-keep]")), await text(dated));
+  if (process.env.SHOTS) await dated.screenshot({ path: `${process.env.SHOTS}/pack.png` });
+  await dated.setViewportSize({ width: 390, height: 760 });
+  const asked = await dated.evaluate(() => { const row = document.querySelector("[data-model-keep]").closest(".pack-row"); return [row.scrollWidth - row.clientWidth, document.documentElement.scrollWidth - innerWidth, row.firstElementChild.clientWidth]; });
+  check("the question fits a narrow window", asked[0] <= 0 && asked[1] <= 0 && asked[2] > 100, String(asked));
+  if (process.env.SHOTS) await dated.screenshot({ path: `${process.env.SHOTS}/pack-390.png` });
+  await dated.setViewportSize({ width: 1100, height: 760 });
+  await dated.keyboard.press("Escape");
+  check("Esc keeps it", c.called("model.delete").length === 0 && await dated.locator("[data-model-keep]").count() === 0 && await dated.evaluate(() => document.activeElement.matches("[data-model-delete]")));
+  await bin.click();
+  await dated.locator("[data-model-delete-yes]").click();
+  check("Delete deletes it", c.called("model.delete").length === 1 && await dated.locator("[data-model-keep]").count() === 0);
+  check("dates and languages: no error in the page", c.problems.length === 0, c.problems.join(" | "));
+  await c.kill();
 
   const lost = "The settings file was damaged, so all settings are new.";
   const b = await app("lost", "linux", { ...linux, dataNotice: lost, ui: { preset: "glass-pill", theme: "light", accent: "cobalt", customAccentHsl: { h: 137, s: 78, l: 52 }, hudShowLivePreview: true } });

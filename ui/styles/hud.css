@@ -1121,6 +1121,7 @@
     min-inline-size: 0;
     overflow-wrap: anywhere;
   }
+  .hud-root .hud-notice-banner[data-profile-notice] { padding-inline-end: 14px; }
   .hud-notice-banner > svg { color: var(--color-warning-ink); flex-shrink: 0; }
   .hud-error-banner > svg { color: var(--color-danger-ink); flex-shrink: 0; }
   .hud-root[data-preset="notch-island"] .hud-notice-banner {
