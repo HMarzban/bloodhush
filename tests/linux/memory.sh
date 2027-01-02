@@ -51,11 +51,12 @@ unmeasured() { for w in $(xdotool search --onlyvisible --name HUD); do xdotool g
 stood=0; wrong=0
 texts() { cat "$data/history.ndjson"; }
 written() { [ "$(texts | wc -l)" -gt "$before" ] || [ "$SECONDS" -ge "$end" ]; }
-# The sentence, give or take three words: a busy computer makes the sound stutter. 150 whole ones had 7 to 10 of these, 4 cut ones 5 or 6
+# The sentence, give or take three words: a busy computer makes the sound stutter. 150 whole ones had 7 to 10 of these, 4 cut ones 5 or 6.
+# And its last word, or a lost end would pass: 80 of 80 had it
 right() {
   local w n=0
   for w in quick brown fox jumps over lazy dog near river bank; do [[ ${text,,} != *$w* ]] || n=$((n + 1)); done
-  [ "$n" -ge 7 ]
+  [ "$n" -ge 7 ] && [[ ${text,,} == *bank* ]]
 }
 mb() { awk '/^Anonymous:/ { print int($2 / 1024) }' "/proc/$(web)/smaps_rollup"; }
 for i in $(seq "$count"); do

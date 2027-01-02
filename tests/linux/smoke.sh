@@ -128,7 +128,7 @@ check "the socket is for this user only" test "$(stat -c %a "$sock")" = 600
 # ---- dictate ----
 if [ -n "$models" ]; then
   texts() { cat "$data/history.ndjson" 2>/dev/null; }
-  heard() { texts | grep -qi "fox jumps over the lazy dog"; }
+  heard() { texts | grep -qi "fox jumps over the lazy dog near the river *bank"; }
   listening() { prop IconName | grep -q bloodhush-live; }
   # GNOME's panel only gets round to asking for a new icon when its shell is at rest, and on X11 a moving display keeps it busy
   gdbus monitor --session --dest "$item" > "$dir/told" & helpers+=($!)
