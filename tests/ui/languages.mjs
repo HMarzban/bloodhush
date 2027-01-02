@@ -140,7 +140,8 @@ check("window: a language that is only not chosen can wait", await page.locator(
 await page.tell("final", { cleanedText: EN, rawText: EN, lang: "en", rtl: false });
 check("window: then it is offered", (await page.see("[data-language-notice]")).includes("Sounds like Russian, which is not in Languages to Detect."));
 await page.locator("[data-lang-add]").click();
-check("window: and added", page.calls.findLast((c) => c.method === "asr.setConfig")?.params.lidCandidates.includes("ru"));
+const detect = () => page.calls.findLast((c) => c.method === "asr.setConfig")?.params.lidCandidates.join();
+check("window: and added, without the others of its model", detect() === "ru", detect());
 
 await page.locator('[data-nav="history"]').click();
 await page.locator('[data-history-id="mixed"]').click();
@@ -153,12 +154,21 @@ await page.locator('[data-history-id="old"]').click();
 check("History: a text of before is what it was", (await page.see(".history-detail .transcript-surface")) === "Hello there.");
 
 await page.locator('.nav-item[data-nav="languages"]').click();
+const pills = page.locator("[data-lid-lang]");
+check("Languages: every installed language can be chosen by itself", (await pills.allInnerTexts()).join() === "English,Russian,Ukrainian,Persian", (await pills.allInnerTexts()).join());
+check("Languages: what was added is chosen", await page.locator('[data-lid-lang="ru"]').getAttribute("aria-pressed") === "true");
+await page.locator('[data-lid-lang="en"]').click();
+await page.locator('[data-lid-lang="ru"]').click();
+check("Languages: English without Russian", detect() === "en", detect());
+await page.locator("[data-lid-clear]").click();
+check("Languages: with none chosen all count", detect() === "" && !(await page.locator('[data-lid-lang][aria-pressed="true"]').count()));
 await page.evaluate(() => document.querySelectorAll("details").forEach((d) => { d.open = true; }));
 check("Languages: following is on", await page.locator("#asr-follow").getAttribute("aria-checked") === "true");
 await page.locator("#asr-follow").click();
 check("Languages: and can be turned off", page.calls.findLast((c) => c.method === "asr.setConfig")?.params.followLanguage === false);
 await page.locator("#asr-tinylid").click();
 check("Languages: nothing to follow without detection", await page.locator("#asr-follow").isDisabled());
+check("Languages: and nothing to choose", await pills.count() === 0);
 
 await files.kill();
 await finish();
