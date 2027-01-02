@@ -27,6 +27,7 @@
 
 - `lede_shim_keys_keep`: keys that the app in front does not get while somebody speaks. macOS: a second event tap, switched on only then, and only with permission for every app. Windows: in the keyboard hook. X11: grabs, given back at the end.
 - macOS: the window of the display asks the page what is under the pointer and lets clicks through where nothing is drawn.
+- Windows: Enter or a shortcut of Bloodhush held for longer than half a second no longer reaches the app in front with its repeats, and Alt+Shift+D held no longer switches Hands-Free on and off.
 - `LEDE_INJECT_FLAG_RETURN`: Return after the paste, 120 ms later on macOS, 150 on Windows, 60 on X11.
 
 ## [1.1.1] - 2027-01-02

@@ -35,6 +35,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Chan
 - **Two dictations right after each other both arrive.** The app in front fetches the text from the clipboard a moment after the paste, and could find the second one there for the first. Now the second waits for half a second, and texts that wait for the same app go there together.
 - **Commit & Return presses Return**, after the text has arrived, so a message in a chat is sent. It used to add a new line only. It also works while you still hold the dictation key. On Windows, on Linux with X11, and on a Mac with Accessibility for all apps, the app in front no longer gets the key before the text.
 - Another key no longer throws a recording away. In the first half second it still does, because then it is a shortcut of the app in front, such as Right Ctrl + C.
+- Windows: a shortcut that is held for long works once. Alt+Shift+D switched Hands-Free on and off and lost the text.
 - "New line" said alone, at the beginning or at the end is a line break. It used to write a full stop.
 - macOS: the shortcuts for Switch Profile and Hands-Free no longer write "µ" or "Î" into the text.
 - Auto-Detect says when Language Detection is not installed, and has a button for it. Fetched on the command line, it works without a restart.
