@@ -15,6 +15,7 @@
  *      answers there (see initIpc). A page that loses the app goes "offline"; it never invents text.
  */
 
+import { hasEnded, tellEnd } from "./recordings.js";
 import { store, formatTimer, joinTinyAsrWords, CORE_MODELS } from "./store.js";
 import { checkShortcutConflict } from "./shortcuts.js";
 import { playEarcon } from "./earcons.js";
@@ -388,11 +389,15 @@ export function dispatchNotification(method, params) {
         let job = s.fileJobs.find((j) => j.id === params.jobId);
         if (!job) {
           // Progress can outrun the file.enqueue response; create the row on first sight
-          job = { id: params.jobId, filename: params.filename || params.jobId, status: "processing", progress: 0, words: [] };
+          job = { id: params.jobId, filename: params.filename || params.jobId, status: "queued", progress: 0 };
           s.fileJobs.unshift(job);
         }
-        Object.assign(job, params, { id: params.jobId });
+        // A last word about the work can come after Cancel
+        if (hasEnded(job) && !hasEnded(params)) return;
+        // What is not said is not so any more, but for the beginning of the text
+        Object.assign(job, { minutesLeft: 0, missing: null, readToMs: 0 }, params, { id: params.jobId });
       });
+      if (hasEnded(params)) tellEnd(params);
       // The app has put the text into History; this page has not seen it yet
       if (params.status === "done" && isLiveBackend()) {
         rpc("state.getSnapshot").then((snap) => store.mergeSnapshot(snap, { skipDictation: true })).catch(() => { /* the next change brings it */ });
@@ -1071,41 +1076,31 @@ function handleDemoRpc(method, params) {
       for (const path of params.paths || []) {
         const jobId = `job-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
         jobIds.push(jobId);
-        const fname = path.split(/[\\/]/).pop() || path;
-        store.update((st) => {
-          st.fileJobs.unshift({
-            id: jobId, filename: fname, status: "processing", progress: 0.1, positionSec: 1.2,
-            rtfSpeed: "52× playback speed", detectedLang: params.lang === "auto" ? "en" : params.lang, words: [],
-          });
-        });
-        let prog = 0.1;
+        const filename = path.split(/[\\/]/).pop() || path;
+        const lang = params.lang === "auto" ? "en" : params.lang;
+        const words = [
+          ["Transcribed", 0, 650], [filename, 680, 1400], ["locally", 1450, 2100], ["with", 2120, 2400], ["TinyASR.", 2440, 3150],
+        ].map(([text, startMs, endMs]) => ({ text, startMs, endMs, join: false }));
+        const text = joinTinyAsrWords(words);
+        const tell = (news) => broadcastLocal("file.job_progress", { jobId, filename, lengthMs: 12400, langs: [lang], ...news });
+        let progress = 0;
+        tell({ status: "running", progress });
         const t = setInterval(() => {
-          prog = Math.min(1, prog + 0.3);
-          if (prog >= 1) {
-            clearInterval(t);
-            const transcriptId = `tr-file-${Date.now()}`;
-            const words = [
-              { text: "Transcribed", startMs: 0, endMs: 650, join: false },
-              { text: fname, startMs: 680, endMs: 1400, join: false },
-              { text: "locally", startMs: 1450, endMs: 2100, join: false },
-              { text: "with", startMs: 2120, endMs: 2400, join: false },
-              { text: "TinyASR", startMs: 2440, endMs: 3150, join: false },
-              { text: "v10.", startMs: 3180, endMs: 3600, join: false },
-            ];
-            const text = joinTinyAsrWords(words);
-            store.update((st) => {
-              const job = st.fileJobs.find((j) => j.id === jobId);
-              if (job) { job.status = "done"; job.progress = 1; job.positionSec = 12.4; job.transcriptId = transcriptId; job.text = text; job.words = words; }
-              st.history.unshift({
-                id: transcriptId, createdAtMs: Date.now(), durationMs: 12400, source: "file",
-                profileId: params.profileId || "raw", lang: params.lang === "auto" ? "en" : params.lang,
-                rtl: false, wordCount: words.length, starred: false, rawText: text, cleanedText: text,
-                segments: [{ startMs: 0, endMs: 12400, text }], words,
-              });
+          progress += 0.3;
+          const job = store.getState().fileJobs.find((j) => j.id === jobId);
+          if (progress < 1 && job?.status !== "cancelled") return tell({ status: "running", progress, text });
+          clearInterval(t);
+          if (job?.status === "cancelled") return;
+          const transcriptId = `tr-file-${Date.now()}`;
+          store.update((st) => {
+            st.history.unshift({
+              id: transcriptId, createdAtMs: Date.now(), durationMs: 12400, source: "file",
+              profileId: params.profileId || "raw", lang, parts: [],
+              rtl: false, wordCount: words.length, starred: false, rawText: text, cleanedText: text,
+              segments: [{ startMs: 0, endMs: 12400, text }], words,
             });
-          } else {
-            broadcastLocal("file.job_progress", { jobId, status: "processing", progress: prog, positionSec: +(prog * 12.4).toFixed(1), rtfSpeed: "54× playback speed" });
-          }
+          });
+          tell({ status: "done", progress: 1, transcriptId, workedMs: 1000, text });
         }, 250);
       }
       return { jobIds };

@@ -165,19 +165,6 @@ pub struct ModelDownloadProgressEvent {
     pub error: Option<str> = .None
 }
 
-@derive(std.Json, Eq, Show)
-pub struct FileJobProgressEvent {
-    @std.Json(rename_all: "camelCase") pub job_id: str
-    pub filename: str = ""
-    pub status: str
-    pub progress: f32
-    pub position_sec: f32 = 0.0f32
-    pub rtf_speed: str
-    @std.Json(omit_empty: true) pub detected_lang: Option<str> = .None
-    @std.Json(omit_empty: true) pub transcript_id: Option<str> = .None
-    @std.Json(omit_empty: true) pub error: Option<str> = .None
-}
-
 // -----------------------------------------------------------------------------
 // Internal Tracking Types
 // -----------------------------------------------------------------------------
@@ -192,22 +179,6 @@ pub struct ActiveDownload {
     pub last_bytes: u64 = 0u64
     pub last_progress_ms: u64 = 0u64
     pub last_speed_bps: u64 = 0u64
-}
-
-@derive(Eq, Show)
-pub struct QueuedFileJob {
-    pub job_id: str
-    pub path: str
-    pub lang: str
-    pub profile_id: str
-    pub cancelled: bool = false
-    pub handle: Option<u64> = .None
-    pub started_ms: u64 = 0u64
-    pub words: Vec<core_protocol.WordTimestamp> = []
-    pub text: str = ""
-    pub detected_lang: Option<str> = .None
-    pub duration_sec: f32 = 0.0f32
-    pub position_sec: f32 = 0.0f32
 }
 
 @derive(Eq, Show)
@@ -554,7 +525,11 @@ pub struct LedeController {
     /// What happened to the files of the person at the start, until the page says that it was read
     priv data_notice: str = ""
     priv active_downloads: Vec<ActiveDownload> = []
+    /// Recordings to write down, one after the other. `recording` is the work on the first.
     priv file_jobs: Vec<QueuedFileJob> = []
+    priv recording: Option<RecordingRun> = .None
+    /// Recordings that are done, for `file.again`
+    priv past_files: Vec<QueuedFileJob> = []
     priv pin_for_utterance_only: bool = false
     priv rewrite_next_utterance: bool = false
     pub language_options: Vec<core_protocol.LanguageOption> = []
@@ -1010,7 +985,7 @@ pub fn LedeController.preload_models(mut ctrl: LedeController) needs { AsrEngine
 }
 
 /// Adaptive main-loop sleep timeout in ms:
-/// - `1` when active file jobs or model downloads are running (and not paused by live dictation)
+/// - `1` while a model is downloaded, `5` to `25` while a recording is written down (other threads do that work)
 /// - `16` during active dictation, non-blocking rewrite (`Cleaning`), mic connecting, or shortcut capture
 /// - `100` for short UI/shortcut debounces (post-commit HUD hide or active key session)
 /// - `30000` when fully idle (or bounded by the next permission backoff poll if unresolved)
@@ -1018,9 +993,8 @@ pub fn LedeController.next_poll_timeout_ms(ctrl: LedeController, now_ms: u64) ->
     if ctrl.dictating || ctrl.pending_rewrite is .Some(_) || ctrl.waiting_pastes.len() > 0u64 || ctrl.dictation.mic_connecting || ctrl.fsm.capturing || ctrl.rearm_keys {
         return 16u32
     }
-    if ctrl.file_jobs.len() > 0u64 || ctrl.active_downloads.len() > 0u64 {
-        return 1u32
-    }
+    if ctrl.active_downloads.len() > 0u64 { return 1u32 }
+    if ctrl.file_jobs.len() > 0u64 { return file_poll_ms(ctrl) }
     if ctrl.hud_hide_at_ms != 0u64
         || !(ctrl.fsm.session is core_shortcuts.ActiveSessionState.Idle)
         || ctrl.fsm.active_keys.len() > 0u64 {
@@ -1078,13 +1052,14 @@ pub fn LedeController.end_now(
 ) needs { std.sys.Fs, std.sys.Clock, DesktopHost, AsrEngine } {
     let _ = save_running_dictation(mut ctrl, SAVED_BEFORE_QUIT, now_ms)
     ctrl.quit_requested = true
+    let run = std.mem.replace(mut ctrl.recording, .None)
     for job in std.mem.replace(mut ctrl.file_jobs, []) {
-        if job.handle is .Some(h) { AsrEngine.file_cancel(h) }
+        let here = std.mem.replace(mut run, .None)
+        if here is .Some(r) { r.close() }
         if !job.cancelled {
-            let prof = core_context.match_profile(ctrl.store.settings.profiles.view_of(), "", "", "", .Some(job.profile_id.clone()))
-            let part = job.clone()
-            part.duration_sec = 0.0f32 // the length of the text there is, not of the whole recording
-            let rec = file_record(mut ctrl, part, prof, now_ms)
+            // The length of the text there is, not of the whole recording
+            let (parts, length_ms): (Vec<SpokenPart>, u64) = if here is .Some(r) { (r.parts.clone(), r.written_ms()) } else { ([], 0u64) }
+            let rec = file_record(mut ctrl, job, move parts, length_ms, now_ms)
             rec.unfinished_file = .Some(core_protocol.file_name_of(job.path))
             // On a full disk there is nobody left to tell
             let _ = try { ctrl.store.append_transcript(move rec)?; true } catch {
@@ -1177,10 +1152,8 @@ pub fn LedeController.shutdown(mut ctrl: LedeController) needs { DesktopHost, As
         DesktopHost.https_download_cancel(dl.job_id)
     }
     ctrl.active_downloads.clear()
-    for j in ctrl.file_jobs {
-        if j.handle is .Some(h) { AsrEngine.file_cancel(h) }
-        DesktopHost.cleanup_upload(j.path)
-    }
+    if std.mem.replace(mut ctrl.recording, .None) is .Some(run) { run.close() }
+    for j in ctrl.file_jobs { DesktopHost.cleanup_upload(j.path) }
     ctrl.file_jobs.clear()
     DesktopHost.clear_hotkeys()
     AsrEngine.shutdown_all()
@@ -1709,28 +1682,6 @@ priv fn fallback_installed_lang(ctrl: LedeController) -> str {
     LID_FALLBACK_LANG
 }
 
-priv fn enqueue_file_paths(
-    mut ctrl: LedeController,
-    paths: [str],
-    lang: str,
-    prof_id: str,
-) -> Vec<str> {
-    let ids: Vec<str> = []
-    for path in paths {
-        let jid = "job-${ctrl.next_job_seq}"
-        ctrl.next_job_seq += 1u64
-        ids.push(jid.clone())
-        ctrl.quit_told_files = false
-        ctrl.file_jobs.push(QueuedFileJob {
-            job_id: jid
-            path: path.clone()
-            lang: lang.clone()
-            profile_id: prof_id.clone()
-        })
-    }
-    ids
-}
-
 priv fn pack_status_of(ctrl: LedeController, pack_id: str) -> core_protocol.ModelStatus {
     match pack_id {
         "silero_vad" => return ctrl.models.core.silero_vad
@@ -1780,6 +1731,7 @@ priv fn start_dictation_internal(
             return sid.clone()
         }
     }
+    hold_recording(mut ctrl, now_ms)
 
     // Friendly 0-model error so the UI renders a 1-click "Install Starter Pack" CTA.
     if !has_any_installed_asr_pack(ctrl) {
@@ -3576,6 +3528,16 @@ priv fn dispatch_rpc(
             core_protocol.RpcResponse.ok(move id, j_ok_val())
         }
 
+        "file.again" => {
+            let old = file_to_write_again(mut ctrl, j_str(params, "jobId") ?? "")
+            let .Some(job) = old else {
+                return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INVALID_PARAMS, "unknown recording")
+            }
+            let ob = new_obj()
+            ob.push("jobId", std.json.Value.Str { value: job })
+            core_protocol.RpcResponse.ok(move id, ob.finish())
+        }
+
         "history.query" => {
             let q = core_store.HistoryQuery {
                 q: j_str(params, "q")
@@ -3957,7 +3919,7 @@ priv fn flip_language_internal(
 /// 2. Polls active foreground app & auto-switches Context Profile
 /// 3. Polls non-blocking local LLM rewrites (`PendingRewrite`)
 /// 4. Pumps mic PCM into `AsrEngine` & emits 30Hz `audio.spectrum`
-/// 5. When not actively dictating, polls model downloads & batch file transcription jobs
+/// 5. Gives the threads of a recording their work, or holds them while someone dictates; then also no model downloads
 pub fn LedeController.tick(
     mut ctrl: LedeController,
     now_ms: u64,
@@ -3972,10 +3934,8 @@ pub fn LedeController.tick(
     tick_pending_rewrite(mut ctrl, now_ms)
     tick_waiting_pastes(mut ctrl, now_ms)
     tick_audio_and_asr(mut ctrl, now_ms)
-    if !ctrl.dictating {
-        tick_downloads(mut ctrl, now_ms)
-        tick_file_jobs(mut ctrl, now_ms)
-    }
+    if !ctrl.dictating { tick_downloads(mut ctrl, now_ms) }
+    tick_file_jobs(mut ctrl, now_ms)
 }
 
 priv fn perm_is_resolved(p: core_protocol.PermissionState) -> bool {
@@ -4583,214 +4543,4 @@ priv fn tick_downloads(mut ctrl: LedeController, now_ms: u64) needs { std.sys.Fs
             DesktopHost.set_tray_state(TrayStatus.Idle, "Bloodhush — Ready")
         }
     }
-}
-
-/// How fast a file is read, compared with playing it. Nothing while that is not known.
-pub fn rtf_label(position_sec: f32, wall_ms: u64) -> str {
-    if wall_ms == 0u64 || position_sec <= 0.0f32 { return "" }
-    let x10 = (position_sec.to_f64() * 10_000.0 / wall_ms.to_f64()).to_u64()
-    "${x10 / 10u64}.${x10 % 10u64}× playback speed"
-}
-
-/// File steps per poll tick: keeps the main thread responsive while streaming
-/// `tinyasr_file_*` (each step pushes one PCM chunk and drains word batches).
-priv const FILE_STEPS_PER_TICK: u64 = 2u64
-
-priv fn emit_file_progress(job: QueuedFileJob, status: str, progress: f32, now_ms: u64, error: Option<str>, transcript_id: Option<str>) needs { DesktopHost } {
-    let wall = if now_ms >= job.started_ms { now_ms - job.started_ms } else { 0u64 }
-    emit_notif<FileJobProgressEvent>("file.job_progress", FileJobProgressEvent {
-        job_id: job.job_id.clone()
-        filename: core_protocol.file_name_of(job.path)
-        status: status.clone()
-        progress
-        position_sec: job.position_sec
-        rtf_speed: rtf_label(job.position_sec, wall)
-        detected_lang: job.detected_lang.clone()
-        transcript_id: transcript_id.clone()
-        error: error.clone()
-    })
-}
-
-priv fn tick_file_jobs(
-    mut ctrl: LedeController,
-    now_ms: u64,
-) needs { std.sys.Fs, std.sys.Clock, DesktopHost, AsrEngine } {
-    if ctrl.file_jobs.len() == 0u64 { return }
-    let jobs = std.mem.replace(mut ctrl.file_jobs, [])
-    let remaining: Vec<QueuedFileJob> = []
-    let budget = FILE_STEPS_PER_TICK
-    for job in jobs {
-        let j = job.clone()
-        if j.cancelled {
-            if j.handle is .Some(h) { AsrEngine.file_cancel(h) }
-            emit_file_progress(j, "cancelled", 0.0f32, now_ms, .None, .None)
-            DesktopHost.cleanup_upload(j.path)
-            continue
-        }
-        if budget == 0u64 {
-            remaining.push(move j)
-            continue
-        }
-        let prof = core_context.match_profile(ctrl.store.settings.profiles.view_of(), "", "", "", .Some(j.profile_id.clone()))
-        if j.handle is .None {
-            let asr = ctrl.store.settings.asr.clone()
-            // File Auto-LID: TinyLID over the WAV's first 30 s speech, restricted to the candidates.
-            let lang = if j.lang == "auto" {
-                if asr.enable_tinylid { try_load_lid(mut ctrl) }
-                let detected: Option<(str, f32)> = if ctrl.lid_ready {
-                    AsrEngine.detect_wav_language(j.path, lid_candidates_csv(ctrl)) ?? .None
-                } else {
-                    .None
-                }
-                match detected {
-                    .Some((l, _p)) => {
-                        let canon = core_models.canonical_tinyasr_lang(l)
-                        j.detected_lang = .Some(canon.clone())
-                        canon
-                    }
-                    .None => LID_FALLBACK_LANG
-                }
-            } else {
-                core_models.canonical_tinyasr_lang(j.lang)
-            }
-            let pack_id = pack_id_for_lang(lang)
-            if !(pack_status_of(ctrl, pack_id) is core_protocol.ModelStatus.Installed) {
-                let missing = "${name_for_lang(ctrl, lang)} is not installed. Download it in Languages, then choose the file again."
-                emit_file_progress(j, "error", 0.0f32, now_ms, .Some(missing), .None)
-                DesktopHost.cleanup_upload(j.path)
-                continue
-            }
-            let _ = ensure_pack_loaded(mut ctrl, pack_id)
-            let phrases = core_context.build_tinyasr_context_phrases(
-                ctrl.store.settings.dictionary.view_of(),
-                prof.id,
-                64u64,
-            )
-            let cfg = AsrFileConfig {
-                pack_id
-                wav_path: j.path.clone()
-                lang
-                beam: std.num.clamp(asr.beam, 1u32, 4u32)
-                ctx_title: std.text.join(phrases, "\n")
-                ctx_description: asr.context_description.clone()
-                ctx_caption: core_protocol.file_name_of(j.path)
-                ctx_phrases: move phrases
-                ctx_score: asr.context_score
-            }
-            let h = AsrEngine.file_start(cfg) catch {
-                e => {
-                    emit_file_progress(j, "error", 0.0f32, now_ms, .Some(asr_error_text(e, ctrl.platform)), .None)
-                    DesktopHost.cleanup_upload(j.path)
-                    continue
-                }
-            }
-            j.handle = .Some(h)
-            j.started_ms = now_ms
-        }
-        let .Some(handle) = j.handle else { continue }
-        budget -= 1u64
-        let st = AsrEngine.file_step(handle) catch {
-            e => {
-                AsrEngine.file_cancel(handle)
-                emit_file_progress(j, "error", 0.0f32, now_ms, .Some(asr_error_text(e, ctrl.platform)), .None)
-                DesktopHost.cleanup_upload(j.path)
-                continue
-            }
-        }
-        if st.detected_lang is .Some(dl) { j.detected_lang = .Some(dl.clone()) }
-        if st.duration_sec > 0.0f32 { j.duration_sec = st.duration_sec }
-        j.position_sec = st.position_sec
-        if st.replaced {
-            j.words = st.words_delta.clone()
-            j.text = st.text_delta.clone()
-        } else {
-            for w in st.words_delta { j.words.push(w.clone()) }
-            if st.text_delta != "" {
-                if j.text != "" && !j.text.ends_with("\n") && !st.text_delta.starts_with("\n") { j.text.push(" ") }
-                j.text.push(st.text_delta)
-            }
-        }
-        if !st.done {
-            emit_file_progress(j, "running", st.progress, now_ms, .None, .None)
-            remaining.push(move j)
-            continue
-        }
-        finish_file_job(mut ctrl, j, prof, now_ms)
-    }
-    // Jobs enqueued while ticking (none today) keep FIFO order behind the in-flight ones.
-    remaining.append_move(std.mem.replace(mut ctrl.file_jobs, []))
-    ctrl.file_jobs = move remaining
-}
-
-/// What History keeps of a recording, with the text there is.
-priv fn file_record(
-    mut ctrl: LedeController,
-    job: QueuedFileJob,
-    prof: core_protocol.ContextProfile,
-    now_ms: u64,
-) -> core_protocol.TranscriptRecord needs { std.sys.Clock } {
-    let raw = if job.words.len() > 0u64 { join_word_timestamps(job.words.view_of()).trim() } else { job.text.trim() }
-    let cleaned = core_context.post_process(
-        raw,
-        prof,
-        ctrl.store.settings.dictionary.view_of(),
-        ctrl.store.settings.snippets.view_of(),
-    )
-    let lang = match job.detected_lang {
-        .Some(l) => l.clone()
-        .None => if job.lang == "auto" { LID_FALLBACK_LANG } else { core_models.canonical_tinyasr_lang(job.lang) }
-    }
-    let last_word_ms = if job.words.len() > 0u64 { job.words[job.words.len() - 1u64].end_ms } else { 0u64 }
-    let dur_sec = if job.duration_sec > job.position_sec { job.duration_sec } else { job.position_sec }
-    let duration_ms = std.num.max((dur_sec.to_f64() * 1000.0).to_u64(), last_word_ms)
-    let rtl = core_models.is_rtl_language(lang)
-    let tr_id = "tr-${ctrl.next_transcript_seq}"
-    ctrl.next_transcript_seq += 1u64
-    core_protocol.TranscriptRecord {
-        id: tr_id
-        created_at_ms: wall_epoch_ms(now_ms)
-        duration_ms
-        source: "file"
-        lang: lang.clone()
-        rtl
-        profile_id: prof.id.clone()
-        raw_text: raw
-        cleaned_text: cleaned.clone()
-        word_count: core_context.count_words(cleaned)
-        starred: false
-        injected: false
-        segments: segments_from_words(job.words.view_of(), cleaned, duration_ms)
-        words: job.words.clone()
-        source_file: .Some(core_protocol.file_name_of(job.path))
-    }
-}
-
-priv fn finish_file_job(
-    mut ctrl: LedeController,
-    job: QueuedFileJob,
-    prof: core_protocol.ContextProfile,
-    now_ms: u64,
-) needs { std.sys.Fs, std.sys.Clock, DesktopHost } {
-    let rec = file_record(mut ctrl, job, prof, now_ms)
-    let tr_id = rec.id.clone()
-    let lang = rec.lang.clone()
-    // As with a dictation: without a word it is no entry of History, and the page says why
-    let silent = rec.raw_text == ""
-    let saved = silent || try {
-        ctrl.store.append_transcript(move rec)?
-        true
-    } catch {
-        core_store.StoreError.Io { .. }
-        | core_store.StoreError.CorruptData { .. }
-        | core_store.StoreError.NotFound { .. } => false
-    }
-    if !saved { ctrl.dictation.last_error = .Some(not_saved_error()) }
-    let done_job = job.clone()
-    done_job.detected_lang = .Some(lang)
-    if saved {
-        emit_file_progress(done_job, "done", 1.0f32, now_ms, .None, if silent { .None } else { .Some(tr_id) })
-    } else {
-        emit_file_progress(done_job, "error", 1.0f32, now_ms, .Some(NOT_SAVED), .None)
-    }
-    DesktopHost.cleanup_upload(job.path)
 }

@@ -1198,13 +1198,13 @@ pub unsafe extern "C" fn lede_shim_open_url(url_utf8: *const c_char) -> i32 {
 mod tests {
     use super::*;
     use crate::asr::{
-        lede_asr_file_read_last_json, lede_asr_load, lede_asr_perf_cores,
+        lede_asr_load, lede_asr_perf_cores,
         lede_asr_session_read_last_json, lede_asr_version, lede_lid_log_mel, lede_lid_predict,
         lede_lid_predict_parallel, lede_lid_restrict, lede_lid_speech,
     };
     use crate::audio::SpscRing;
     use crate::http_bridge::extract_json_id_token;
-    use crate::media::decode_wav_bytes_16k;
+    use crate::wav::decode as decode_wav_bytes_16k;
     use std::ffi::CString;
     use std::io::{Read, Write};
     use std::net::TcpStream;
@@ -1308,15 +1308,6 @@ mod tests {
             );
             assert_eq!(
                 lede_asr_session_read_last_json(
-                    core::ptr::null(),
-                    buf.as_mut_ptr(),
-                    buf.len(),
-                    &mut needed
-                ),
-                LEDE_ERR_INVALID_ARG
-            );
-            assert_eq!(
-                lede_asr_file_read_last_json(
                     core::ptr::null(),
                     buf.as_mut_ptr(),
                     buf.len(),
@@ -1725,7 +1716,7 @@ mod tests {
     }
 
     #[test]
-    fn wav_loader_rejects_extreme_sample_rates_and_nan_float() {
+    fn wav_loader_rejects_extreme_sample_rates_and_silences_nan_float() {
         let make_wav = |fmt: u16, bits: u16, sr: u32, payload: &[u8]| -> Vec<u8> {
             let mut wav = Vec::new();
             wav.extend_from_slice(b"RIFF");
@@ -1752,10 +1743,10 @@ mod tests {
         assert!(decode_wav_bytes_16k(&make_wav(1, 16, 1_000_000, &[0, 0, 0, 0])).is_err());
         // NaN IEEE float32 sample
         let nan_bytes = f32::NAN.to_le_bytes();
-        assert!(decode_wav_bytes_16k(&make_wav(3, 32, 16_000, &nan_bytes)).is_err());
+        assert_eq!(decode_wav_bytes_16k(&make_wav(3, 32, 16_000, &nan_bytes)).unwrap()[0], 0.0);
         // Infinity IEEE float32 sample
         let inf_bytes = f32::INFINITY.to_le_bytes();
-        assert!(decode_wav_bytes_16k(&make_wav(3, 32, 16_000, &inf_bytes)).is_err());
+        assert_eq!(decode_wav_bytes_16k(&make_wav(3, 32, 16_000, &inf_bytes)).unwrap()[0], 0.0);
         // Finite float32 sample succeeds
         let ok_bytes = 0.25f32.to_le_bytes();
         let pcm = decode_wav_bytes_16k(&make_wav(3, 32, 16_000, &ok_bytes)).unwrap();

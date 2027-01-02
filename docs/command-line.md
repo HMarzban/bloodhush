@@ -57,18 +57,20 @@ Models go to the folder `models` inside the [data folder](../README.md#privacy-a
 ./out/bloodhush --transcribe talk.wav --lang en --context "TinyASR, Blood"
 ```
 
-On macOS the file can have any of the [supported input formats](../README.md#features). On Linux and Windows it must be WAV. The text goes to standard output. Errors and the detected language go to standard error.
+On macOS the file can have any of the [supported input formats](../README.md#features). On Linux and Windows it must be WAV. The text goes to standard output. Everything else goes to standard error: errors, `LANG_DETECTED` with each language that was found, and how long the work took, such as `WRITTEN 1320.0 s of sound in 2.8 s`.
+
+The recording is cut in its pauses, and the parts are written at the same time. With `auto`, each part is written in its own language. When a recording breaks off, you get the text up to there and a message that says how far it was read.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--lang <code>` | `en` | Language of the recording. `auto` detects it among the installed languages. |
+| `--lang <code>` | `en` | Language of the recording. `auto` finds it among the installed languages, and follows it when it changes. |
 | `--format <format>` | `txt` | `txt`, `md`, `srt`, `vtt` or `json` |
 | `--profile <profile>` | `raw` | Text cleanup: `raw`, `code`, `chat`, `email`, `terminal` or `meetings` |
 | `--context <phrases>` | None | Names and terms the engine should expect, separated by commas |
 | `--context-score <number>` | `1.3` | Weight of the context, from 0 to 10 |
 | `--beam <number>` | `4` | Search width, from 1 to 4. A lower value takes less time. |
-| `--threads <number>` | `0` | Threads, from 0 to 64. `0` chooses automatically. |
-| `--low-cpu` | Off | Uses a beam of 1, and one thread unless you set `--threads` |
+| `--threads <number>` | `0` | Parts written at the same time, up to 32. `0` leaves one core free and takes at most 12. Each needs about 10 MB of memory. |
+| `--low-cpu` | Off | Uses a beam of 1, and writes one part at a time unless you set `--threads` |
 | `--no-para` | Off | Does not split the text into paragraphs |
 
 ## Diagnostics

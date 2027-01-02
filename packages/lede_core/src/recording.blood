@@ -1,0 +1,203 @@
+/// A recording that is being written down. Where to cut it and which language each part is in is decided in
+/// `core_models/src/split.blood`; here its questions are put to the engine, and the texts are collected in their order.
+/// The app and the command line both use this.
+namespace lede_core
+
+/// Sound that the engine keeps ahead for each thread, and besides, so that no thread waits for the next part: 30 s each
+const PART_SAMPLES: u64 = core_models.PART_LEVELS * core_models.LEVEL_SAMPLES
+const PARTS_AHEAD: u64 = 6u64
+/// So much speech in a language that is not here, and so large a share of all speech: the text would be nonsense
+const FOREIGN_SAMPLES: u64 = 320_000u64
+const FOREIGN_SHARE: f32 = 0.8f32
+
+/// What to write down, and how.
+@derive(Eq, Show)
+pub struct RecordingTask {
+    pub path: str
+    /// The languages that may be spoken in it
+    pub langs: Vec<str>
+    /// All of it is in one of them
+    pub one_language: bool = false
+    /// All languages whose models are here
+    pub installed: Vec<str> = []
+    /// Threads; 0 for as many as this computer does well with
+    pub workers: u32 = 0u32
+    pub beam: u32 = 4u32
+    pub ctx_title: str = ""
+    pub ctx_description: str = ""
+    pub ctx_phrases: Vec<str> = []
+    pub ctx_score: f32 = 1.3f32
+}
+
+pub struct RecordingRun {
+    handle: u64
+    /// What the file says about itself; 0 when it does not
+    duration_ms: u64
+    beam: u32
+    langs: Vec<str>
+    installed: Vec<str>
+    plan: core_models.RecordingPlan
+    todo: Vec<core_models.RecordingPart> = []
+    told_complete: bool = false
+    /// Everything before this sample is in `parts`
+    written_to: u64 = 0u64
+    voiced: u64 = 0u64
+    info: RecordingInfo = RecordingInfo {}
+    pub parts: Vec<SpokenPart> = []
+}
+
+/// What one look at the engine brought.
+@derive(Eq, Show)
+pub struct RecordingStep {
+    /// Something was new, so another look may bring more
+    pub changed: bool = false
+    /// The text has become longer
+    pub more_text: bool = false
+    /// The model for this language has to be loaded before it goes on
+    pub wants: Option<str> = .None
+}
+
+/// More threads gain nothing: 22 minutes take 3.3 s with 12 and 3.5 s with 18, and each needs about 10 MB
+const MOST_WORKERS: u32 = 12u32
+
+/// Threads that work on one recording. One core stays free for the person.
+pub fn recording_workers(cores: u32) -> u32 {
+    std.num.clamp(if cores > 1u32 { cores - 1u32 } else { 1u32 }, 1u32, MOST_WORKERS)
+}
+
+pub fn RecordingRun.open(task: RecordingTask) -> RecordingRun needs { AsrEngine } fails { AsrHostError } {
+    let workers = if task.workers > 0u32 { task.workers } else { recording_workers(AsrEngine.all_cores()) }
+    let opened = AsrEngine.recording_open(RecordingConfig {
+        path: task.path.clone()
+        workers
+        hold_samples: (workers.to_u64() + PARTS_AHEAD) * PART_SAMPLES
+        ctx_title: task.ctx_title.clone()
+        ctx_description: task.ctx_description.clone()
+        ctx_caption: core_protocol.file_name_of(task.path)
+        ctx_phrases: task.ctx_phrases.clone()
+        ctx_score: task.ctx_score
+    })?
+    RecordingRun {
+        handle: opened.handle
+        duration_ms: opened.duration_ms
+        beam: task.beam
+        langs: task.langs.clone()
+        installed: task.installed.clone()
+        plan: core_models.RecordingPlan.new(task.langs, task.one_language)
+    }
+}
+
+/// Looks what the engine has done, and gives it what there is to do. Waits up to `wait_ms` for something new.
+pub fn RecordingRun.step(mut r: RecordingRun, wait_ms: u32 = 0u32) -> RecordingStep needs { AsrEngine } fails { AsrHostError } {
+    let news = AsrEngine.recording_look(r.handle, wait_ms)?
+    r.info = news.info.clone()
+    let step = RecordingStep { changed: news.levels.len() > 0u64 || news.heard.len() > 0u64 || news.texts.len() > 0u64 }
+    r.plan.hear_levels(news.levels.view_of())
+    for h in news.heard {
+        let any = core_models.canonical_tinyasr_lang(h.any_lang)
+        r.voiced += h.voiced
+        r.plan.heard(h.id, h.voiced, h.probs.view_of(), if any == "" || r.installed.contains(any) { "" } else { any }, h.any_prob)
+    }
+    if news.info.ended { r.plan.end(news.info.read) }
+    for t in news.texts {
+        r.written_to = std.num.max(r.written_to, t.to)
+        if t.words.len() == 0u64 { continue }
+        step.more_text = true
+        push_part(mut r.parts, t.lang, t.words.clone())
+    }
+    let questions = r.plan.take_questions()
+    if questions.len() > 0u64 {
+        step.changed = true
+        AsrEngine.recording_hear(r.handle, questions, std.text.join(r.langs, ","))
+    }
+    for p in r.plan.take_parts() { r.todo.push(p.clone()) }
+    while r.todo.len() > 0u64 {
+        let p = r.todo[0u64].clone()
+        if !AsrEngine.recording_write(r.handle, pack_id_for_lang(p.lang), p, r.beam)? {
+            step.wants = .Some(p.lang.clone())
+            return step
+        }
+        step.changed = true
+        r.todo = r.todo.slice(1u64, r.todo.len())
+    }
+    if r.plan.is_complete() && !r.told_complete {
+        r.told_complete = true
+        step.changed = true
+        AsrEngine.recording_complete(r.handle)
+    }
+    step
+}
+
+pub fn RecordingRun.close(r: RecordingRun) needs { AsrEngine } {
+    AsrEngine.recording_close(r.handle)
+}
+
+pub fn RecordingRun.pause(r: RecordingRun, paused: bool) needs { AsrEngine } {
+    AsrEngine.recording_pause(r.handle, paused)
+}
+
+pub fn RecordingRun.is_finished(r: RecordingRun) -> bool {
+    r.info.finished
+}
+
+/// Milliseconds of sound, in all or as far as it is known.
+pub fn RecordingRun.length_ms(r: RecordingRun) -> u64 {
+    if r.info.ended || r.duration_ms == 0u64 { r.info.read / 16u64 } else { r.duration_ms }
+}
+
+/// Finished sound divided by all of it. Parts are finished in any order, so this only grows, and 1 is never said before
+/// the end.
+pub fn RecordingRun.progress(r: RecordingRun) -> f32 {
+    let all = r.length_ms()
+    if all == 0u64 || (!r.info.ended && r.duration_ms == 0u64) { return 0.0f32 }
+    std.num.min((r.info.done / 16u64).to_f32() / all.to_f32(), 0.99f32)
+}
+
+/// Everything up to here is in the text.
+pub fn RecordingRun.written_ms(r: RecordingRun) -> u64 {
+    r.written_to / 16u64
+}
+
+/// How long the work has taken, without pauses and without the sleep of the computer.
+pub fn RecordingRun.worked_ms(r: RecordingRun) -> u64 {
+    r.info.worked_ms
+}
+
+/// Why the recording could not be read to its end; empty when it could.
+pub fn RecordingRun.failure(r: RecordingRun) -> str {
+    r.info.failure.clone()
+}
+
+/// A language that was spoken in it and whose model is not here.
+pub fn RecordingRun.missing_language(r: RecordingRun) -> Option<core_models.MissingLanguage> {
+    r.plan.missing_language()
+}
+
+/// Nearly all of it is in a language whose model is not here: which?
+pub fn RecordingRun.foreign_language(r: RecordingRun) -> Option<str> {
+    let .Some(m) = r.plan.missing_language() else { return .None }
+    let enough = m.voiced >= FOREIGN_SAMPLES || r.info.finished
+    if enough && m.voiced.to_f32() >= FOREIGN_SHARE * r.voiced.to_f32() { .Some(m.lang) } else { .None }
+}
+
+/// The languages in the order they first appear.
+pub fn RecordingRun.languages(r: RecordingRun) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in r.parts { if !out.contains(p.lang) { out.push(p.lang.clone()) } }
+    out
+}
+
+/// The beginning of the text, at least `chars` bytes of it if there is so much.
+pub fn RecordingRun.beginning(r: RecordingRun, chars: u64) -> str {
+    let out = ""
+    for p in r.parts {
+        let n = 0u64
+        for w in p.words {
+            n += 1u64
+            if out.len() + n * 2u64 > 2u64 * chars { break }
+        }
+        append_text(mut out, join_word_timestamps(p.words.view_of()[0u64..n]))
+        if out.len() >= chars { break }
+    }
+    out
+}

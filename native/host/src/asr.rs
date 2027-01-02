@@ -21,10 +21,6 @@ pub struct tinyasr_session {
     _private: [u8; 0],
 }
 #[repr(C)]
-pub struct tinyasr_file {
-    _private: [u8; 0],
-}
-#[repr(C)]
 pub struct TinylidModel {
     _private: [u8; 0],
 }
@@ -40,16 +36,38 @@ pub struct LedeAsrModels {
     active: AtomicUsize,
 }
 
+impl LedeAsrModels {
+    pub(crate) fn models(&self) -> &tinyasr::Models {
+        // SAFETY: `raw` came from `tinyasr_load*`, which give a `Models`, and lives as long as `self`.
+        unsafe { &*self.raw.cast() }
+    }
+
+    pub(crate) fn hold(&self) {
+        self.active.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(crate) fn release(&self) {
+        self.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Recordings that may ask the language model (`crate::recording`).
+pub(crate) static LID_HELD: AtomicUsize = AtomicUsize::new(0);
+
+/// Waits while threads of a closed recording end their sentence. False: they still use it after 5 s.
+fn let_go(users: &AtomicUsize) -> bool {
+    (0..1_000).any(|_| {
+        let free = users.load(Ordering::Acquire) == 0;
+        if !free {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        free
+    })
+}
+
 /// Opaque session wrapper caching `last_json` only on `LEDE_ERR_BUF_TOO_SMALL` retries.
 pub struct LedeAsrSession {
     inner: *mut tinyasr_session,
-    models: *const LedeAsrModels,
-    last_json: String,
-}
-
-/// Opaque file-transcription wrapper caching `last_json` only on `LEDE_ERR_BUF_TOO_SMALL` retries.
-pub struct LedeAsrFile {
-    inner: *mut tinyasr_file,
     models: *const LedeAsrModels,
     last_json: String,
 }
@@ -117,28 +135,6 @@ unsafe extern "C" {
     );
     fn tinyasr_session_free(s: *mut tinyasr_session);
 
-    fn tinyasr_file_new(
-        m: *const tinyasr_models,
-        lang: *const c_char,
-        beam: u32,
-        err: *mut c_char,
-        err_len: usize,
-    ) -> *mut tinyasr_file;
-    fn tinyasr_file_set_context_ex(
-        f: *mut tinyasr_file,
-        title: *const c_char,
-        description: *const c_char,
-        caption: *const c_char,
-        phrases_nl_utf8: *const c_char,
-        score: f32,
-    );
-    fn tinyasr_file_push(f: *mut tinyasr_file, pcm: *const f32, n: usize);
-    fn tinyasr_file_finish(f: *mut tinyasr_file);
-    fn tinyasr_file_lang(f: *const tinyasr_file) -> *const c_char;
-    fn tinyasr_file_next(f: *mut tinyasr_file) -> *const c_char;
-    fn tinyasr_file_progress(f: *const tinyasr_file) -> f32;
-    fn tinyasr_file_position(f: *const tinyasr_file) -> f32;
-    fn tinyasr_file_free(f: *mut tinyasr_file);
 
     fn tinylid_load(model: *const u8, len: usize) -> *mut TinylidModel;
     fn tinylid_free(m: *mut TinylidModel);
@@ -255,6 +251,20 @@ fn auto_threads() -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn lede_asr_perf_cores() -> u32 {
     detect_perf_cores()
+}
+
+/// The cores of this computer, fast and slow. The second threads of a core are left out on Linux; on Windows they count.
+#[unsafe(no_mangle)]
+pub extern "C" fn lede_asr_all_cores() -> u32 {
+    let n = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
+    let twice = cfg!(target_os = "linux") && fs::read_to_string("/sys/devices/system/cpu/smt/active").is_ok_and(|s| s.trim() == "1");
+    if twice { n.div_ceil(2) } else { n }
+}
+
+/// 1 while a session or a recording uses these models: they cannot be changed or freed then.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_asr_busy(m: *const LedeAsrModels) -> i32 {
+    m.as_ref().is_some_and(|m| m.active.load(Ordering::Acquire) > 0).into()
 }
 
 /* ---- ASR Wrappers ---- */
@@ -448,8 +458,11 @@ pub unsafe extern "C" fn lede_asr_lang(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lede_asr_free(m: *mut LedeAsrModels) {
     if !m.is_null() {
+        // Still in use: better never freed than freed under someone's hands
+        if !let_go(&(*m).active) {
+            return;
+        }
         let models = Box::from_raw(m);
-        debug_assert_eq!(models.active.load(Ordering::Acquire), 0);
         tinyasr_free(models.raw);
     }
 }
@@ -589,147 +602,6 @@ pub unsafe extern "C" fn lede_asr_session_free(s: *mut LedeAsrSession) {
         let sess = Box::from_raw(s);
         tinyasr_session_free(sess.inner);
         if let Some(models) = sess.models.as_ref() {
-            models.active.fetch_sub(1, Ordering::AcqRel);
-        }
-    }
-}
-
-/* ---- File Transcription Wrappers ---- */
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lede_asr_file_new(
-    m: *const LedeAsrModels,
-    lang: *const c_char,
-    beam: u32,
-    err: *mut c_char,
-    err_len: usize,
-) -> *mut LedeAsrFile {
-    let Some(models) = m.as_ref() else {
-        write_err("null models handle", err, err_len);
-        return core::ptr::null_mut();
-    };
-    models.active.fetch_add(1, Ordering::AcqRel);
-    let inner = tinyasr_file_new(models.raw, lang, beam, err, err_len);
-    if inner.is_null() {
-        models.active.fetch_sub(1, Ordering::AcqRel);
-        return core::ptr::null_mut();
-    }
-    Box::into_raw(Box::new(LedeAsrFile {
-        inner,
-        models: m,
-        last_json: String::new(),
-    }))
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lede_asr_file_set_context(
-    f: *mut LedeAsrFile,
-    title: *const c_char,
-    description: *const c_char,
-    caption: *const c_char,
-    phrases_nl_utf8: *const c_char,
-    score: f32,
-) {
-    if let Some(file) = f.as_mut() {
-        tinyasr_file_set_context_ex(
-            file.inner,
-            title,
-            description,
-            caption,
-            phrases_nl_utf8,
-            score,
-        );
-    }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lede_asr_file_push(f: *mut LedeAsrFile, pcm: *const f32, n: usize) {
-    if let Some(file) = f.as_mut() {
-        tinyasr_file_push(file.inner, pcm, n);
-    }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lede_asr_file_finish(f: *mut LedeAsrFile) {
-    if let Some(file) = f.as_mut() {
-        tinyasr_file_finish(file.inner);
-    }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lede_asr_file_next(
-    f: *mut LedeAsrFile,
-    json_out: *mut c_char,
-    json_out_len: usize,
-    needed_out: *mut usize,
-) -> i32 {
-    let Some(file) = f.as_mut() else {
-        return LEDE_ERR_INVALID_ARG;
-    };
-    let p = tinyasr_file_next(file.inner);
-    if p.is_null() {
-        file.last_json.clear();
-        if !needed_out.is_null() {
-            *needed_out = 0;
-        }
-        return 0;
-    }
-    let json = CStr::from_ptr(p).to_str().unwrap_or("[]");
-    write_or_cache_json(json, &mut file.last_json, json_out, json_out_len, needed_out)
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lede_asr_file_read_last_json(
-    f: *const LedeAsrFile,
-    json_out: *mut c_char,
-    json_out_len: usize,
-    needed_out: *mut usize,
-) -> i32 {
-    let Some(file) = f.as_ref() else {
-        return LEDE_ERR_INVALID_ARG;
-    };
-    write_c_string_with_needed(&file.last_json, json_out, json_out_len, needed_out)
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lede_asr_file_progress(f: *const LedeAsrFile) -> f32 {
-    match f.as_ref() {
-        Some(file) => tinyasr_file_progress(file.inner),
-        None => -1.0,
-    }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lede_asr_file_position(f: *const LedeAsrFile) -> f32 {
-    match f.as_ref() {
-        Some(file) => tinyasr_file_position(file.inner),
-        None => -1.0,
-    }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lede_asr_file_lang(
-    f: *const LedeAsrFile,
-    out: *mut c_char,
-    out_len: usize,
-) -> i32 {
-    let Some(file) = f.as_ref() else {
-        return LEDE_ERR_INVALID_ARG;
-    };
-    let p = tinyasr_file_lang(file.inner);
-    if p.is_null() {
-        return LEDE_ERR_INVALID_ARG;
-    }
-    let lang = CStr::from_ptr(p).to_str().unwrap_or("");
-    write_c_string(lang, out, out_len)
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lede_asr_file_free(f: *mut LedeAsrFile) {
-    if !f.is_null() {
-        let file = Box::from_raw(f);
-        tinyasr_file_free(file.inner);
-        if let Some(models) = file.models.as_ref() {
             models.active.fetch_sub(1, Ordering::AcqRel);
         }
     }
@@ -923,6 +795,44 @@ pub unsafe extern "C" fn lede_lid_detect(
     tinylid_detect(m, pcm, n, candidates, lang_out, lang_len, p_out)
 }
 
+/// The samples of speech in `pcm`, and from `min_voiced` on how likely each language of the model is.
+unsafe fn lid_probabilities(m: *const TinylidModel, pcm: &[f32], min_voiced: u64) -> (usize, Option<Vec<f32>>) {
+    let mut speech = vec![0.0f32; pcm.len()];
+    let voiced = tinylid_speech(m, pcm.as_ptr(), pcm.len(), speech.as_mut_ptr());
+    // No speech detector: everything counts as speech
+    let (audio, len) = if voiced < 0 { (pcm.as_ptr(), pcm.len()) } else { (speech.as_ptr(), voiced as usize) };
+    if len == 0 || (len as u64) < min_voiced {
+        return (len, None);
+    }
+    let mut probs = vec![0.0f32; tinylid_num_languages(m) as usize];
+    // On one thread: 2 s of speech take 7 ms instead of 4, and a third less processor time
+    let rc = tinylid_predict(m, audio, len, 16_000, 0, probs.as_mut_ptr());
+    (len, (rc == 0).then_some(probs))
+}
+
+/// What a stretch of sound says about each of some languages.
+#[derive(Clone, Default)]
+pub(crate) struct HeardEach {
+    pub voiced: usize,
+    /// In the order of the languages asked for
+    pub probs: Vec<f32>,
+    /// The likeliest language of all
+    pub any: String,
+    pub any_prob: f32,
+}
+
+pub(crate) unsafe fn lid_hear_each(m: *const TinylidModel, pcm: &[f32], langs: &[std::ffi::CString]) -> HeardEach {
+    let (voiced, probs) = lid_probabilities(m, pcm, 1);
+    let Some(probs) = probs else { return HeardEach { voiced, ..HeardEach::default() } };
+    let pick = |only: *const c_char| {
+        let (mut name, mut p) = ([0 as c_char; 32], 0.0f32);
+        tinylid_pick(m, probs.as_ptr(), only, name.as_mut_ptr(), name.len(), &mut p);
+        (CStr::from_ptr(name.as_ptr()).to_string_lossy().into_owned(), p)
+    };
+    let (any, any_prob) = pick(std::ptr::null());
+    HeardEach { voiced, probs: langs.iter().map(|l| pick(l.as_ptr()).1).collect(), any, any_prob }
+}
+
 /// Everything the app asks about a stretch of sound, with one pass of the speech detector and one of the model.
 /// Returns the number of speech samples. With fewer than `min_voiced` the model does not run and nothing else is set.
 /// `probs_out`: the likeliest of `candidates`, then `current`, then the likeliest of all languages.
@@ -951,18 +861,8 @@ pub unsafe extern "C" fn lede_lid_hear(
     *any_out = 0;
     let found = std::slice::from_raw_parts_mut(probs_out, 3);
     found.fill(0.0);
-    let mut speech = vec![0.0f32; n];
-    let voiced = tinylid_speech(m, pcm, n, speech.as_mut_ptr());
-    // No speech detector: everything counts as speech
-    let (audio, len) = if voiced < 0 { (pcm, n) } else { (speech.as_ptr(), voiced as usize) };
-    if len == 0 || (len as u64) < min_voiced {
-        return len as i64;
-    }
-    let mut probs = vec![0.0f32; tinylid_num_languages(m) as usize];
-    // On one thread: 2 s of speech take 7 ms instead of 4, and a third less processor time
-    if tinylid_predict(m, audio, len, 16_000, 0, probs.as_mut_ptr()) != 0 {
-        return LEDE_ERR_INVALID_ARG as i64;
-    }
+    let (len, probs) = lid_probabilities(m, std::slice::from_raw_parts(pcm, n), min_voiced);
+    let Some(probs) = probs else { return len as i64 };
     tinylid_pick(m, probs.as_ptr(), candidates, lang_out, lang_len, &mut found[0]);
     if !current.is_null() && *current != 0 {
         let mut same = [0 as c_char; 32];
@@ -1040,7 +940,9 @@ pub unsafe extern "C" fn lede_lid_log_mel(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lede_lid_free(m: *mut TinylidModel) {
-    tinylid_free(m);
+    if let_go(&LID_HELD) {
+        tinylid_free(m);
+    }
 }
 
 #[cfg(test)]

@@ -6,12 +6,15 @@
 
 - `core_models`: `LanguageFollower`, the rule that says when to listen for the language and where it turned. It opens nothing and asks nobody. After TinyDictate (MIT), see `NOTICE`.
 - `lede_core`: `following.blood` puts its questions to the model, and on a turn opens a second recognizer and plays the last seconds to it again. `dictation.language_detected` has `turned`, `first` and `unopened`; `dictation.partial`, `dictation.final`, the snapshot and the records of History have `parts`. Each part is cleaned by itself. `asr.setConfig` takes `followLanguage`.
+- `core_models`: `RecordingPlan` (`split.blood`) cuts a recording in its pauses and gives each part its language: the likeliest way through all stretches, where a change must be worth its cost. An unsure stretch is cut once more and asked again. Pauses after TinyDictate (MIT), see `NOTICE`.
+- `lede_core`: `RecordingRun` (`recording.blood`) puts the plan's questions to the engine; `file_jobs.blood` has the queue, taken out of `controller.blood`. `file.again` puts a recording into the queue once more. `file.job_progress` has `paused`, `cancelled`, `langs`, `text`, `minutesLeft`, `lengthMs`, `workedMs`, `wasPaused`, `missing` and `readToMs`.
 - `core_store`: History is searched by every language of a text.
 - `tools/speak`: the real dictation and the real models on a recording, without window and microphone, for measurements.
 
 ### Changed
 
 - `lede_core`: at most two unpinned language packs stay loaded; the one used longest ago goes first.
+- `AsrEngine.recording_*` replaces `file_*`, `detect_wav_language` and `transcribe_wav_file`. The command line uses the same `RecordingRun` as the app.
 - `AsrEngine.hear_language` replaces `detect_language`, `detect_language_detailed` and `lid_speech_samples`: one pass of the model instead of up to three.
 
 ## [Unreleased]

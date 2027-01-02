@@ -1,3 +1,4 @@
+// Changed by the Bloodhush authors, 2026. See NOTICE.
 //! Parallel work. One thread unless the host allows more (`crate::Models::set_threads`) or hands over its own
 //! parallel-for (`crate::Models::set_parallel_for`). The model's passes split their bigger steps into independent
 //! tasks (`chunks_mut`, `map`); every output value is computed by the same code whichever thread runs it, so the
@@ -142,6 +143,31 @@ mod imp {
         static CUR: RefCell<Option<Arc<Exec>>> = const { RefCell::new(None) };
     }
 
+    thread_local! {
+        /// See [`alone`].
+        static ALONE: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
+    }
+
+    /// From now on every pass on this thread runs on it alone, whatever the models allow: for a host that runs several
+    /// passes at the same time, each on a thread of its own. `between` is called many times within a pass and may wait
+    /// there: so the host can hold a pass for a while.
+    pub fn alone(between: impl Fn() + 'static) {
+        ALONE.with(|a| *a.borrow_mut() = Some(Box::new(between)));
+    }
+
+    pub fn is_alone() -> bool {
+        ALONE.with(|a| a.borrow().is_some())
+    }
+
+    /// Where a pass may be held.
+    pub fn between() {
+        ALONE.with(|a| {
+            if let Some(f) = &*a.borrow() {
+                f();
+            }
+        });
+    }
+
     fn swap(e: Option<Arc<Exec>>) -> Option<Arc<Exec>> {
         CUR.with(|c| c.replace(e))
     }
@@ -157,7 +183,7 @@ mod imp {
 
     /// Runs `body` with `exec` as this thread's executor.
     pub fn enter<R>(exec: Option<&Arc<Exec>>, body: impl FnOnce() -> R) -> R {
-        let _r = Restore(swap(exec.cloned()));
+        let _r = Restore(swap(exec.filter(|_| !is_alone()).cloned()));
         body()
     }
 

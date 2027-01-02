@@ -47,10 +47,50 @@ pub struct Transcription<'m> {
     eou_tried_to: usize, // global frame up to which EOU was already checked for the current `open0`
     ended: bool,
     last_end: f64, // end of the last word given out (s)
-    para: crate::tinypar::ParaState,
-    pending: alloc::collections::VecDeque<Vec<Word>>, // multi-piece lookahead (~4 pieces) when tinypar is bound
+    paragraphs: Paragraphs<'m>,
+    plain: bool, // pieces as decoded, for a host that puts them into paragraphs itself
     ctx_graph: Option<crate::context::ContextGraph>, // context biasing
     eof: bool,
+}
+
+/// Puts the decoded pieces of one recording into paragraphs, in their order: a piece waits for up to 4 later ones,
+/// because tinypar reads on. Without tinypar the pieces come out as they are.
+pub struct Paragraphs<'m> {
+    m: &'m Models,
+    lang: usize,
+    state: crate::tinypar::ParaState,
+    pending: alloc::collections::VecDeque<Vec<Word>>,
+}
+
+impl<'m> Paragraphs<'m> {
+    /// `lang` as for [`Transcription::new`].
+    pub fn new(m: &'m Models, lang: &str) -> Result<Paragraphs<'m>, String> {
+        Ok(Self::at(m, m.one_lang(lang)?))
+    }
+
+    fn at(m: &'m Models, lang: usize) -> Paragraphs<'m> {
+        Paragraphs { m, lang, state: crate::tinypar::ParaState::new(), pending: alloc::collections::VecDeque::new() }
+    }
+
+    pub fn push(&mut self, piece: Vec<Word>) {
+        self.pending.push_back(piece);
+    }
+
+    /// The next piece, if enough of what follows it is known. `ended`: nothing follows any more.
+    pub fn next(&mut self, ended: bool) -> Option<Vec<Word>> {
+        let first = self.pending.front()?;
+        let Some(para) = &self.m.para else { return self.pending.pop_front() };
+        // a piece tinypar asks nothing about (a recording's first ~300 characters…) reads no lookahead: it's out at
+        // once, the same as after the pieces below are decoded
+        if !ended && self.pending.len() < 5 && self.state.reads_lookahead(first) {
+            return None;
+        }
+        let piece = self.pending.pop_front()?;
+        // up to 4 upcoming pieces (~10-16 sentences) so tinypar has rich bidirectional future context
+        let after: Vec<Word> = self.pending.iter().take(4).flatten().cloned().collect();
+        let after = crate::tinypar::ParaState::split_texts(&after);
+        Some(self.state.format_piece(para, piece, &after, self.m.code(self.lang)))
+    }
 }
 
 impl<'m> Transcription<'m> {
@@ -65,9 +105,15 @@ impl<'m> Transcription<'m> {
             m, audio: Vec::new(), vf: Vec::new(), base_frame: 0, total_samples: 0, audio_eof: false,
             vad: VadState::new(), vad_in: false, vad_done: 0,
             lang, beam: beam.max(1), open0: 0, ctx: 0, eou_tried_to: 0, ended: true, last_end: 0.0,
-            para: crate::tinypar::ParaState::new(), pending: alloc::collections::VecDeque::new(),
-            ctx_graph: None, eof: false,
+            paragraphs: Paragraphs::at(m, lang), plain: false, ctx_graph: None, eof: false,
         })
+    }
+
+    /// Pieces come out as they are decoded, without paragraphs: for parts of one recording that are recognized at the
+    /// same time and go through one [`Paragraphs`] in their order.
+    pub fn plain(mut self) -> Self {
+        self.plain = true;
+        self
     }
 
     /// Bias beam search toward rare / OOV words automatically extracted from prioritized raw text sources
@@ -246,42 +292,20 @@ impl Iterator for Transcription<'_> {
 
     fn next(&mut self) -> Option<Vec<Word>> {
         let m = self.m;
-        if let Some(ref para) = m.para {
-            if self.pending.is_empty() && !self.eof {
+        if let (Some(_), false) = (&m.para, self.plain) {
+            loop {
+                if let Some(ws) = self.paragraphs.next(self.eof) {
+                    return Some(ws);
+                }
+                if self.eof {
+                    return None;
+                }
                 match m.with_threads(|| self.next_here()) {
-                    Some(w) => self.pending.push_back(w),
-                    None => {
-                        if self.audio_eof {
-                            self.eof = true;
-                        } else {
-                            return None;
-                        }
-                    }
+                    Some(w) => self.paragraphs.push(w),
+                    None if self.audio_eof => self.eof = true,
+                    None => return None,
                 }
             }
-            // a piece tinypar asks nothing about (a recording's first ~300 characters…) reads no lookahead: it's out
-            // at once, the same as after the pieces below are decoded
-            let ready = self.pending.front().is_some_and(|w| !self.para.reads_lookahead(w));
-            // Buffer up to 4 upcoming pieces (~10-16 sentences) so tinypar has rich bidirectional future context!
-            while !ready && !self.eof && self.pending.len() < 5 {
-                match m.with_threads(|| self.next_here()) {
-                    Some(w) => self.pending.push_back(w),
-                    None => {
-                        if self.audio_eof {
-                            self.eof = true;
-                        } else {
-                            return None;
-                        }
-                    }
-                }
-            }
-            let cur_w = self.pending.pop_front()?;
-            let mut la_words = Vec::new();
-            for pw in &self.pending {
-                la_words.extend_from_slice(pw);
-            }
-            let la_sents = crate::tinypar::ParaState::split_texts(&la_words);
-            return Some(self.para.format_piece(para, cur_w, &la_sents, m.code(self.lang)));
         }
         m.with_threads(|| self.next_here())
     }

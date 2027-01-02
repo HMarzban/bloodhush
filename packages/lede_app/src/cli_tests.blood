@@ -50,19 +50,20 @@ test "CLI --transcribe parses TinyASR v10 knobs and Auto-LID, rejecting out-of-r
 }
 
 test "CLI record carries real WAV duration, word timestamps and word-derived SRT/VTT/JSON segments" {
-    let res = lede_core.AsrFinishResult {
-        text: "Hello there. General Kenobi."
+    let text = lede_core.SpokenText {
+        raw: "Hello there. General Kenobi."
+        cleaned: "Hello there. General Kenobi."
+        lang: "en"
+        parts: []
         words: [
             core_protocol.WordTimestamp { text: "Hello", start_ms: 120u64, end_ms: 480u64 },
             core_protocol.WordTimestamp { text: "there.", start_ms: 500u64, end_ms: 900u64 },
             core_protocol.WordTimestamp { text: "General", start_ms: 1500u64, end_ms: 1900u64 },
             core_protocol.WordTimestamp { text: "Kenobi.", start_ms: 1950u64, end_ms: 2600u64 },
         ]
-        detected_lang: .Some("en")
-        duration_ms: 3200u64
     }
     let prof = core_context.match_profile(core_context.default_profiles().view_of(), "", "", "", .Some("raw"))
-    let rec = build_cli_record(res, "en", prof)
+    let rec = build_cli_record(text, "en", 3200u64, prof)
     assert rec.duration_ms == 3200u64
     assert rec.words.len() == 4u64
     assert rec.segments.len() == 2u64

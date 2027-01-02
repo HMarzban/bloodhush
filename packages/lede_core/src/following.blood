@@ -210,7 +210,7 @@ pub struct SpokenText {
 }
 
 /// Puts the stretches together, each cleaned by itself, so that the stretches stay what they are.
-priv fn finish_parts(
+pub fn finish_parts(
     move parts: Vec<SpokenPart>,
     prof: core_protocol.ContextProfile,
     terms: [core_protocol.DictionaryTerm],

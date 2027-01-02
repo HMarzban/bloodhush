@@ -15,7 +15,7 @@ use crate::{
     cstr_to_str, write_err,
 };
 #[cfg(not(target_os = "macos"))]
-use crate::LEDE_ERR_UNSUPPORTED;
+use crate::{LEDE_ERR_UNSUPPORTED, wav::WavReader};
 
 /// Single source of truth for supported media extensions on macOS (ExtAudioFile + AVAssetReader).
 pub const MACOS_MEDIA_EXTENSIONS: &[&str] = &[
@@ -36,9 +36,6 @@ static SUPPORTED_MEDIA_EXTS_CSV: &[u8] = b"wav,mp3,m4a,aac,flac,alac,aiff,caf,mp
 
 #[cfg(not(target_os = "macos"))]
 static SUPPORTED_MEDIA_EXTS_CSV: &[u8] = b"wav\0";
-
-/// Maximum WAV file size accepted by the non-macOS streaming cursor (512 MiB).
-pub const MAX_WAV_FILE_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Upper bound on total samples loaded by one-shot `lede_asr_load_wav_16k` (~62.5 min @ 16 kHz).
 const MAX_ONESHOT_SAMPLES: usize = 60_000_000;
@@ -158,9 +155,7 @@ pub struct LedeAsrMediaDecoder {
     #[cfg(target_os = "macos")]
     mac_ptr: *mut c_void,
     #[cfg(not(target_os = "macos"))]
-    pcm: Vec<f32>,
-    #[cfg(not(target_os = "macos"))]
-    cursor: usize,
+    wav: WavReader<std::io::BufReader<fs::File>>,
 }
 
 #[cfg(target_os = "macos")]
@@ -223,10 +218,6 @@ pub unsafe extern "C" fn lede_asr_media_open(
             write_err("media file is empty (0 bytes)", err, err_len);
             return core::ptr::null_mut();
         }
-        if meta.len() > MAX_WAV_FILE_BYTES {
-            write_err("WAV file exceeds 512 MiB limit", err, err_len);
-            return core::ptr::null_mut();
-        }
         let mut header = [0u8; 12];
         let n = match fs::File::open(p).and_then(|mut f| f.read(&mut header)) {
             Ok(n) => n,
@@ -243,24 +234,17 @@ pub unsafe extern "C" fn lede_asr_media_open(
             );
             return core::ptr::null_mut();
         }
-        let raw = match fs::read(p) {
-            Ok(b) => b,
-            Err(e) => {
-                write_err(&format!("cannot read WAV file: {e}"), err, err_len);
-                return core::ptr::null_mut();
-            }
-        };
-        let pcm = match decode_wav_bytes_16k(&raw) {
-            Ok(s) => s,
+        let wav = match WavReader::open(p) {
+            Ok(w) => w,
             Err(msg) => {
                 write_err(&msg, err, err_len);
                 return core::ptr::null_mut();
             }
         };
         if !duration_ms_out.is_null() {
-            *duration_ms_out = ((pcm.len() as u64).saturating_mul(1000) + 8_000) / 16_000;
+            *duration_ms_out = (wav.len().saturating_mul(1000) + 8_000) / 16_000;
         }
-        Box::into_raw(Box::new(LedeAsrMediaDecoder { pcm, cursor: 0 }))
+        Box::into_raw(Box::new(LedeAsrMediaDecoder { wav }))
     }
 }
 
@@ -285,14 +269,15 @@ pub unsafe extern "C" fn lede_asr_media_read(
 
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (err, err_len);
-        if dec.cursor >= dec.pcm.len() {
-            return 0;
+        // SAFETY: the caller has room for `max_samples`.
+        let out = core::slice::from_raw_parts_mut(pcm_out, max_samples);
+        match dec.wav.read(out) {
+            Ok(n) => n as i64,
+            Err(msg) => {
+                write_err(&msg, err, err_len);
+                LEDE_ERR_IO as i64
+            }
         }
-        let take = (dec.pcm.len() - dec.cursor).min(max_samples);
-        core::ptr::copy_nonoverlapping(dec.pcm.as_ptr().add(dec.cursor), pcm_out, take);
-        dec.cursor += take;
-        take as i64
     }
 }
 
@@ -301,124 +286,6 @@ pub unsafe extern "C" fn lede_asr_media_close(d: *mut LedeAsrMediaDecoder) {
     if !d.is_null() {
         drop(Box::from_raw(d));
     }
-}
-
-/* ---- Pure-Rust RIFF WAVE 16 kHz Mono f32 Decoder ---- */
-
-pub fn decode_wav_bytes_16k(bytes: &[u8]) -> Result<Vec<f32>, String> {
-    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
-        return Err("not a RIFF WAVE file".into());
-    }
-    let mut pos = 12usize;
-    let mut audio_format: u16 = 0;
-    let mut channels: u16 = 0;
-    let mut sample_rate: u32 = 0;
-    let mut bits_per_sample: u16 = 0;
-    let mut data_slice: Option<&[u8]> = None;
-
-    while pos + 8 <= bytes.len() {
-        let id = &bytes[pos..pos + 4];
-        let size = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().unwrap()) as usize;
-        pos += 8;
-        let end = pos.saturating_add(size).min(bytes.len());
-        let chunk = &bytes[pos..end];
-        if id == b"fmt " {
-            if chunk.len() < 16 {
-                return Err("truncated WAVE fmt chunk".into());
-            }
-            audio_format = u16::from_le_bytes([chunk[0], chunk[1]]);
-            channels = u16::from_le_bytes([chunk[2], chunk[3]]);
-            sample_rate = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
-            bits_per_sample = u16::from_le_bytes([chunk[14], chunk[15]]);
-            if audio_format == 0xFFFE && chunk.len() >= 26 {
-                audio_format = u16::from_le_bytes([chunk[24], chunk[25]]);
-            }
-        } else if id == b"data" {
-            data_slice = Some(chunk);
-        }
-        pos = end + (size & 1);
-    }
-
-    if channels == 0 || !(4_000..=768_000).contains(&sample_rate) {
-        return Err(format!(
-            "invalid or out-of-range WAVE channels={channels} sample_rate={sample_rate} (expected 4000..=768000)"
-        ));
-    }
-    let data = data_slice.ok_or_else(|| "missing WAVE data chunk".to_string())?;
-    let bytes_per_sample = (bits_per_sample as usize) / 8;
-    let frame_bytes = bytes_per_sample.checked_mul(channels as usize).unwrap_or(0);
-    if frame_bytes == 0 {
-        return Err("unsupported WAVE bit depth".into());
-    }
-
-    let n_frames = data.len() / frame_bytes;
-    let mut mono = Vec::with_capacity(n_frames);
-    let inv_ch = 1.0f32 / (channels as f32);
-
-    for f in 0..n_frames {
-        let base = f * frame_bytes;
-        let mut sum = 0.0f32;
-        for c in 0..(channels as usize) {
-            let off = base + c * bytes_per_sample;
-            let s = match (audio_format, bits_per_sample) {
-                (1, 16) => {
-                    let v = i16::from_le_bytes([data[off], data[off + 1]]);
-                    (v as f32) / 32768.0
-                }
-                (1, 24) => {
-                    let b0 = data[off] as i32;
-                    let b1 = (data[off + 1] as i32) << 8;
-                    let b2 = (data[off + 2] as i8 as i32) << 16;
-                    ((b0 | b1 | b2) as f32) / 8_388_608.0
-                }
-                (1, 32) => {
-                    let v = i32::from_le_bytes([
-                        data[off],
-                        data[off + 1],
-                        data[off + 2],
-                        data[off + 3],
-                    ]);
-                    (v as f32) / 2_147_483_648.0
-                }
-                (3, 32) => {
-                    let v = f32::from_le_bytes([
-                        data[off],
-                        data[off + 1],
-                        data[off + 2],
-                        data[off + 3],
-                    ]);
-                    if !v.is_finite() {
-                        return Err("non-finite float sample (NaN/Inf) in WAVE data".into());
-                    }
-                    v
-                }
-                _ => {
-                    return Err(format!(
-                        "unsupported WAVE format={audio_format} bits={bits_per_sample}"
-                    ));
-                }
-            };
-            sum += s.clamp(-1.0, 1.0);
-        }
-        mono.push(sum * inv_ch);
-    }
-
-    if sample_rate == 16_000 || mono.is_empty() {
-        return Ok(mono);
-    }
-
-    let ratio = (sample_rate as f64) / 16_000.0;
-    let out_len = ((mono.len() as f64) / ratio).round().max(1.0) as usize;
-    let mut out = Vec::with_capacity(out_len);
-    for i in 0..out_len {
-        let src_pos = (i as f64) * ratio;
-        let idx = src_pos as usize;
-        let frac = (src_pos - (idx as f64)) as f32;
-        let s0 = mono[idx.min(mono.len() - 1)];
-        let s1 = mono[(idx + 1).min(mono.len() - 1)];
-        out.push(s0 + (s1 - s0) * frac);
-    }
-    Ok(out)
 }
 
 /* ---- One-Shot Convenience Loader Routed Directly Through `lede_asr_media_*` ---- */

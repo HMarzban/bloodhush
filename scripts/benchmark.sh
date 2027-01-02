@@ -390,9 +390,9 @@ def bench_lede_transcribe(scenario_id, clip_key, wav_path, clip_dur, extra_args,
     wer_info = compute_wer(REFS[clip_key], transcript)
 
     lid_detected = None
-    m_lid = re.search(r"LANG_DETECTED\s+(\S+)\s+p=(\d+)%", samples[-1]["stderr"])
+    m_lid = re.search(r"LANG_DETECTED\s+(\S+)", samples[-1]["stderr"])
     if m_lid:
-        lid_detected = {"lang": m_lid.group(1), "confidence_pct": int(m_lid.group(2))}
+        lid_detected = {"lang": m_lid.group(1)}
 
     display_cmd = "./out/bloodhush --transcribe <audio>/" + os.path.basename(wav_path) + " --model-dir <models> " + " ".join(extra_args)
     print(

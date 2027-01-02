@@ -8,10 +8,12 @@
 - The language chip: **Auto**, then the language that is written, then all of them, such as `EN, ES +2`. A screen reader hears "Now Spanish" once.
 - Notices for a language that is not installed, not chosen or cannot be opened. They replace "Detected French · Switch", which ended in an error.
 - The switch **Follow Language Changes**.
-- `tests/ui/languages.mjs`.
+- `recordings.js`: the rows of Dictate > Files. Waiting, starting, a percentage that only grows, time left when it can be true, paused, done with its length and time, and what went wrong, with a button for it. A row stays the same element from its first second to its last, so selection, focus and bar stay. A screen reader hears the end of a recording, not its percentages.
+- `tests/ui/languages.mjs`, `tests/ui/recordings.mjs`.
 
 ### Changed
 
+- With recordings in the list, the area to drop them is one line.
 - The live text in the window changes only where its words do, so a screen reader does not read finished words again and a selection in them stays.
 - The Glass Pill and the Orb do not become narrower during a dictation.
 

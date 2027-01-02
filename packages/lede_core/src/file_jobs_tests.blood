@@ -1,0 +1,145 @@
+namespace lede_core
+
+/// Speech with a short pause every two seconds.
+priv fn speech(seconds: u64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i in 0u64..seconds * 10u64 { out.push(if i % 20u64 < 15u64 { 0.1f32 } else { 0.0f32 }) }
+    out
+}
+
+/// What the page was told about recordings since the last time.
+priv fn told() -> Vec<str> needs { FakeHostCtrl } {
+    let out: Vec<str> = []
+    for m in FakeHostCtrl.outbound_messages() { if m.contains("file.job_progress") { out.push(m.clone()) } }
+    FakeHostCtrl.clear_outbound_messages()
+    out
+}
+
+priv fn any_has(messages: Vec<str>, text: str) -> bool {
+    for m in messages { if m.contains(text) { break true } } else { false }
+}
+
+test "A recording is written in parts, in the order they were spoken, and kept with the time of each word" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed(["en-ru-uk"])?
+        let ctrl = LedeController.init()?
+        FakeAsrCtrl.set_next_detected_lang(.Some(("uk", 0.88f32)))
+        FakeAsrCtrl.set_recording_levels(speech(60u64))
+        FakeAsrCtrl.set_recording_words([[said("Привіт.", 500u64)], [said("Світ.", 35_000u64)]])
+        FakeAsrCtrl.set_recording_parts_most(1u64)
+        assert rpc(mut ctrl, "file.enqueue", "{\"paths\":[\"/rec/interview.wav\"],\"lang\":\"auto\"}").contains("\"job-1\"")
+        let _ = told()
+        ctrl.tick(1_000u64)
+        let Some(cfg) = FakeAsrCtrl.last_recording() else { assert false; return }
+        assert cfg.ctx_caption == "interview.wav"
+        assert cfg.workers >= 1u32
+        // The beginning is there to read while the rest is being written
+        let first = told()
+        assert any_has(first, "\"status\":\"running\"") && any_has(first, "\"text\":\"Привіт.\"") && any_has(first, "\"langs\":[\"uk\"]")
+        assert ctrl.store.history.len() == 0u64
+
+        FakeAsrCtrl.set_recording_parts_most(1_000u64)
+        ctrl.tick(1_500u64)
+        let rec = ctrl.store.history[0u64].clone()
+        assert rec.lang == "uk"
+        assert rec.raw_text == "Привіт. Світ."
+        assert rec.duration_ms == 60_000u64
+        assert rec.words.len() == 2u64 && rec.words[1u64].start_ms == 35_000u64
+        assert rec.segments.len() == 2u64
+        assert rec.source_file == .Some("interview.wav")
+        let end = told()
+        assert any_has(end, "\"status\":\"done\"") && any_has(end, "\"lengthMs\":60000") && any_has(end, "\"workedMs\":")
+        assert FakeAsrCtrl.recordings_closed() == 1u64
+        assert ctrl.file_jobs.len() == 0u64
+    }
+}
+
+test "Recordings are written one after the other, and a cancelled one lets go of the engine" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed(["en-ru-uk"])?
+        let ctrl = LedeController.init()?
+        FakeAsrCtrl.set_recording_parts_most(0u64)
+        let _ = rpc(mut ctrl, "file.enqueue", "{\"paths\":[\"/rec/a.wav\",\"/rec/b.wav\",\"/rec/c.wav\"],\"lang\":\"en\"}")
+        ctrl.tick(1_000u64)
+        ctrl.tick(1_300u64)
+        assert !any_has(told(), "b.wav")
+        // One that waits, and the one at work
+        let _ = rpc(mut ctrl, "file.cancel", "{\"jobId\":\"job-2\"}")
+        let _ = rpc(mut ctrl, "file.cancel", "{\"jobId\":\"job-1\"}")
+        FakeAsrCtrl.set_recording_parts_most(1_000u64)
+        ctrl.tick(1_400u64)
+        assert FakeAsrCtrl.recordings_closed() == 2u64
+        let Some(cfg) = FakeAsrCtrl.last_recording() else { assert false; return }
+        assert cfg.path == "/rec/c.wav"
+        assert ctrl.store.history.len() == 1u64
+
+        // Again is new work at the end of the queue, with a number of its own
+        assert rpc(mut ctrl, "file.again", "{\"jobId\":\"job-1\"}").contains("job-4")
+        ctrl.tick(1_500u64)
+        assert ctrl.store.history.len() == 2u64
+        assert rpc(mut ctrl, "file.again", "{\"jobId\":\"job-77\"}").contains("error")
+    }
+}
+
+test "While someone dictates a recording holds still, and then it goes on" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed(["en-ru-uk"])?
+        let ctrl = LedeController.init()?
+        FakeAsrCtrl.set_recording_parts_most(0u64)
+        let _ = rpc(mut ctrl, "file.enqueue", "{\"paths\":[\"/rec/a.wav\"],\"lang\":\"en\"}")
+        ctrl.tick(1_000u64)
+        let _ = told()
+        let _ = rpc(mut ctrl, "dictation.start", "{\"source\":\"mic\"}")
+        // At once, not with the next tick
+        assert FakeAsrCtrl.recording_pauses() == [true]
+        assert any_has(told(), "\"status\":\"paused\"")
+        FakeAsrCtrl.set_recording_parts_most(1_000u64)
+        ctrl.tick(1_100u64)
+        ctrl.tick(1_200u64)
+        assert FakeAsrCtrl.recording_pauses() == [true]
+        assert ctrl.store.history.len() == 0u64
+        let _ = rpc(mut ctrl, "dictation.stop", "{\"commit\":true}")
+        ctrl.tick(1_300u64)
+        assert FakeAsrCtrl.recording_pauses() == [true, false]
+        assert ctrl.store.history.len() == 2u64
+        let end = told()
+        assert any_has(end, "\"status\":\"done\"") && any_has(end, "\"wasPaused\":true")
+    }
+}
+
+test "A language whose model is not here: a stretch of it is named, a whole recording of it is not written" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed(["en-ru-uk"])?
+        let ctrl = LedeController.init()?
+        FakeAsrCtrl.set_next_detected_lang(.Some(("fr", 0.95f32)))
+        FakeAsrCtrl.set_recording_levels(speech(60u64))
+        let _ = rpc(mut ctrl, "file.enqueue", "{\"paths\":[\"/rec/a.wav\"],\"lang\":\"auto\"}")
+        let _ = told()
+        ctrl.tick(1_000u64)
+        let end = told()
+        assert any_has(end, "\"status\":\"error\"") && any_has(end, "French is not installed.") && any_has(end, "\"lang\":\"fr\"")
+        assert ctrl.store.history.len() == 0u64
+        assert FakeAsrCtrl.recordings_closed() == 1u64
+    }
+}
+
+test "A recording that breaks off keeps what there is, and says how far it went" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed(["en-ru-uk"])?
+        let ctrl = LedeController.init()?
+        FakeAsrCtrl.set_recording_failure("the file ends early")
+        FakeAsrCtrl.set_recording_levels(speech(10u64))
+        let _ = rpc(mut ctrl, "file.enqueue", "{\"paths\":[\"/rec/a.wav\"],\"lang\":\"en\"}")
+        ctrl.tick(1_000u64)
+        assert ctrl.store.history.len() == 1u64
+        let end = told()
+        assert any_has(end, "\"status\":\"done\"") && any_has(end, "\"readToMs\":10000")
+
+        // Without a word it is a failure
+        FakeAsrCtrl.set_next_file_text("")
+        let _ = rpc(mut ctrl, "file.enqueue", "{\"paths\":[\"/rec/b.wav\"],\"lang\":\"en\"}")
+        ctrl.tick(2_000u64)
+        assert ctrl.store.history.len() == 1u64
+        assert any_has(told(), "\"status\":\"error\"")
+    }
+}

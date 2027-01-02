@@ -481,15 +481,17 @@ priv fn run_download_model(
 }
 
 /// Installed ASR packs' languages in `mdir` (TinyLID candidates for `--lang auto`).
-priv fn installed_pack_langs(mdir: str) -> str needs { std.sys.Fs } {
+/// The languages of the models in `mdir`.
+priv fn installed_pack_langs(mdir: str) -> Vec<str> needs { std.sys.Fs } {
     let langs: Vec<str> = []
     for p in core_models.asr_packs() {
         if !(std.sys.Fs.exists(core_protocol.join_path(mdir, strip_gz(p.filename))) ?? false) { continue }
         for l in p.languages {
-            if !langs.contains(l) { langs.push(l.clone()) }
+            let canon = core_models.canonical_tinyasr_lang(l)
+            if !langs.contains(canon) { langs.push(canon) }
         }
     }
-    std.text.join(langs, ",")
+    langs
 }
 
 priv fn asr_exit(e: lede_core.AsrHostError) -> u8 needs { std.sys.Stdio } {
@@ -517,18 +519,23 @@ priv fn asr_exit(e: lede_core.AsrHostError) -> u8 needs { std.sys.Stdio } {
     }
 }
 
-/// Build the exported record with the real WAV duration, word timestamps and word-derived segments.
+priv fn tenths(ms: u64) -> str {
+    "${ms / 1000u64}.${ms % 1000u64 / 100u64}"
+}
+
+priv fn langs_or_en(lang_arg: str) -> str {
+    if lang_arg == "auto" { "en" } else { core_models.canonical_tinyasr_lang(lang_arg) }
+}
+
+/// The exported record, with the length of the recording and the time of each word.
 pub fn build_cli_record(
-    res: lede_core.AsrFinishResult,
+    text: lede_core.SpokenText,
     lang: str,
+    length_ms: u64,
     prof: core_protocol.ContextProfile,
 ) -> core_protocol.TranscriptRecord {
-    let cleaned = core_context.post_process(res.text, prof, [], [])
-    let last_word_ms = match res.words.get_view(res.words.len() - std.num.min(res.words.len(), 1u64)) {
-        .Some(w) => w.end_ms
-        .None => 0u64
-    }
-    let duration_ms = std.num.max(res.duration_ms, last_word_ms)
+    let last_word_ms = if text.words.len() > 0u64 { text.words[text.words.len() - 1u64].end_ms } else { 0u64 }
+    let duration_ms = std.num.max(length_ms, last_word_ms)
     core_protocol.TranscriptRecord {
         id: "cli-transcribe"
         created_at_ms: 0u64
@@ -537,11 +544,12 @@ pub fn build_cli_record(
         lang: lang.clone()
         rtl: core_models.is_rtl_language(lang)
         profile_id: prof.id.clone()
-        raw_text: res.text.clone()
-        cleaned_text: cleaned.clone()
-        word_count: core_context.count_words(cleaned)
-        segments: lede_core.segments_from_words(res.words.view_of(), cleaned, duration_ms)
-        words: res.words.clone()
+        raw_text: text.raw.clone()
+        cleaned_text: text.cleaned.clone()
+        word_count: core_context.count_words(text.cleaned)
+        segments: lede_core.segments_from_words(text.words.view_of(), text.cleaned, duration_ms)
+        words: text.words.clone()
+        parts: text.parts.clone()
     }
 }
 
@@ -583,55 +591,63 @@ priv fn run_transcribe(
     let beam = if opts.low_cpu { 1u32 } else { opts.beam }
     let threads = if opts.low_cpu && opts.threads == 0u32 { 1u32 } else { opts.threads }
 
-    // `--lang auto`: TinyLID (Silero-gated) restricted to the installed packs' languages.
-    let lang = if lang_arg == "auto" {
+    let installed = installed_pack_langs(mdir)
+    let langs: Vec<str> = if lang_arg == "auto" { installed.clone() } else { [core_models.canonical_tinyasr_lang(lang_arg)] }
+    if langs.len() == 0u64 { langs = ["en"] }
+    if langs.len() > 1u64 {
         let lid_path = core_protocol.join_path(mdir, "tinylid.bin")
         if !(std.sys.Fs.exists(lid_path) ?? false) {
             std.sys.Stdio.eprintln("ModelCorrupt: TinyLID not found at $lid_path (run `bloodhush --download-model tinylid`)")
             return 1u8
         }
         lede_core.AsrEngine.load_lid(lid_path, vad_path, threads) catch { e => return asr_exit(e) }
-        let guess = lede_core.AsrEngine.detect_wav_language(wav_path, installed_pack_langs(mdir)) catch { e => return asr_exit(e) }
-        match guess {
-            .Some((raw, p)) => {
-                let l = core_models.canonical_tinyasr_lang(raw)
-                std.sys.Stdio.eprintln("LANG_DETECTED $l p=${(p.to_f64() * 100.0).to_u64()}%")
-                l
-            }
-            .None => "en"
-        }
-    } else {
-        core_models.canonical_tinyasr_lang(lang_arg)
-    }
-
-    let pack = core_models.find_for_language(lang) catch {
-        e => { std.sys.Stdio.eprintln("ModelCorrupt: unsupported language '$lang': $e"); return 1u8 }
-    }
-    let asr_path = core_protocol.join_path(mdir, strip_gz(pack.filename))
-    if !(std.sys.Fs.exists(asr_path) ?? false) {
-        std.sys.Stdio.eprintln("ModelCorrupt: ASR model not found at $asr_path (run `bloodhush --download-model ${pack.id}`)")
-        return 1u8
     }
     let para_cand = core_protocol.join_path(mdir, "tinypar.tpar")
     let para_opt: Option<str> = if !opts.no_para && (std.sys.Fs.exists(para_cand) ?? false) { .Some(para_cand) } else { .None }
 
-    let _ = lede_core.AsrEngine.load_model(pack.id, asr_path, vad_path, para_opt, threads) catch { e => return asr_exit(e) }
     let ctx_phrases = split_cli_context_phrases(opts.context)
-    let ctx_title = if opts.context.contains(",") { "" } else { opts.context.clone() }
-    let res = lede_core.AsrEngine.transcribe_wav_file(lede_core.AsrFileConfig {
-        pack_id: pack.id.clone()
-        wav_path: wav_path.clone()
-        lang: lang.clone()
+    let run = lede_core.RecordingRun.open(lede_core.RecordingTask {
+        path: wav_path.clone()
+        langs
+        installed
+        workers: threads
         beam
-        ctx_title
+        ctx_title: if opts.context.contains(",") { "" } else { opts.context.clone() }
         ctx_phrases
         ctx_score: opts.context_score
     }) catch { e => return asr_exit(e) }
+    let told: Vec<str> = []
+    while !run.is_finished() {
+        let step = run.step(200u32) catch { e => return asr_exit(e) }
+        if step.wants is .Some(lang) {
+            let pack = core_models.find_for_language(lang) catch {
+                e => { std.sys.Stdio.eprintln("ModelCorrupt: unsupported language '$lang': $e"); return 1u8 }
+            }
+            let asr_path = core_protocol.join_path(mdir, strip_gz(pack.filename))
+            if !(std.sys.Fs.exists(asr_path) ?? false) {
+                std.sys.Stdio.eprintln("ModelCorrupt: ASR model not found at $asr_path (run `bloodhush --download-model ${pack.id}`)")
+                return 1u8
+            }
+            let _ = lede_core.AsrEngine.load_model(pack.id, asr_path, vad_path, para_opt, threads) catch { e => return asr_exit(e) }
+        }
+        if lang_arg != "auto" { continue }
+        for l in run.languages() {
+            if told.contains(l) { continue }
+            told.push(l.clone())
+            std.sys.Stdio.eprintln("LANG_DETECTED $l")
+        }
+    }
+    let (length_ms, worked_ms) = (run.length_ms(), run.worked_ms())
+    if run.failure() != "" {
+        if length_ms == 0u64 { return asr_exit(lede_core.AsrHostError.AudioError { reason: run.failure() }) }
+        std.sys.Stdio.eprintln("WavError: read only the first ${length_ms / 1000u64} s: ${run.failure()}")
+    }
+    std.sys.Stdio.eprintln("WRITTEN ${tenths(length_ms)} s of sound in ${tenths(worked_ms)} s")
 
     let profiles = core_context.default_profiles()
     let prof = core_context.match_profile(profiles.view_of(), "", "", "", .Some(profile_id.clone()))
-    let rec_lang = res.detected_lang ?? lang.clone()
-    let rec = build_cli_record(res, rec_lang, prof)
+    let text = lede_core.finish_parts(move run.parts, prof, [], [])
+    let rec = build_cli_record(text, if text.lang != "" { text.lang } else { langs_or_en(lang_arg) }, length_ms, prof)
     write_line(core_context.export_transcript(rec, format))
     0u8
 }

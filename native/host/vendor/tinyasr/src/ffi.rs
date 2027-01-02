@@ -149,6 +149,13 @@ fn words(ws: &[Word], o: &mut String) {
     o.push(']');
 }
 
+/// Words as [`tinyasr_file_next`] gives them.
+pub fn words_json(ws: &[Word]) -> String {
+    let mut o = String::new();
+    words(ws, &mut o);
+    o
+}
+
 /// Events as a JSON array: {"type": "commit", "words": [...]}, {"type": "partial", "open": [...], "tail": [...]},
 /// {"type": "eou", "at": s, "p": P}; a word is {"text", "start", "end"} plus "join": true when it is written without a
 /// space before it (Khmer syllables, Chinese characters).

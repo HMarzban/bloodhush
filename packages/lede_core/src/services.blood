@@ -35,18 +35,66 @@ pub struct AsrSessionConfig {
     pub ctx_score: f32 = 1.3f32
 }
 
-/// File transcription configuration forwarded to TinyASR v10 (`tinyasr_file_new` + `tinyasr_file_set_context`).
+/// A recording to open. `hold_samples`: how much of it is kept in memory at most, ahead of what is not written yet.
 @derive(Eq, Show)
-pub struct AsrFileConfig {
-    pub pack_id: str = "en-ru-uk"
-    pub wav_path: str
-    pub lang: str = "en"
-    pub beam: u32 = 4u32
+pub struct RecordingConfig {
+    pub path: str
+    pub workers: u32 = 1u32
+    pub hold_samples: u64 = 0u64
     pub ctx_title: str = ""
     pub ctx_description: str = ""
     pub ctx_caption: str = ""
     pub ctx_phrases: Vec<str> = []
     pub ctx_score: f32 = 1.3f32
+}
+
+@derive(Copy, Eq, Show)
+pub struct RecordingOpened {
+    pub handle: u64
+    /// As the file says; 0 when it does not
+    pub duration_ms: u64 = 0u64
+}
+
+@derive(Eq, Show)
+pub struct RecordingInfo {
+    /// Samples read so far, all of them when `ended`
+    pub read: u64 = 0u64
+    /// Samples written down, in whatever order
+    pub done: u64 = 0u64
+    pub ended: bool = false
+    /// All texts were given out
+    pub finished: bool = false
+    pub worked_ms: u64 = 0u64
+    /// Why the recording could not be read to its end
+    pub failure: str = ""
+}
+
+/// How likely each language is in a stretch of a recording, in the order they were asked for.
+@derive(Eq, Show)
+pub struct RecordingHeard {
+    pub id: u64
+    pub voiced: u64
+    pub probs: Vec<f32> = []
+    pub any_lang: str = ""
+    pub any_prob: f32 = 0.0f32
+}
+
+/// The next text in the order of the recording. Everything before the sample `to` is in the texts so far.
+@derive(Eq, Show)
+pub struct RecordingText {
+    pub lang: str
+    pub words: Vec<core_protocol.WordTimestamp>
+    pub to: u64
+}
+
+/// What is new since the last look.
+@derive(Eq, Show)
+pub struct RecordingNews {
+    pub info: RecordingInfo = RecordingInfo {}
+    /// Loudness, a value for every 100 ms
+    pub levels: Vec<f32> = []
+    pub heard: Vec<RecordingHeard> = []
+    pub texts: Vec<RecordingText> = []
 }
 
 /// Parsed streaming events from one `tinyasr_session_push` call:
@@ -83,19 +131,6 @@ pub struct AsrFinishResult {
     pub replaced: bool = false
     pub detected_lang: Option<str> = .None
     pub duration_ms: u64 = 0u64
-}
-
-/// One incremental step returned by `tinyasr_file_step` + `tinyasr_file_progress`/`tinyasr_file_position`.
-@derive(Eq, Show)
-pub struct FileProgressState {
-    pub progress: f32 = 0.0f32
-    pub position_sec: f32 = 0.0f32
-    pub text_delta: str = ""
-    pub words_delta: Vec<core_protocol.WordTimestamp> = []
-    pub replaced: bool = false
-    pub done: bool = false
-    pub detected_lang: Option<str> = .None
-    pub duration_sec: f32 = 0.0f32
 }
 
 /// Join TinyASR word tokens honoring `word.join == true` (no preceding space for CJK, Khmer,
@@ -211,15 +246,23 @@ pub service AsrEngine {
     /// What is spoken in `pcm`: the likeliest of `candidates_csv`, and how likely `current` is. The model runs once, and
     /// not at all with less than `min_voiced` samples of speech.
     fn hear_language(pcm: [f32], min_voiced: u64, candidates_csv: str, current: str) -> core_models.HeardLanguage
-    fn detect_wav_language(wav_path: str, candidates_csv: str) -> Option<(str, f32)> fails { AsrHostError }
     fn session_start(cfg: AsrSessionConfig) -> u64 fails { AsrHostError }
     fn session_push(session_handle: u64, pcm: [f32]) -> AsrStepResult fails { AsrHostError }
     fn session_finish(session_handle: u64) -> AsrFinishResult fails { AsrHostError }
     fn session_cancel(session_handle: u64)
-    fn file_start(cfg: AsrFileConfig) -> u64 fails { AsrHostError }
-    fn file_step(file_handle: u64) -> FileProgressState fails { AsrHostError }
-    fn file_cancel(file_handle: u64)
-    fn transcribe_wav_file(cfg: AsrFileConfig) -> AsrFinishResult fails { AsrHostError }
+    /// Cores of this computer, the fast and the slow ones
+    fn all_cores() -> u32
+    /// Opens a recording and begins to read it. Nothing below waits for the work, except `recording_look` if asked to.
+    fn recording_open(cfg: RecordingConfig) -> RecordingOpened fails { AsrHostError }
+    fn recording_look(handle: u64, wait_ms: u32) -> RecordingNews fails { AsrHostError }
+    /// Asks how likely each of `langs_csv` is; the answers come with `recording_look`.
+    fn recording_hear(handle: u64, questions: Vec<core_models.SpanQuestion>, langs_csv: str)
+    /// Writes a part down. False when the model of `pack_id` is not loaded.
+    fn recording_write(handle: u64, pack_id: str, part: core_models.RecordingPart, beam: u32) -> bool fails { AsrHostError }
+    /// No further part will come.
+    fn recording_complete(handle: u64)
+    fn recording_pause(handle: u64, paused: bool)
+    fn recording_close(handle: u64)
     fn shutdown_all()
 }
 
@@ -274,6 +317,18 @@ pub service DesktopHost {
 // Deterministic Fake ASR Layer (`AsrEngine.Fake` + `FakeAsrCtrl`)
 // -----------------------------------------------------------------------------
 
+priv struct FakeRecording {
+    handle: u64
+    levels: Vec<f32>
+    info: RecordingInfo
+    heard: Vec<RecordingHeard> = []
+    todo: Vec<core_models.RecordingPart> = []
+    complete: bool = false
+    paused: bool = false
+    /// How many parts are written
+    texts: u64 = 0u64
+}
+
 priv struct FakeAsrState {
     perf_cores_val: u32
     loaded_models: Vec<core_protocol.LoadedModelInfo>
@@ -283,23 +338,27 @@ priv struct FakeAsrState {
     next_session: u64
     active_sessions: Vec<u64>
     session_history: Vec<AsrSessionConfig>
-    next_file_handle: u64
-    active_file_handles: Vec<u64>
-    file_step_queue: Vec<FileProgressState>
+    recordings: Vec<FakeRecording>
+    next_recording: u64
     next_step: AsrStepResult
     next_finish: AsrFinishResult
-    next_file_result: AsrFinishResult
+    recording_words: Vec<Vec<core_protocol.WordTimestamp>>
+    recording_levels: Vec<f32>
+    recording_failure: str
+    recording_parts_most: u64
+    recordings_written: Vec<core_models.RecordingPart>
     next_detected_lang: Option<(str, f32)>
     next_heard: Option<core_models.HeardLanguage>
     languages_asked: u64
     voiced_samples_override: Option<u64>
     fail_load: Option<str>
     last_session_cfg: Option<AsrSessionConfig>
-    last_file_cfg: Option<AsrFileConfig>
+    last_recording: Option<RecordingConfig>
     last_lid_candidates: str
     samples_pushed: u64
     sessions_cancelled: u64
-    files_cancelled: u64
+    recordings_closed: u64
+    recording_pauses: Vec<bool>
     shutdown_all_calls: u64
 }
 
@@ -313,23 +372,27 @@ priv fn default_fake_asr_state() -> FakeAsrState {
         next_session: 1u64
         active_sessions: []
         session_history: []
-        next_file_handle: 1u64
-        active_file_handles: []
-        file_step_queue: []
+        recordings: []
+        next_recording: 1u64
         next_step: AsrStepResult {}
         next_finish: AsrFinishResult { text: "hello world" }
-        next_file_result: AsrFinishResult { text: "file transcript ready" }
+        recording_words: [[core_protocol.WordTimestamp { text: "file transcript ready", start_ms: 0u64, end_ms: 900u64 }]]
+        recording_levels: Vec.filled<f32>(10u64, 0.1f32)
+        recording_failure: ""
+        recording_parts_most: 1_000u64
+        recordings_written: []
         next_detected_lang: .Some(("en", 0.97f32))
         next_heard: .None
         languages_asked: 0u64
         voiced_samples_override: .None
         fail_load: .None
         last_session_cfg: .None
-        last_file_cfg: .None
+        last_recording: .None
         last_lid_candidates: ""
         samples_pushed: 0u64
         sessions_cancelled: 0u64
-        files_cancelled: 0u64
+        recordings_closed: 0u64
+        recording_pauses: []
         shutdown_all_calls: 0u64
     }
 }
@@ -340,8 +403,14 @@ pub service FakeAsrCtrl {
     fn set_next_final_text(text: str)
     fn set_next_finish(move res: AsrFinishResult)
     fn set_next_file_text(text: str)
-    fn set_next_file_result(move res: AsrFinishResult)
-    fn set_file_steps(move steps: Vec<FileProgressState>)
+    /// What each part of the next recordings says, in order. Times count from the beginning of the recording.
+    fn set_recording_words(move words: Vec<Vec<core_protocol.WordTimestamp>>)
+    fn set_recording_levels(move levels: Vec<f32>)
+    fn set_recording_failure(why: str)
+    /// Of each recording so many parts are written, and then no more
+    fn set_recording_parts_most(n: u64)
+    fn recordings_written() -> Vec<core_models.RecordingPart>
+    fn recording_pauses() -> Vec<bool>
     fn set_next_detected_lang(lang: Option<(str, f32)>)
     fn set_next_heard(res: Option<core_models.HeardLanguage>)
     fn languages_asked() -> u64
@@ -352,13 +421,13 @@ pub service FakeAsrCtrl {
     fn last_ctx_phrases() -> Vec<str>
     fn last_session_cfg() -> Option<AsrSessionConfig>
     fn session_history() -> Vec<AsrSessionConfig>
-    fn last_file_cfg() -> Option<AsrFileConfig>
+    fn last_recording() -> Option<RecordingConfig>
     fn last_lid_candidates() -> str
     fn last_threads() -> u32
     fn last_para_path() -> Option<str>
     fn samples_pushed() -> u64
     fn sessions_cancelled() -> u64
-    fn files_cancelled() -> u64
+    fn recordings_closed() -> u64
     fn shutdown_all_calls() -> u64
 }
 
@@ -385,16 +454,32 @@ pub layer AsrEngine.Fake: AsrEngine, FakeAsrCtrl {
 
     fn set_next_file_text(text: str) {
         state.with_mutex { mut st =>
-            st.next_file_result = AsrFinishResult { text: text.clone(), words: [], replaced: false }
+            st.recording_words = if text == "" { [[]] } else { [[core_protocol.WordTimestamp { text: text.clone(), start_ms: 0u64, end_ms: 900u64 }]] }
         }
     }
 
-    fn set_next_file_result(move res: AsrFinishResult) {
-        state.with_mutex { mut st => st.next_file_result = res.clone() }
+    fn set_recording_words(move words: Vec<Vec<core_protocol.WordTimestamp>>) {
+        state.with_mutex { mut st => st.recording_words = words.clone() }
     }
 
-    fn set_file_steps(move steps: Vec<FileProgressState>) {
-        state.with_mutex { mut st => st.file_step_queue = steps.clone() }
+    fn set_recording_levels(move levels: Vec<f32>) {
+        state.with_mutex { mut st => st.recording_levels = levels.clone() }
+    }
+
+    fn set_recording_failure(why: str) {
+        state.with_mutex { mut st => st.recording_failure = why.clone() }
+    }
+
+    fn set_recording_parts_most(n: u64) {
+        state.with_mutex { mut st => st.recording_parts_most = n }
+    }
+
+    fn recordings_written() -> Vec<core_models.RecordingPart> {
+        state.with_mutex { mut st => st.recordings_written.clone() }
+    }
+
+    fn recording_pauses() -> Vec<bool> {
+        state.with_mutex { mut st => st.recording_pauses.clone() }
     }
 
     fn set_next_detected_lang(lang: Option<(str, f32)>) {
@@ -431,7 +516,7 @@ pub layer AsrEngine.Fake: AsrEngine, FakeAsrCtrl {
         state.with_mutex { mut st =>
             match st.last_session_cfg {
                 .Some(cfg) => cfg.ctx_title.clone()
-                .None => match st.last_file_cfg {
+                .None => match st.last_recording {
                     .Some(fc) => fc.ctx_title.clone()
                     .None => ""
                 }
@@ -443,7 +528,7 @@ pub layer AsrEngine.Fake: AsrEngine, FakeAsrCtrl {
         state.with_mutex { mut st =>
             match st.last_session_cfg {
                 .Some(cfg) => cfg.ctx_phrases.clone()
-                .None => match st.last_file_cfg {
+                .None => match st.last_recording {
                     .Some(fc) => fc.ctx_phrases.clone()
                     .None => []
                 }
@@ -459,8 +544,8 @@ pub layer AsrEngine.Fake: AsrEngine, FakeAsrCtrl {
         state.with_mutex { mut st => st.session_history.clone() }
     }
 
-    fn last_file_cfg() -> Option<AsrFileConfig> {
-        state.with_mutex { mut st => st.last_file_cfg.clone() }
+    fn last_recording() -> Option<RecordingConfig> {
+        state.with_mutex { mut st => st.last_recording.clone() }
     }
 
     fn last_lid_candidates() -> str {
@@ -483,8 +568,8 @@ pub layer AsrEngine.Fake: AsrEngine, FakeAsrCtrl {
         state.with_mutex { mut st => st.sessions_cancelled }
     }
 
-    fn files_cancelled() -> u64 {
-        state.with_mutex { mut st => st.files_cancelled }
+    fn recordings_closed() -> u64 {
+        state.with_mutex { mut st => st.recordings_closed }
     }
 
     fn shutdown_all_calls() -> u64 {
@@ -608,13 +693,6 @@ pub layer AsrEngine.Fake: AsrEngine, FakeAsrCtrl {
         }
     }
 
-    fn detect_wav_language(_wav_path: str, candidates_csv: str) -> Option<(str, f32)> fails { AsrHostError } {
-        state.with_mutex { mut st =>
-            st.last_lid_candidates = candidates_csv.clone()
-            st.next_detected_lang.clone()
-        }
-    }
-
     fn session_start(cfg: AsrSessionConfig) -> u64 fails { AsrHostError } {
         state.with_mutex { mut st =>
             let h = st.next_session
@@ -659,82 +737,103 @@ pub layer AsrEngine.Fake: AsrEngine, FakeAsrCtrl {
         }
     }
 
-    fn file_start(cfg: AsrFileConfig) -> u64 fails { AsrHostError } {
+    fn all_cores() -> u32 {
+        state.with_mutex { mut st => st.perf_cores_val }
+    }
+
+    fn recording_open(cfg: RecordingConfig) -> RecordingOpened fails { AsrHostError } {
         state.with_mutex { mut st =>
-            let h = st.next_file_handle
-            st.next_file_handle += 1u64
-            st.active_file_handles.push(h)
-            st.last_file_cfg = .Some(cfg.clone())
-            h
+            let handle = st.next_recording
+            st.next_recording += 1u64
+            st.last_recording = .Some(cfg.clone())
+            let read = st.recording_levels.len() * core_models.LEVEL_SAMPLES
+            st.recordings.push(FakeRecording { handle, levels: st.recording_levels.clone(), info: RecordingInfo { read, ended: true, failure: st.recording_failure.clone() } })
+            RecordingOpened { handle, duration_ms: read / 16u64 }
         }
     }
 
-    fn file_step(file_handle: u64) -> FileProgressState fails { AsrHostError } {
-        let (ok, step) = state.with_mutex { mut st =>
-            let exists = st.active_file_handles.contains(file_handle)
-            if !exists {
-                return (false, FileProgressState {})
-            }
-            if st.file_step_queue.len() > 0u64 {
-                let first = st.file_step_queue[0u64].clone()
-                if st.file_step_queue.len() > 1u64 {
-                    st.file_step_queue = st.file_step_queue.slice(1u64, st.file_step_queue.len())
-                } else {
-                    st.file_step_queue.clear()
+    fn recording_look(handle: u64, _wait_ms: u32) -> RecordingNews fails { AsrHostError } {
+        let news: Option<RecordingNews> = state.with_mutex { mut st =>
+            for i in 0..st.recordings.len() {
+                if st.recordings[i].handle != handle { continue }
+                if st.recordings[i].paused { return .Some(RecordingNews { info: st.recordings[i].info.clone() }) }
+                let news = RecordingNews { levels: std.mem.replace(mut st.recordings[i].levels, []) }
+                for h in st.recordings[i].heard { news.heard.push(h.clone()) }
+                st.recordings[i].heard.clear()
+                let n = std.num.min(st.recording_parts_most - std.num.min(st.recording_parts_most, st.recordings[i].texts), st.recordings[i].todo.len())
+                for k in 0u64..n {
+                    let p = st.recordings[i].todo[k].clone()
+                    let words: Vec<core_protocol.WordTimestamp> = if p.id < st.recording_words.len() { st.recording_words[p.id].clone() } else { [] }
+                    news.texts.push(RecordingText { lang: p.lang.clone(), words, to: p.to })
+                    st.recordings[i].info.done += p.to - p.from
+                    st.recordings[i].info.worked_ms += 100u64
                 }
-                if first.done {
-                    st.active_file_handles.retain { h => h != file_handle }
-                }
-                return (true, first)
+                st.recordings[i].texts += n
+                st.recordings[i].todo = st.recordings[i].todo.slice(n, st.recordings[i].todo.len())
+                st.recordings[i].info.finished = st.recordings[i].complete && st.recordings[i].todo.len() == 0u64
+                news.info = st.recordings[i].info.clone()
+                return .Some(news)
             }
-            st.active_file_handles.retain { h => h != file_handle }
-            let auto_lang: Option<str> = match st.last_file_cfg {
-                .Some(fc) => if fc.lang == "auto" {
-                    match st.next_detected_lang {
-                        .Some((l, _p)) => .Some(l.clone())
-                        .None => .None
+            .None
+        }
+        news ?? fail AsrHostError.SessionFailed { reason: "unknown recording" }
+    }
+
+    fn recording_hear(handle: u64, questions: Vec<core_models.SpanQuestion>, langs_csv: str) {
+        state.with_mutex { mut st =>
+            st.last_lid_candidates = langs_csv.clone()
+            for i in 0..st.recordings.len() {
+                if st.recordings[i].handle != handle { continue }
+                for q in questions {
+                    st.languages_asked += 1u64
+                    let h = RecordingHeard { id: q.id, voiced: q.to - q.from }
+                    if st.next_detected_lang is .Some((l, p)) {
+                        for c in langs_csv.split(",") { h.probs.push(if c == l { p } else { 0.0f32 }) }
+                        h.any_lang = l.clone()
+                        h.any_prob = p
                     }
-                } else {
-                    .Some(fc.lang.clone())
+                    st.recordings[i].heard.push(h)
                 }
-                .None => .None
             }
-            let fin = FileProgressState {
-                progress: 1.0f32
-                position_sec: 1.0f32
-                text_delta: st.next_file_result.text.clone()
-                words_delta: st.next_file_result.words.clone()
-                replaced: st.next_file_result.replaced
-                done: true
-                detected_lang: auto_lang
-                duration_sec: 1.0f32
-            }
-            (true, fin)
-        }
-        if !ok {
-            fail AsrHostError.SessionFailed { reason: "unknown file handle" }
-        }
-        step
-    }
-
-    fn file_cancel(file_handle: u64) {
-        state.with_mutex { mut st =>
-            st.active_file_handles.retain { h => h != file_handle }
-            st.files_cancelled += 1u64
         }
     }
 
-    fn transcribe_wav_file(cfg: AsrFileConfig) -> AsrFinishResult fails { AsrHostError } {
+    fn recording_write(handle: u64, pack_id: str, part: core_models.RecordingPart, _beam: u32) -> bool fails { AsrHostError } {
         state.with_mutex { mut st =>
-            st.last_file_cfg = .Some(cfg.clone())
-            st.next_file_result.clone()
+            let here = for m in st.loaded_models { if m.pack_id == pack_id { break true } } else { false }
+            if !here { return false }
+            st.recordings_written.push(part.clone())
+            for i in 0..st.recordings.len() {
+                if st.recordings[i].handle == handle { st.recordings[i].todo.push(part.clone()) }
+            }
+            true
+        }
+    }
+
+    fn recording_complete(handle: u64) {
+        state.with_mutex { mut st =>
+            for i in 0..st.recordings.len() { if st.recordings[i].handle == handle { st.recordings[i].complete = true } }
+        }
+    }
+
+    fn recording_pause(handle: u64, paused: bool) {
+        state.with_mutex { mut st =>
+            st.recording_pauses.push(paused)
+            for i in 0..st.recordings.len() { if st.recordings[i].handle == handle { st.recordings[i].paused = paused } }
+        }
+    }
+
+    fn recording_close(handle: u64) {
+        state.with_mutex { mut st =>
+            st.recordings.retain { r => r.handle != handle }
+            st.recordings_closed += 1u64
         }
     }
 
     fn shutdown_all() {
         state.with_mutex { mut st =>
             st.active_sessions.clear()
-            st.active_file_handles.clear()
+            st.recordings.clear()
             st.loaded_models.clear()
             st.lid_loaded = false
             st.shutdown_all_calls += 1u64

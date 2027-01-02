@@ -14,6 +14,7 @@ For people and AI agents who continue the work. What each version contains is in
 | 2 January 2027 | After 1.1.0, not released yet: the speech engine is the TinyASR of 1 January | A word said alone, such as "stop", often gave nothing, and no test of ours had ever said one word alone. Now one does |
 | 2 January 2027 | 1.1.1, **in work, not released**: about 30 repairs from the tests of 1.1.0, less work for the processor, and a build whose tools are fixed. Its list is under "Unreleased" in the [changelog](../CHANGELOG.md) | Faults that need many dictations, or a real log-in, do not show in a short test. The display stood still from the second dictation on, and memory grew for hundreds |
 | 2 January 2027 | 1.2.0, **in work, not released**: the text follows the language of the speaker | A word error rate of 34.5 % in mixed speech fell to 11.4 %. TinyDictate had shown that the same engine can do it |
+| 2 January 2027 | 1.2.0, **in work, not released**: recordings are written in parts, several at once, each in its own language | 22 minutes took 16.8 s and take 2.8 s, with less work for the processor: one pass spread over several cores had lost much of it to waiting |
 
 ## Decisions that still hold
 
@@ -24,12 +25,13 @@ For people and AI agents who continue the work. What each version contains is in
 - **A locked screen ends a dictation** and the key does nothing behind it. A meeting goes on. Up to 1.0.1 the microphone stayed on.
 - **Following the language replaces only the newest words.** What was written before a change never changes again, and nothing is corrected in the other app after it was pasted. A language is never downloaded by itself.
 - **Two language models in memory, no more**, apart from the pinned ones.
+- **A recording is cut in its pauses, about every 30 s, and each thread writes a part alone.** One core stays free, a dictation stops all of them at once, and the page shows one bar and one percentage: nobody can do anything with the parts. Text is only added at its end.
 - **Text that cannot be pasted is not lost.** It is in History or on the clipboard, and the app says so.
 - **Our changes to TinyASR stay when it is upgraded.** [`NOTICE`](../NOTICE) names the files. An upgrade counts only after the same recordings went through the old and the new engine: short phrases, sentences cut in the middle, ordinary speech in several languages, processor time and memory.
 - **The app plays its sounds itself** on the Mac and on Linux, on a thread of its own. Only Windows lets the page do it.
 - **Cancel and Commit & Return** take only Esc, Enter and function keys: the app in front gets the key too, so it must not write anything there.
 - **The compiler is checked** against `scripts/blood.sha256`, and build steps are fixed to a commit.
-- **At most four threads** by default. More gain nothing and cost processor time.
+- **At most four threads for a dictation** by default. More gain nothing and cost processor time.
 
 ## Tried and given up
 
@@ -41,6 +43,9 @@ For people and AI agents who continue the work. What each version contains is in
 - **Sounds from the page on Linux:** WebKit wakes its sound device on the thread that draws. When the sound server did not answer, the window and the floating display stood still for good: 10 of 10 starts in a closed X11 session, never seen in GNOME.
 - **Changing the page so that its memory does not grow:** it looked right for 100 dictations and failed at 300. The cause is WebKit's collector, which skips old elements; a setting of WebKit repairs it.
 - **Listening for the language more rarely** once it is sure: 3 % fewer questions and more wrong words in two of five pairs.
+- **Threads for recordings in the "utility" class of macOS,** so that they step back by themselves: it took 15.5 s instead of 3.6 s. They hold still during a dictation instead.
+- **Parts of 60 or 90 s:** not more accurate than 30 s, and the last threads work alone for longer.
+- **Asking the system for freed memory** (`malloc_zone_pressure_relief`): it gives back nothing. Blocks from 64 KiB up have their own pages instead.
 - **One beam instead of four:** 5 to 20 % faster, with more wrong words.
 
 ## How it is tested

@@ -612,7 +612,7 @@ async function faults() {
   await tell(files, "file.job_progress", { jobId: "j1", filename: "good.wav", status: "done", progress: 1, rtfSpeed: "", transcriptId: "tr-1" });
   await tell(files, "file.job_progress", { jobId: "j2", filename: "silence.wav", status: "done", progress: 1, rtfSpeed: "" });
   check("a finished recording shows its text, and a silent one says so", (await has(files, words)) && (await has(files, "No words were heard")), await text(files));
-  await files.locator("[data-open-entry]").click();
+  await files.locator("[data-job-open]").click();
   check("from there it opens in History", (await files.locator(".nav-item[aria-current=page]").innerText()).trim() === "History" && (await has(files, words)));
   await f.kill();
 

@@ -8,7 +8,7 @@ Package {
         Dep { name: "lede_core", caps: [.Fs, .Clock], allow_ffi: true },
     ]
     ffi: Ffi {
-        symbols: ["tinyasr_version", "lede_asr_*", "lede_lid_*", "lede_shim_*"]
+        symbols: ["tinyasr_version", "lede_asr_*", "lede_lid_*", "lede_recording_*", "lede_shim_*"]
         common: Link {
             lib_dirs: ["native/lib"]
             libs: ["lede_host"]

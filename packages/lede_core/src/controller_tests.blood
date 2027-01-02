@@ -381,56 +381,6 @@ test "Two-pass partials, eou probability, TinyPAR replace and word.join spacing 
     }
 }
 
-test "Streaming file job: real file_progress/position, word timestamps, host-side Auto-LID and RTF label" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
-        std.sys.Fs.make_dir_all("/bloodhush-app-data/models")?
-        std.sys.Fs.write("/bloodhush-app-data/models/tinylid.bin", std.bytes.of_str("LID"))?
-        std.sys.Fs.write("/bloodhush-app-data/models/silero_vad.onnx", std.bytes.of_str("VAD"))?
-        seed_starter_pack()?
-        let ctrl = LedeController.init()?
-        FakeAsrCtrl.set_next_detected_lang(.Some(("uk", 0.88f32)))
-        FakeAsrCtrl.set_file_steps([
-            FileProgressState {
-                progress: 0.5f32
-                position_sec: 4.0f32
-                duration_sec: 8.0f32
-                detected_lang: .Some("uk")
-                words_delta: [core_protocol.WordTimestamp { text: "Привіт.", start_ms: 500u64, end_ms: 1200u64 }]
-            },
-            FileProgressState {
-                progress: 1.0f32
-                position_sec: 8.0f32
-                done: true
-                words_delta: [core_protocol.WordTimestamp { text: "Світ.", start_ms: 5000u64, end_ms: 5600u64 }]
-            },
-        ])
-        let fq = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"file.enqueue\",\"params\":{\"paths\":[\"/rec/interview.wav\"],\"lang\":\"auto\"}}")
-        assert fq.contains("\"job-1\"")
-        FakeHostCtrl.clear_outbound_messages()
-        ctrl.tick(1000u64)
-        let .Some(fc) = FakeAsrCtrl.last_file_cfg() else { assert false; return }
-        assert fc.lang == "uk"
-        assert fc.pack_id == "en-ru-uk"
-        assert fc.ctx_caption == "interview.wav"
-        let saw_running = for m in FakeHostCtrl.outbound_messages() {
-            if m.contains("\"status\":\"running\"") && m.contains("\"positionSec\":4") { break true }
-        } else {
-            false
-        }
-        assert saw_running
-        assert ctrl.store.history.len() == 0u64
-        ctrl.tick(1500u64)
-        assert ctrl.store.history.len() == 1u64
-        let rec = ctrl.store.history[0u64].clone()
-        assert rec.lang == "uk"
-        assert rec.duration_ms == 8000u64
-        assert rec.words.len() == 2u64
-        assert rec.raw_text == "Привіт. Світ."
-        assert rec.segments.len() == 2u64
-        assert rec.segments[1u64].start_ms == 5000u64
-    }
-}
-
 test "segments_from_words and rtf_label are deterministic" {
     let words: Vec<core_protocol.WordTimestamp> = [
         core_protocol.WordTimestamp { text: "我", start_ms: 0u64, end_ms: 200u64 },
@@ -1536,9 +1486,9 @@ test "W2-B1.4: next_poll_timeout_ms adaptive tiers, tick_permissions backoff & T
         // Fully idle with all permissions granted -> 30000ms
         assert ctrl.next_poll_timeout_ms(0u64) == 30_000u32
 
-        // Queued file job -> 1ms
+        // A recording works in threads of its own; its first answers are wanted soon
         let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"file.enqueue\",\"params\":{\"paths\":[\"/tmp/a.wav\"],\"lang\":\"en\"}}")
-        assert ctrl.next_poll_timeout_ms(0u64) == 1u32
+        assert ctrl.next_poll_timeout_ms(0u64) == 5u32
         let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"file.cancel\",\"params\":{\"jobId\":\"job-1\"}}")
         ctrl.tick(10u64)
         assert ctrl.next_poll_timeout_ms(10u64) == 30_000u32
@@ -2244,9 +2194,11 @@ test "When the system ends the app, the dictation and the unfinished recordings 
         FakeHostCtrl.set_platform(core_protocol.Platform.LinuxWayland)
         let ctrl = LedeController.init()?
         let _ = enqueue_file_paths(mut ctrl, ["/rec/a talk.wav", "/rec/not begun.wav", "/rec/cancelled.wav"], "en", "code")
-        ctrl.file_jobs[0u64].text = "the first half"
-        ctrl.file_jobs[0u64].position_sec = 30.0f32
-        ctrl.file_jobs[0u64].duration_sec = 60.0f32
+        // Of four parts one is written
+        FakeAsrCtrl.set_recording_levels(speech(120u64))
+        FakeAsrCtrl.set_recording_words([[core_protocol.WordTimestamp { text: "the first half", start_ms: 0u64, end_ms: 900u64 }]])
+        FakeAsrCtrl.set_recording_parts_most(1u64)
+        ctrl.tick(500u64)
         ctrl.file_jobs[2u64].cancelled = true
         FakeAsrCtrl.set_next_final_text("keep this text")
         let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
@@ -2262,7 +2214,7 @@ test "When the system ends the app, the dictation and the unfinished recordings 
         for r in next.store.history {
             if r.unfinished_file is .Some(name) { cut.push("$name: ${r.raw_text} ${r.duration_ms}") }
         }
-        assert cut == ["a talk.wav: the first half 30000", "not begun.wav:  0"]
+        assert cut == ["a talk.wav: the first half 31700", "not begun.wav:  0"]
         assert quit_refusals("") == 0u64
         // The last thing said is the dictation, not the recording
         let _ = handle_hotkey_action(mut next, "history.paste_last", 2_000u64)
@@ -2866,7 +2818,7 @@ test "A language that is not installed is named, and its code goes to the page; 
         FakeHostCtrl.clear_outbound_messages()
         let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"file.enqueue\",\"params\":{\"paths\":[\"/tmp/a.wav\"],\"lang\":\"fr\"}}")
         ctrl.tick(2_000u64)
-        let told = for m in FakeHostCtrl.outbound_messages() { if m.contains("\"status\":\"error\"") && m.contains("French is not installed. Download it in Languages") { break true } } else { false }
+        let told = for m in FakeHostCtrl.outbound_messages() { if m.contains("\"status\":\"error\"") && m.contains("\"error\":\"French is not installed.\"") && m.contains("\"lang\":\"fr\"") { break true } } else { false }
         assert told
     }
 }

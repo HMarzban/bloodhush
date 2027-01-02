@@ -6,13 +6,17 @@
 //! nothing for them (macOS 27.3). Mapped directly, the same dictation ends at 95 MiB, at the same speed: the engine's
 //! own pool (`tinyasr`'s `pool.rs`) reuses the buffers inside a pass, so few mappings are made.
 //!
+//! The limit is low because many threads write a recording, and each frees blocks of 64 to 256 KiB: with a limit of
+//! 256 KiB the app kept 224 MB after 22 minutes of sound, with 64 KiB 156 MB. A dictation costs 2% more processor time
+//! for that and has 16 MB less. 32 KiB saved 20 MB more and cost 4%.
+//!
 //! Other systems keep the default allocator: glibc and Windows already map large blocks and unmap them when freed.
 
 use core::ffi::c_void;
 use std::alloc::{GlobalAlloc, Layout, System};
 
 /// Blocks of this many bytes and more are mapped.
-const BIG: usize = 256 * 1024;
+const BIG: usize = 64 * 1024;
 /// The smallest page size of a Mac (Intel): what `mmap` aligns to at least.
 const PAGE: usize = 4096;
 

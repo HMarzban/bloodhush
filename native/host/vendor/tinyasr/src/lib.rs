@@ -70,7 +70,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 pub use context::DEFAULT_CONTEXT_SCORE;
-pub use file::Transcription;
+#[cfg(feature = "c-api")]
+pub use ffi::words_json;
+pub use file::{Paragraphs, Transcription};
+#[cfg(feature = "std")]
+pub use par::alone;
 pub use session::Session;
 pub use vad::{Vad, VadState};
 

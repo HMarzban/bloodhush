@@ -154,8 +154,8 @@ test "AsrEngine.Live: typed ModelLoadFailed on corrupt model, ModelNotLoaded wit
         assert lede_core.AsrEngine.hear_language(pcm.view_of(), 1u64, "en,ru", "en") == core_models.HeardLanguage {}
         let push = try lede_core.AsrEngine.session_push(99u64, pcm.view_of())
         assert push.err() is .Some(lede_core.AsrHostError.SessionFailed { .. })
-        let step = try lede_core.AsrEngine.file_step(42u64)
-        assert step.err() is .Some(lede_core.AsrHostError.SessionFailed { .. })
+        let look = try lede_core.AsrEngine.recording_look(42u64, 0u32)
+        assert look.err() is .Some(lede_core.AsrHostError.SessionFailed { .. })
         lede_core.AsrEngine.shutdown_all()
     }
 }

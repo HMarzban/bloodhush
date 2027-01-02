@@ -37,6 +37,7 @@ ALLOWED_FFI_PREFIXES = (
     "tinyasr_version",
     "lede_asr_",
     "lede_lid_",
+    "lede_recording_",
     "lede_shim_",
 )
 

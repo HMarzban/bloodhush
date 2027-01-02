@@ -19,6 +19,7 @@ import {
 import { rpc, mutate, failText, isLiveBackend, reconnect, quitApp, hasNativeBridge, getTransportMode, dismissClipboardNotice, isNotSaved, OFFLINE_MESSAGE, DOWNLOAD_FAILED } from "./ipc.js";
 import { langMark, langNames, langsOf, languageNews, missingLang, nameOfLang, partsHtml } from "./language-parts.js";
 import { playEarcon } from "./earcons.js";
+import { recordingsHtml, patchRecordings, wireRecordings } from "./recordings.js";
 import { mountHud } from "./presets.js";
 import { mountShortcutRecorder, renderKeycaps, renderStartKey, startKeyLabel, SHORTCUT_LABELS, SHORTCUT_MODES } from "./shortcuts.js";
 import { SpectrumRenderer } from "./spectrum.js";
@@ -418,7 +419,7 @@ function computeStructuralKey(state, localUi, section) {
     state.ui, state.customHud, state.asr, state.profiles, state.shortcuts, state.rewriteConfig,
     state.dictionary, state.snippets, state.permissions, state.audio, state.languageOptions.length,
     state.history.length, state.history.map((h) => h.id), localUi.historyLimit, localUi.historySeq, state.dataNotice, state.keyNews, state.shortcutsTaken,
-    state.fileJobs.length, state.fileJobs.map((j) => [j.id, j.status, j.progress, j.text?.length || 0, j.words?.length || 0, j.error || ""]),
+    state.fileJobs.length > 0,
   ]);
 }
 
@@ -694,6 +695,8 @@ export function mountStudio(root) {
         return;
       }
       if (root.firstElementChild) {
+        const recordings = root.querySelector("[data-recordings]");
+        if (recordings) patchRecordings(recordings, state);
         const timer = formatTimer(state.dictation.elapsedMs);
         root.querySelectorAll("[data-live-timer]").forEach((el) => {
           if (el.textContent !== timer) el.textContent = timer;
@@ -1282,8 +1285,8 @@ function renderFilesPanel(state) {
   const exts = readableTypes(state);
   const acceptAttr = exts.map((ext) => `.${ext}`).join(",");
   return `
-    <div class="dropzone" id="file-dropzone">
-      ${icon("upload", { size: 22 })}
+    <div class="dropzone${fileJobs.length ? " is-slim" : ""}" id="file-dropzone">
+      ${icon("upload", { size: fileJobs.length ? 18 : 22 })}
       <span class="ui-prose">Drop audio files</span>
       <span class="text-xs muted ui-prose">Reads ${escapeHtml(readableWords(state))}</span>
       <div class="row">
@@ -1298,39 +1301,7 @@ function renderFilesPanel(state) {
         ${connectionMode === "demo" ? `<button type="button" class="btn btn-ghost" data-action="demo-file-job">Sample</button>` : ""}
       </div>
     </div>
-    ${fileJobs.length ? `<div class="inset-group">${fileJobs.map((job) => renderFileJob(job, state)).join("")}</div>` : ""}
-  `;
-}
-
-const FILE_JOB_ENDED = { done: "Done", error: "Failed", cancelled: "Cancelled" };
-
-function renderFileJob(job, state) {
-  const pct = Math.round((job.progress || 0) * 100);
-  const ended = FILE_JOB_ENDED[job.status];
-  // The text itself is in History: this is its beginning, with the way to all of it
-  const entry = job.status === "done" && job.transcriptId ? state.history.find((h) => h.id === job.transcriptId) : null;
-  const text = entry?.cleanedText || job.text || "";
-  return `
-    <div class="inset-row-col" title="${escapeHtml(job.error || job.rtfSpeed || job.filename)}">
-      <div class="row-between">
-        <span class="truncate ltr-isolate">${escapeHtml(job.filename)}</span>
-        <span class="row text-xs muted">
-          ${job.detectedLang ? `<span class="mono ltr-isolate">${escapeHtml(job.detectedLang.toUpperCase())}</span>` : ""}
-          <span class="mono ltr-isolate">${ended || `${pct}%`}</span>
-        </span>
-      </div>
-      ${ended ? "" : `<div class="progress-track"><div class="progress-fill" style="inline-size:${pct}%"></div></div>`}
-      ${job.status === "error" && job.error ? `<div class="text-xs pack-error ui-prose" role="alert">${escapeHtml(job.error)}</div>` : ""}
-      ${text ? `<div class="bidi-text file-job-text" dir="auto">${escapeHtml(text.slice(0, 600))}</div>` : ""}
-      ${job.status === "done" && !job.transcriptId && !text ? `<div class="text-xs muted ui-prose">No words were heard</div>` : ""}
-      ${entry ? `
-        <div class="row">
-          <button type="button" class="btn btn-sm" data-export-copy="${escapeHtml(entry.id)}">${icon("copy", { size: 13 })} Copy</button>
-          <button type="button" class="btn btn-sm btn-ghost" data-open-entry="${escapeHtml(entry.id)}">Open in History</button>
-        </div>
-      ` : ""}
-      ${renderWordChips(job.words, { id: `file-timestamps-${job.id}` })}
-    </div>
+    ${fileJobs.length ? `<div class="inset-group" data-recordings>${recordingsHtml(state)}</div>` : ""}
   `;
 }
 
@@ -2625,6 +2596,19 @@ function wireViewEvents(root, state, localUi, cleanups) {
       store.pushToast(failText("File picker failed", err), "error");
     }
   });
+  const recordings = root.querySelector("[data-recordings]");
+  if (recordings) {
+    wireRecordings(recordings, {
+      cancel: (job) => mutate("file.cancel", { jobId: job.id }, { optimistic: (s) => { s.fileJobs.find((j) => j.id === job.id).status = "cancelled"; } }),
+      again: writeAgain,
+      install: startOptimisticModelDownload,
+      copy: (job) => copyText(store.getState().history.find((h) => h.id === job.transcriptId)?.cleanedText || ""),
+      open: (job) => {
+        Object.assign(localUi, { selectedHistoryId: job.transcriptId, historyQuery: "", historySource: "all" });
+        goTo(localUi, "history");
+      },
+    });
+  }
   root.querySelector('[data-action="demo-file-job"]')?.addEventListener("click", () => {
     enqueueFiles(["sample.wav"], "auto");
   });
@@ -2643,14 +2627,6 @@ function wireViewEvents(root, state, localUi, cleanups) {
   });
   wireLocalPick("history-id", "selectedHistoryId");
   wireLocalPick("history-mode", "historyViewMode");
-  root.querySelectorAll("[data-open-entry]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      localUi.selectedHistoryId = btn.dataset.openEntry;
-      localUi.historyQuery = "";
-      localUi.historySource = "all";
-      goTo(localUi, "history");
-    });
-  });
   root.querySelectorAll("[data-export-copy]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const item = historyEntry(state, localUi, btn.dataset.exportCopy);
@@ -3076,9 +3052,17 @@ function addQueuedJobs(ids, names) {
         }
         return;
       }
-      s.fileJobs.unshift({ id: jobId, filename: cleanName, status: "queued", progress: 0, words: [] });
+      s.fileJobs.unshift({ id: jobId, filename: cleanName, status: "queued", progress: 0 });
     });
   });
+}
+
+/** The same recording as new work. What failed or was cancelled makes room for it; a text stays. */
+async function writeAgain(job) {
+  const res = await mutate("file.again", { jobId: job.id });
+  if (!res?.jobId) return;
+  addQueuedJobs([res.jobId], [job.filename]);
+  if (job.status !== "done") store.update((s) => { s.fileJobs = s.fileJobs.filter((j) => j.id !== job.id); });
 }
 
 async function handleBrowserFiles(fileList, lang) {

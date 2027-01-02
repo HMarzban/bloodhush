@@ -134,7 +134,7 @@ pub struct AsrSessionHandle { priv raw: u64 }
 
 @repr(transparent)
 @derive(Copy, Eq)
-pub struct AsrFileHandle { priv raw: u64 }
+pub struct RecordingHandle { priv raw: u64 }
 
 @repr(transparent)
 @derive(Copy, Eq)
@@ -175,6 +175,18 @@ pub struct LedeDownloadStatusC {
     pub total_bytes: u64 = 0u64
 }
 
+@repr(C)
+@derive(Copy)
+pub struct LedeRecordingInfoC {
+    pub read: u64 = 0u64
+    pub done: u64 = 0u64
+    pub ended: i32 = 0i32
+    pub finished: i32 = 0i32
+    pub working: u32 = 0u32
+    pub failed: i32 = 0i32
+    pub worked_ms: u64 = 0u64
+}
+
 // ---- Unified C99 extern service (`liblede_host.a`) ----
 pub shareable extern service HostRaw {
     // 1. TinyASR v10 & TinyLID wrappers
@@ -185,6 +197,8 @@ pub shareable extern service HostRaw {
     fn asr_set_para_file(m: AsrModelsHandle, para_path: Option<std.ffi.CStr>, mut err: [u8]) -> i32 = "lede_asr_set_para_file"
     fn asr_set_threads(m: AsrModelsHandle, threads: u32) = "lede_asr_set_threads"
     fn asr_perf_cores() -> u32 = "lede_asr_perf_cores"
+    fn asr_all_cores() -> u32 = "lede_asr_all_cores"
+    fn asr_busy(m: AsrModelsHandle) -> i32 = "lede_asr_busy"
     fn asr_use_gcd_pool(m: AsrModelsHandle, threads: u32) -> i32 = "lede_asr_use_gcd_pool"
     fn asr_chunk_ms(m: AsrModelsHandle) -> u32 = "lede_asr_chunk_ms"
     fn asr_lang_count(m: AsrModelsHandle) -> u32 = "lede_asr_lang_count"
@@ -199,21 +213,24 @@ pub shareable extern service HostRaw {
     fn asr_session_lang(s: AsrSessionHandle, mut out: [u8]) -> i32 = "lede_asr_session_lang"
     fn asr_session_free(s: AsrSessionHandle) = "lede_asr_session_free"
 
-    fn asr_file_new(m: AsrModelsHandle, lang: std.ffi.CStr, beam: u32, mut err: [u8]) -> Option<AsrFileHandle> = "lede_asr_file_new"
-    fn asr_file_set_context(f: AsrFileHandle, title: Option<std.ffi.CStr>, description: Option<std.ffi.CStr>, caption: Option<std.ffi.CStr>, phrases_nl_utf8: Option<std.ffi.CStr>, score: f32) = "lede_asr_file_set_context"
-    fn asr_file_push(f: AsrFileHandle, pcm: [f32]) = "lede_asr_file_push"
-    fn asr_file_finish(f: AsrFileHandle) = "lede_asr_file_finish"
-    fn asr_file_next(f: AsrFileHandle, mut json_out: [u8], mut needed_out: std.ffi.CSize) -> i32 = "lede_asr_file_next"
-    fn asr_file_read_last_json(f: AsrFileHandle, mut json_out: [u8], mut needed_out: std.ffi.CSize) -> i32 = "lede_asr_file_read_last_json"
-    fn asr_file_progress(f: AsrFileHandle) -> f32 = "lede_asr_file_progress"
-    fn asr_file_position(f: AsrFileHandle) -> f32 = "lede_asr_file_position"
-    fn asr_file_lang(f: AsrFileHandle, mut out: [u8]) -> i32 = "lede_asr_file_lang"
-    fn asr_file_free(f: AsrFileHandle) = "lede_asr_file_free"
 
     fn asr_load_wav_16k(wav_path: std.ffi.CStr, mut pcm_out: [f32], mut total_samples_out: std.ffi.CSize, mut err: [u8]) -> i32 = "lede_asr_load_wav_16k"
     fn asr_media_open(path: std.ffi.CStr, mut duration_ms_out: u64, mut err: [u8]) -> Option<AsrMediaDecoderHandle> = "lede_asr_media_open"
     fn asr_media_read(d: AsrMediaDecoderHandle, mut pcm_out: [f32], mut err: [u8]) -> i64 = "lede_asr_media_read"
     fn asr_media_close(d: AsrMediaDecoderHandle) = "lede_asr_media_close"
+
+    fn recording_open(media: AsrMediaDecoderHandle, lid: Option<LidModelHandle>, workers: u32, hold: u64) -> Option<RecordingHandle> = "lede_recording_open"
+    fn recording_context(r: RecordingHandle, title: Option<std.ffi.CStr>, description: Option<std.ffi.CStr>, caption: Option<std.ffi.CStr>, phrases_nl_utf8: Option<std.ffi.CStr>, score: f32) = "lede_recording_context"
+    fn recording_state(r: RecordingHandle, wait_ms: u32, mut out: LedeRecordingInfoC) -> i32 = "lede_recording_state"
+    fn recording_failure(r: RecordingHandle, mut out: [u8]) = "lede_recording_failure"
+    fn recording_levels(r: RecordingHandle, mut out: [f32]) -> i64 = "lede_recording_levels"
+    fn recording_hear(r: RecordingHandle, id: u64, from: u64, to: u64, langs: std.ffi.CStr) -> i32 = "lede_recording_hear"
+    fn recording_heard(r: RecordingHandle, mut id_out: u64, mut voiced_out: u64, mut probs_out: [f32], mut any_out: [u8], mut any_prob_out: f32) -> i32 = "lede_recording_heard"
+    fn recording_write(r: RecordingHandle, m: AsrModelsHandle, id: u64, from: u64, to: u64, lang: std.ffi.CStr, beam: u32, follows: i32) -> i32 = "lede_recording_write"
+    fn recording_complete(r: RecordingHandle) = "lede_recording_complete"
+    fn recording_text(r: RecordingHandle, mut json_out: [u8], mut needed_out: std.ffi.CSize, mut lang_out: [u8], mut to_out: u64) -> i32 = "lede_recording_text"
+    fn recording_pause(r: RecordingHandle, paused: i32) = "lede_recording_pause"
+    fn recording_close(r: RecordingHandle) = "lede_recording_close"
 
     fn lid_load_file(model_path: std.ffi.CStr, mut err: [u8]) -> Option<LidModelHandle> = "lede_lid_load_file"
     fn lid_set_vad_file(m: LidModelHandle, vad_path: std.ffi.CStr, mut err: [u8]) -> i32 = "lede_lid_set_vad_file"

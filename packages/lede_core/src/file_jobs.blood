@@ -1,0 +1,431 @@
+/// Recordings that a person gave to be written down: one after the other, in the order they came. The work itself is in
+/// `recording.blood`; here it is put into the queue, held while someone dictates, told to the page and kept in History.
+namespace lede_core
+
+const TELL_EVERY_MS: u64 = 250u64
+/// The page shows the beginning; all of it is in History
+const BEGINNING: u64 = 600u64
+const PAST_FILES: u64 = 50u64
+// Time left is only said when it can be true
+const LEFT_AFTER_MS: u64 = 10_000u64
+const LEFT_AFTER_SHARE: f32 = 0.2f32
+const LEFT_LEAST_MS: u64 = 60_000u64
+const LEFT_EVERY_MS: u64 = 10_000u64
+
+/// A stretch of a recording in a language whose model is not here.
+@derive(std.Json, Eq, Show)
+pub struct MissingSpeech {
+    @std.Json(rename_all: "camelCase") pub lang: str
+    pub name: str
+    pub from_ms: u64
+    pub to_ms: u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct FileJobProgressEvent {
+    @std.Json(rename_all: "camelCase") pub job_id: str
+    pub filename: str = ""
+    /// queued, running, paused, done, error, cancelled
+    pub status: str
+    pub progress: f32
+    pub position_sec: f32 = 0.0f32
+    pub rtf_speed: str = ""
+    @std.Json(omit_empty: true) pub detected_lang: Option<str> = .None
+    @std.Json(omit_empty: true) pub langs: Vec<str> = []
+    /// The beginning of the text, when it has changed
+    @std.Json(omit_empty: true) pub text: Option<str> = .None
+    pub minutes_left: u64 = 0u64
+    pub length_ms: u64 = 0u64
+    /// How long the work took, without pauses and the sleep of the computer
+    pub worked_ms: u64 = 0u64
+    pub was_paused: bool = false
+    @std.Json(omit_empty: true) pub missing: Option<MissingSpeech> = .None
+    /// The recording could only be read up to here
+    @std.Json(omit_empty: true) pub read_to_ms: Option<u64> = .None
+    @std.Json(omit_empty: true) pub transcript_id: Option<str> = .None
+    @std.Json(omit_empty: true) pub error: Option<str> = .None
+}
+
+@derive(Eq, Show)
+pub struct QueuedFileJob {
+    pub job_id: str
+    pub path: str
+    pub lang: str
+    pub profile_id: str
+    pub cancelled: bool = false
+    pub paused: bool = false
+    pub was_paused: bool = false
+    priv told: FileTold = FileTold {}
+    /// The time left, when it was worked out and since when the work goes on without a pause
+    priv minutes_left: u64 = 0u64
+    priv left_at_ms: u64 = 0u64
+    priv going_since_ms: u64 = 0u64
+}
+
+/// What the page knows already.
+@derive(Eq, Show)
+priv struct FileTold {
+    at_ms: u64 = 0u64
+    percent: u64 = 0u64
+    status: str = ""
+    text: str = ""
+    minutes_left: u64 = 0u64
+}
+
+priv fn enqueue_file_paths(
+    mut ctrl: LedeController,
+    paths: [str],
+    lang: str,
+    prof_id: str,
+) -> Vec<str> {
+    let ids: Vec<str> = []
+    for path in paths {
+        let jid = "job-${ctrl.next_job_seq}"
+        ctrl.next_job_seq += 1u64
+        ids.push(jid.clone())
+        ctrl.quit_told_files = false
+        ctrl.file_jobs.push(QueuedFileJob {
+            job_id: jid
+            path: path.clone()
+            lang: lang.clone()
+            profile_id: prof_id.clone()
+        })
+    }
+    ids
+}
+
+/// Puts a recording that ended into the queue again, as new work.
+priv fn file_to_write_again(mut ctrl: LedeController, job_id: str) -> Option<str> {
+    for old in ctrl.past_files {
+        if old.job_id == job_id {
+            let ids = enqueue_file_paths(mut ctrl, [old.path.clone()], old.lang, old.profile_id)
+            return .Some(ids[0u64].clone())
+        }
+    }
+    .None
+}
+
+/// The threads work by themselves; this only says how soon somebody looks. Soon at the beginning, when each answer leads
+/// to the next question.
+priv fn file_poll_ms(ctrl: LedeController) -> u32 {
+    if ctrl.recording is .Some(run) && run.parts.len() > 0u64 { 25u32 } else { 5u32 }
+}
+
+/// How fast a file is read, compared with playing it. Nothing while that is not known.
+pub fn rtf_label(position_sec: f32, wall_ms: u64) -> str {
+    if wall_ms == 0u64 || position_sec <= 0.0f32 { return "" }
+    let x10 = (position_sec.to_f64() * 10_000.0 / wall_ms.to_f64()).to_u64()
+    "${x10 / 10u64}.${x10 % 10u64}× playback speed"
+}
+
+/// Someone begins to speak: all threads let go of the processor.
+priv fn hold_recording(mut ctrl: LedeController, now_ms: u64) needs { DesktopHost, AsrEngine } {
+    let .Some(run) = ctrl.recording else { return }
+    if ctrl.file_jobs.len() == 0u64 || ctrl.file_jobs[0u64].paused { return }
+    run.pause(true)
+    ctrl.file_jobs[0u64].paused = true
+    ctrl.file_jobs[0u64].was_paused = true
+    ctrl.file_jobs[0u64].minutes_left = 0u64
+    tell_file(mut ctrl, "paused", now_ms)
+}
+
+priv fn tick_file_jobs(
+    mut ctrl: LedeController,
+    now_ms: u64,
+) needs { std.sys.Fs, std.sys.Clock, DesktopHost, AsrEngine } {
+    drop_cancelled(mut ctrl)
+    if ctrl.file_jobs.len() == 0u64 { return }
+    if ctrl.dictating {
+        hold_recording(mut ctrl, now_ms)
+        return
+    }
+    if ctrl.recording is .None {
+        open_recording(mut ctrl, now_ms)
+        // One that could not be opened has left the queue
+        if ctrl.recording is .None { return }
+    }
+    if ctrl.file_jobs[0u64].paused {
+        ctrl.file_jobs[0u64].paused = false
+        ctrl.file_jobs[0u64].going_since_ms = now_ms
+        if ctrl.recording is .Some(run) { run.pause(false) }
+    }
+    let .Some(run) = std.mem.replace(mut ctrl.recording, .None) else { return }
+    let problem = work_on(mut ctrl, mut run)
+    if problem is .Some(why) {
+        run.close()
+        end_file(mut ctrl, FileEnd { status: "error", error: .Some(why) })
+        return
+    }
+    if run.foreign_language() is .Some(lang) {
+        run.close()
+        end_file(mut ctrl, FileEnd {
+            status: "error"
+            error: .Some("${name_for_lang(ctrl, lang)} is not installed.")
+            missing: missing_speech(ctrl, run)
+        })
+        return
+    }
+    if run.is_finished() {
+        run.close()
+        finish_file(mut ctrl, move run, now_ms)
+        return
+    }
+    guess_time_left(mut ctrl, run, now_ms)
+    ctrl.recording = .Some(move run)
+    tell_file(mut ctrl, "running", now_ms)
+}
+
+/// Answers and asks until nothing is new. The reason if it cannot go on.
+priv fn work_on(mut ctrl: LedeController, mut run: RecordingRun) -> Option<str> needs { AsrEngine } {
+    for _ in 0u64..16u64 {
+        let step = run.step() catch { e => return .Some(asr_error_text(e, ctrl.platform)) }
+        if step.wants is .Some(lang) {
+            if ensure_pack_loaded(mut ctrl, pack_id_for_lang(lang)) is .Some(why) { return .Some(why) }
+        } else if !step.changed {
+            break
+        }
+    }
+    .None
+}
+
+priv fn drop_cancelled(mut ctrl: LedeController) needs { DesktopHost, AsrEngine } {
+    if ctrl.file_jobs.len() > 0u64 && ctrl.file_jobs[0u64].cancelled {
+        if std.mem.replace(mut ctrl.recording, .None) is .Some(run) { run.close() }
+    }
+    let i = 0u64
+    while i < ctrl.file_jobs.len() {
+        if !ctrl.file_jobs[i].cancelled {
+            i += 1u64
+            continue
+        }
+        let job = ctrl.file_jobs[i].clone()
+        ctrl.file_jobs.retain { j => j.job_id != job.job_id }
+        emit_notif<FileJobProgressEvent>("file.job_progress", FileJobProgressEvent {
+            job_id: job.job_id.clone()
+            filename: core_protocol.file_name_of(job.path)
+            status: "cancelled"
+            progress: 0.0f32
+        })
+        forget_file(mut ctrl, job)
+    }
+}
+
+priv fn open_recording(mut ctrl: LedeController, now_ms: u64) needs { DesktopHost, AsrEngine } {
+    let job = ctrl.file_jobs[0u64].clone()
+    let asr = ctrl.store.settings.asr.clone()
+    let langs: Vec<str> = if job.lang == "auto" { languages_to_follow(ctrl) } else { [core_models.canonical_tinyasr_lang(job.lang)] }
+    if langs.len() > 1u64 {
+        try_load_lid(mut ctrl)
+        if !ctrl.lid_ready { langs = [fallback_installed_lang(ctrl)] }
+    }
+    if langs.len() == 0u64 { langs = [LID_FALLBACK_LANG] }
+    if !is_lang_installed(ctrl, langs[0u64]) {
+        end_file(mut ctrl, FileEnd {
+            status: "error"
+            error: .Some("${name_for_lang(ctrl, langs[0u64])} is not installed.")
+            missing: .Some(MissingSpeech { lang: langs[0u64].clone(), name: name_for_lang(ctrl, langs[0u64]), from_ms: 0u64, to_ms: 0u64 })
+        })
+        return
+    }
+    let prof = core_context.match_profile(ctrl.store.settings.profiles.view_of(), "", "", "", .Some(job.profile_id.clone()))
+    let phrases = core_context.build_tinyasr_context_phrases(ctrl.store.settings.dictionary.view_of(), prof.id, 64u64)
+    let run = RecordingRun.open(RecordingTask {
+        path: job.path.clone()
+        langs
+        one_language: !asr.follow_language
+        installed: installed_languages(ctrl)
+        workers: if asr.low_cpu { 1u32 } else { asr.threads }
+        beam: std.num.clamp(asr.beam, 1u32, 4u32)
+        ctx_title: std.text.join(phrases, "\n")
+        ctx_description: asr.context_description.clone()
+        ctx_phrases: move phrases
+        ctx_score: asr.context_score
+    }) catch {
+        e => {
+            end_file(mut ctrl, FileEnd { status: "error", error: .Some(asr_error_text(e, ctrl.platform)) })
+            return
+        }
+    }
+    ctrl.recording = .Some(move run)
+    ctrl.file_jobs[0u64].going_since_ms = now_ms
+}
+
+priv fn installed_languages(ctrl: LedeController) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in ctrl.models.packs {
+        if !(p.status is core_protocol.ModelStatus.Installed) { continue }
+        for l in p.languages { out.push(core_models.canonical_tinyasr_lang(l)) }
+    }
+    out
+}
+
+/// Whole minutes, rounded up; 0 when nothing true can be said.
+priv fn guess_time_left(mut ctrl: LedeController, run: RecordingRun, now_ms: u64) {
+    let (p, worked) = (run.progress(), run.worked_ms())
+    let job = ctrl.file_jobs[0u64].clone()
+    if p < LEFT_AFTER_SHARE || worked < LEFT_AFTER_MS || now_ms < job.going_since_ms + LEFT_AFTER_MS {
+        ctrl.file_jobs[0u64].minutes_left = 0u64
+        return
+    }
+    if now_ms < job.left_at_ms + LEFT_EVERY_MS { return }
+    let left = (worked.to_f64() * (1.0 - p.to_f64()) / p.to_f64()).to_u64()
+    ctrl.file_jobs[0u64].left_at_ms = now_ms
+    ctrl.file_jobs[0u64].minutes_left = if left < LEFT_LEAST_MS { 0u64 } else { (left + 59_999u64) / 60_000u64 }
+}
+
+/// Tells the page about the first recording, if there is something to tell and not too often.
+priv fn tell_file(mut ctrl: LedeController, status: str, now_ms: u64) needs { DesktopHost } {
+    let .Some(run) = ctrl.recording else { return }
+    let job = ctrl.file_jobs[0u64].clone()
+    let same = status == job.told.status
+    if same && now_ms < job.told.at_ms + TELL_EVERY_MS { return }
+    let progress = run.progress()
+    let percent = (progress * 100.0f32).to_u64()
+    let text = if job.told.text.len() >= BEGINNING { job.told.text.clone() } else { run.beginning(BEGINNING) }
+    if same && percent == job.told.percent && text == job.told.text && job.minutes_left == job.told.minutes_left { return }
+    let langs = run.languages()
+    emit_notif<FileJobProgressEvent>("file.job_progress", FileJobProgressEvent {
+        job_id: job.job_id.clone()
+        filename: core_protocol.file_name_of(job.path)
+        status: status.clone()
+        progress
+        position_sec: (run.written_ms().to_f64() / 1000.0).to_f32()
+        detected_lang: if langs.len() > 0u64 { .Some(langs[0u64].clone()) } else { .None }
+        langs
+        text: if text != job.told.text { .Some(text.clone()) } else { .None }
+        minutes_left: job.minutes_left
+        length_ms: run.length_ms()
+        worked_ms: run.worked_ms()
+        was_paused: job.was_paused
+    })
+    ctrl.file_jobs[0u64].told = FileTold { at_ms: now_ms, percent, status: status.clone(), text, minutes_left: job.minutes_left }
+}
+
+/// How the first recording of the queue ended.
+priv struct FileEnd {
+    status: str
+    error: Option<str> = .None
+    transcript_id: Option<str> = .None
+    lang: str = ""
+    langs: Vec<str> = []
+    length_ms: u64 = 0u64
+    worked_ms: u64 = 0u64
+    missing: Option<MissingSpeech> = .None
+    read_to_ms: Option<u64> = .None
+}
+
+priv fn end_file(mut ctrl: LedeController, end: FileEnd) needs { DesktopHost } {
+    let job = ctrl.file_jobs[0u64].clone()
+    ctrl.file_jobs = ctrl.file_jobs.slice(1u64, ctrl.file_jobs.len())
+    emit_notif<FileJobProgressEvent>("file.job_progress", FileJobProgressEvent {
+        job_id: job.job_id.clone()
+        filename: core_protocol.file_name_of(job.path)
+        status: end.status.clone()
+        progress: if end.status == "done" { 1.0f32 } else { 0.0f32 }
+        position_sec: (end.length_ms.to_f64() / 1000.0).to_f32()
+        rtf_speed: rtf_label((end.length_ms.to_f64() / 1000.0).to_f32(), end.worked_ms)
+        detected_lang: if end.lang != "" { .Some(end.lang.clone()) } else { .None }
+        langs: end.langs.clone()
+        length_ms: end.length_ms
+        worked_ms: end.worked_ms
+        was_paused: job.was_paused
+        missing: end.missing.clone()
+        read_to_ms: end.read_to_ms
+        transcript_id: end.transcript_id.clone()
+        error: end.error.clone()
+    })
+    forget_file(mut ctrl, job)
+}
+
+priv fn forget_file(mut ctrl: LedeController, job: QueuedFileJob) needs { DesktopHost } {
+    DesktopHost.cleanup_upload(job.path)
+    ctrl.past_files.push(job.clone())
+    if ctrl.past_files.len() > PAST_FILES { ctrl.past_files = ctrl.past_files.slice(1u64, ctrl.past_files.len()) }
+}
+
+priv fn missing_speech(ctrl: LedeController, run: RecordingRun) -> Option<MissingSpeech> {
+    let .Some(m) = run.missing_language() else { return .None }
+    .Some(MissingSpeech { lang: m.lang.clone(), name: name_for_lang(ctrl, m.lang), from_ms: m.from / 16u64, to_ms: m.to / 16u64 })
+}
+
+/// What History keeps of a recording, with the text there is.
+priv fn file_record(
+    mut ctrl: LedeController,
+    job: QueuedFileJob,
+    move parts: Vec<SpokenPart>,
+    length_ms: u64,
+    now_ms: u64,
+) -> core_protocol.TranscriptRecord needs { std.sys.Clock } {
+    let prof = core_context.match_profile(ctrl.store.settings.profiles.view_of(), "", "", "", .Some(job.profile_id.clone()))
+    let text = finish_parts(move parts, prof, ctrl.store.settings.dictionary.view_of(), ctrl.store.settings.snippets.view_of())
+    let lang = if text.lang != "" {
+        text.lang.clone()
+    } else if job.lang == "auto" {
+        LID_FALLBACK_LANG
+    } else {
+        core_models.canonical_tinyasr_lang(job.lang)
+    }
+    let last_word_ms = if text.words.len() > 0u64 { text.words[text.words.len() - 1u64].end_ms } else { 0u64 }
+    let duration_ms = std.num.max(length_ms, last_word_ms)
+    let tr_id = "tr-${ctrl.next_transcript_seq}"
+    ctrl.next_transcript_seq += 1u64
+    core_protocol.TranscriptRecord {
+        id: tr_id
+        created_at_ms: wall_epoch_ms(now_ms)
+        duration_ms
+        source: "file"
+        lang: lang.clone()
+        rtl: core_models.is_rtl_language(lang)
+        profile_id: prof.id.clone()
+        raw_text: text.raw.clone()
+        cleaned_text: text.cleaned.clone()
+        word_count: core_context.count_words(text.cleaned)
+        starred: false
+        injected: false
+        segments: segments_from_words(text.words.view_of(), text.cleaned, duration_ms)
+        words: text.words.clone()
+        source_file: .Some(core_protocol.file_name_of(job.path))
+        parts: text.parts.clone()
+    }
+}
+
+priv fn finish_file(mut ctrl: LedeController, move run: RecordingRun, now_ms: u64) needs { std.sys.Fs, std.sys.Clock, DesktopHost } {
+    let job = ctrl.file_jobs[0u64].clone()
+    let failure = run.failure()
+    let end = FileEnd {
+        status: "done"
+        langs: run.languages()
+        length_ms: run.length_ms()
+        worked_ms: run.worked_ms()
+        missing: missing_speech(ctrl, run)
+        read_to_ms: if failure != "" { .Some(run.length_ms()) } else { .None }
+    }
+    let rec = file_record(mut ctrl, job, move run.parts, end.length_ms, now_ms)
+    end.lang = rec.lang.clone()
+    let tr_id = rec.id.clone()
+    // As with a dictation: without a word it is no entry of History, and the page says why
+    if rec.raw_text == "" {
+        if failure != "" {
+            end.status = "error"
+            end.error = .Some(asr_error_text(AsrHostError.AudioError { reason: failure }, ctrl.platform))
+        }
+        end_file(mut ctrl, end)
+        return
+    }
+    let saved = try {
+        ctrl.store.append_transcript(move rec)?
+        true
+    } catch {
+        core_store.StoreError.Io { .. }
+        | core_store.StoreError.CorruptData { .. }
+        | core_store.StoreError.NotFound { .. } => false
+    }
+    if saved {
+        end.transcript_id = .Some(tr_id)
+    } else {
+        ctrl.dictation.last_error = .Some(not_saved_error())
+        end.status = "error"
+        end.error = .Some(NOT_SAVED)
+    }
+    end_file(mut ctrl, end)
+}

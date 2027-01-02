@@ -1,0 +1,359 @@
+/// Splits a recording into parts that can be written down at the same time. Only the rule is here: it gets the loudness
+/// of the sound and how likely each language is in a stretch of it, and says what to listen to and what to write. It
+/// reads no sound and starts nothing, so the tests need neither a file nor a model.
+///
+/// The pauses are found as in TinyDictate (`SpeechSplitter.kt`, MIT, see NOTICE), but shorter ones count too. The languages
+/// are not decided stretch by stretch: the likeliest way through all of them is taken, where every change of language must
+/// be worth its cost.
+namespace core_models
+
+/// 100 ms at 16 kHz: one value of loudness stands for so much sound. All lengths below count such steps.
+pub const LEVEL_SAMPLES: u64 = 1_600u64
+const PAUSE: u64 = 3u64
+const SHORTEST: u64 = 10u64
+const LONGEST: u64 = 80u64
+/// In a stretch without a pause, the quietest place among its last steps
+const SEARCH: u64 = 30u64
+const RECENT: u64 = 41u64
+/// Sound counts as spoken above this, and above this share of the loudest just before, so quiet recordings work too
+const MIN_LEVEL: f32 = 0.002f32
+const SPOKEN_SHARE: f32 = 0.15f32
+/// A part ends at the first pause after 30 s. Longer parts are not more accurate; shorter ones cost more processor time.
+pub const PART_LEVELS: u64 = 300u64
+/// What a change of language must be worth, in seconds of speech that is surely the other one
+const CHANGE_COST: f32 = 0.75f32
+/// One stretch counts at most as much as so many seconds of speech
+const MOST_SECONDS: f32 = 4.0f32
+/// So many stretches may wait for their language; then the oldest gets the likeliest so far
+const MOST_OPEN: u64 = 12u64
+/// Two people can take turns without a pause. Less sure than this, a stretch is cut once more and asked again, as long as
+/// both pieces keep so many steps.
+const SURE_SPAN: f32 = 0.80f32
+const PIECE: u64 = 15u64
+/// A language whose model is not here is named when so much was spoken in it
+const MISSING_SAMPLES: u64 = 96_000u64
+const MISSING_SURE: f32 = 0.80f32
+
+/// Which language is spoken between two samples? Give the result to `RecordingPlan.heard`.
+@derive(Eq, Copy, Show)
+pub struct SpanQuestion {
+    pub id: u64
+    pub from: u64
+    pub to: u64
+}
+
+/// Write this down in `lang`. Parts come in order and leave nothing out.
+@derive(Eq, Show)
+pub struct RecordingPart {
+    pub id: u64
+    pub from: u64
+    pub to: u64
+    pub lang: str
+    /// Same language as the part before
+    pub follows: bool
+}
+
+/// Speech in a language whose model is not here, from the first to the last time it was heard.
+@derive(Eq, Show)
+pub struct MissingLanguage {
+    pub lang: str
+    pub from: u64
+    pub to: u64
+    pub voiced: u64
+}
+
+/// A stretch of sound, mostly one sentence.
+priv struct Span {
+    id: u64
+    from: u64
+    to: u64
+    /// Ends where nobody speaks
+    pause: bool
+    answered: bool
+    /// Its loudness, until it has its language
+    levels: Vec<f32>
+    /// How much each language has for it, and from which language the best way comes here
+    votes: Vec<f32>
+    back: Vec<u64>
+}
+
+pub struct RecordingPlan {
+    priv langs: Vec<str>
+    priv change_cost: f32
+    // The stretch being measured, and the loudness just before it
+    priv levels: Vec<f32> = []
+    priv recent: Vec<f32> = []
+    priv quiet: u64 = 0u64
+    priv loud: bool = false
+    priv at: u64 = 0u64
+    priv ended: bool = false
+    /// Stretches without a language yet. The first `walked` of them are on the way.
+    priv open: Vec<Span> = []
+    priv next_id: u64 = 0u64
+    priv walked: u64 = 0u64
+    priv scores: Vec<f32> = []
+    priv questions: Vec<SpanQuestion> = []
+    // The part being put together
+    priv part_from: u64 = 0u64
+    priv part_to: u64 = 0u64
+    priv part_lang: str = ""
+    priv last_lang: str = ""
+    priv next_part: u64 = 0u64
+    priv parts: Vec<RecordingPart> = []
+    priv missing: Vec<MissingLanguage> = []
+}
+
+/// `langs`: the languages that may be spoken. With one, nothing is asked. `one_language`: the whole recording is in one
+/// of them.
+pub fn RecordingPlan.new(langs: Vec<str>, one_language: bool = false) -> RecordingPlan {
+    RecordingPlan {
+        langs: langs.clone()
+        change_cost: if one_language { 1.0e9f32 } else { CHANGE_COST }
+        scores: Vec.filled<f32>(langs.len(), 0.0f32)
+    }
+}
+
+/// The loudness of the next steps of sound.
+pub fn RecordingPlan.hear_levels(mut p: RecordingPlan, levels: [f32]) {
+    for l in levels { take_level(mut p, l) }
+}
+
+/// The recording has `samples` in all, and no more will come.
+pub fn RecordingPlan.end(mut p: RecordingPlan, samples: u64) {
+    if p.ended { return }
+    p.ended = true
+    if samples > p.at { add_span(mut p, samples, true) }
+    settle(mut p)
+}
+
+priv fn take_level(mut p: RecordingPlan, level: f32) {
+    p.levels.push(level)
+    p.recent.push(level)
+    if p.recent.len() >= 2u64 * RECENT { p.recent = p.recent.slice(p.recent.len() - RECENT, p.recent.len()) }
+    let loudest = 0.0f32
+    for i in minus(p.recent.len(), RECENT)..p.recent.len() { loudest = std.num.max(loudest, p.recent[i]) }
+    if level > std.num.max(MIN_LEVEL, SPOKEN_SHARE * loudest) {
+        p.quiet = 0u64
+        p.loud = true
+    } else {
+        p.quiet += 1u64
+    }
+    let n = p.levels.len()
+    if p.loud && p.quiet >= PAUSE && n >= SHORTEST {
+        cut(mut p, n - p.quiet / 2u64, true)
+    } else if n >= LONGEST {
+        cut(mut p, if p.loud { quietest_step(p) + 1u64 } else { n }, !p.loud)
+    }
+}
+
+priv fn quietest_step(p: RecordingPlan) -> u64 {
+    let n = p.levels.len()
+    let best = n - SEARCH
+    for i in n - SEARCH..n - 1u64 {
+        if p.levels[i] + p.levels[i + 1u64] < p.levels[best] + p.levels[best + 1u64] { best = i }
+    }
+    best
+}
+
+priv fn cut(mut p: RecordingPlan, steps: u64, pause: bool) {
+    let rest = p.levels.slice(steps, p.levels.len())
+    add_span(mut p, p.at + steps * LEVEL_SAMPLES, pause)
+    p.levels = move rest
+    p.quiet = 0u64
+}
+
+priv fn add_span(mut p: RecordingPlan, to: u64, pause: bool) {
+    let asked = p.loud && p.langs.len() > 1u64
+    let steps = (to - p.at + LEVEL_SAMPLES - 1u64) / LEVEL_SAMPLES
+    let span = new_span(mut p, p.at, to, pause, if asked { p.levels.slice(0u64, std.num.min(steps, p.levels.len())) } else { [] })
+    if asked {
+        p.questions.push(SpanQuestion { id: span.id, from: p.at, to })
+    } else {
+        // Silence speaks for no language
+        span.votes = Vec.filled<f32>(p.langs.len(), 0.0f32)
+        span.answered = true
+    }
+    p.open.push(move span)
+    p.at = to
+    p.levels.clear()
+    p.loud = false
+    if !asked { settle(mut p) }
+}
+
+priv fn new_span(mut p: RecordingPlan, from: u64, to: u64, pause: bool, move levels: Vec<f32>) -> Span {
+    p.next_id += 1u64
+    Span { id: p.next_id - 1u64, from, to, pause, answered: false, levels, votes: [], back: [] }
+}
+
+/// Cuts a stretch in two at its quietest place, and asks about both. False when it is too short for that.
+priv fn cut_again(mut p: RecordingPlan, i: u64) -> bool {
+    let levels = p.open[i].levels.clone()
+    if levels.len() < 2u64 * PIECE { return false }
+    let best = PIECE
+    let least = 1.0e9f32
+    for k in PIECE..levels.len() - PIECE + 1u64 {
+        let sum = levels[k - 1u64] + levels[k] + if k + 1u64 < levels.len() { levels[k + 1u64] } else { 0.0f32 }
+        if sum < least {
+            least = sum
+            best = k
+        }
+    }
+    let (from, to, pause) = (p.open[i].from, p.open[i].to, p.open[i].pause)
+    let middle = from + best * LEVEL_SAMPLES
+    let first = new_span(mut p, from, middle, false, levels.slice(0u64, best))
+    let second = new_span(mut p, middle, to, pause, levels.slice(best, levels.len()))
+    p.questions.push(SpanQuestion { id: first.id, from, to: middle })
+    p.questions.push(SpanQuestion { id: second.id, from: middle, to })
+    let after = p.open.slice(i + 1u64, p.open.len())
+    p.open = p.open.slice(0u64, i)
+    p.open.push(move first)
+    p.open.push(move second)
+    for s in after { p.open.push(s.clone()) }
+    true
+}
+
+/// Stretches whose language has to be found.
+pub fn RecordingPlan.take_questions(mut p: RecordingPlan) -> Vec<SpanQuestion> {
+    std.mem.replace(mut p.questions, [])
+}
+
+/// The answer to a question, in any order. `probs`: how likely each language given to `new` is, among all there are;
+/// empty when nobody knows. `any`: the likeliest of all languages, if it is none of them.
+pub fn RecordingPlan.heard(mut p: RecordingPlan, id: u64, voiced: u64, probs: [f32], any: str = "", any_prob: f32 = 0.0f32) {
+    let i = for k in 0..p.open.len() { if p.open[k].id == id { break k } } else { return }
+    let most = 0.0f32
+    for x in probs { most = std.num.max(most, x) }
+    if probs.len() > 0u64 && any_prob < SURE_SPAN && most < SURE_SPAN && cut_again(mut p, i) { return }
+    let seconds = std.num.min(voiced.to_f32() / 16_000.0f32, MOST_SECONDS)
+    let votes: Vec<f32> = []
+    for l in 0..p.langs.len() { votes.push(if l < probs.len() { probs[l] * seconds } else { 0.0f32 }) }
+    p.open[i].votes = move votes
+    p.open[i].answered = true
+    if any != "" && any_prob >= MISSING_SURE { note_missing(mut p, any, p.open[i].from, p.open[i].to, voiced) }
+    settle(mut p)
+}
+
+priv fn note_missing(mut p: RecordingPlan, lang: str, from: u64, to: u64, voiced: u64) {
+    for i in 0..p.missing.len() {
+        if p.missing[i].lang == lang {
+            p.missing[i].from = std.num.min(p.missing[i].from, from)
+            p.missing[i].to = std.num.max(p.missing[i].to, to)
+            p.missing[i].voiced += voiced
+            return
+        }
+    }
+    p.missing.push(MissingLanguage { lang: lang.clone(), from, to, voiced })
+}
+
+/// The language whose model is not here and that was spoken most, if it was spoken long enough to be sure.
+pub fn RecordingPlan.missing_language(p: RecordingPlan) -> Option<MissingLanguage> {
+    let best: Option<MissingLanguage> = .None
+    let most = MISSING_SAMPLES
+    for m in p.missing {
+        if m.voiced >= most {
+            most = m.voiced
+            best = .Some(m.clone())
+        }
+    }
+    best
+}
+
+/// Goes on along the answered stretches, and gives a language to those where every way agrees.
+priv fn settle(mut p: RecordingPlan) {
+    while p.walked < p.open.len() && p.open[p.walked].answered { walk(mut p) }
+    let sure = agreed(p)
+    while p.walked > MOST_OPEN && sure.len() == 0u64 { sure = [likeliest_way(p)[0u64]] }
+    if p.ended && p.walked == p.open.len() { sure = likeliest_way(p) }
+    let n = sure.len()
+    for i in 0..n { join_part(mut p, i, sure[i]) }
+    if n > 0u64 {
+        p.open = p.open.slice(n, p.open.len())
+        p.walked -= n
+    }
+    if p.ended && p.open.len() == 0u64 { close_part(mut p) }
+}
+
+/// One stretch further: for each language the best way that ends in it. A way changes its language only if that is worth it.
+priv fn walk(mut p: RecordingPlan) {
+    let best = best_language(p.scores)
+    let change = p.scores[best] - p.change_cost
+    let i = p.walked
+    for l in 0..p.langs.len() {
+        let stays = p.scores[l] >= change
+        p.open[i].back.push(if stays { l } else { best })
+        p.scores[l] = std.num.max(p.scores[l], change) + p.open[i].votes[l]
+    }
+    let top = p.scores[best_language(p.scores)]
+    for l in 0..p.langs.len() { p.scores[l] -= top }
+    p.walked += 1u64
+}
+
+priv fn best_language(scores: Vec<f32>) -> u64 {
+    let best = 0u64
+    for l in 1..scores.len() { if scores[l] > scores[best] { best = l } }
+    best
+}
+
+/// The languages of the first stretches, as far as all ways have them in common. What comes later cannot change them.
+priv fn agreed(p: RecordingPlan) -> Vec<u64> {
+    let ways: Vec<u64> = []
+    for l in 0..p.langs.len() { ways.push(l) }
+    let i = p.walked
+    while i > 0u64 {
+        let all_same = for l in 1..ways.len() { if ways[l] != ways[0u64] { break false } } else { true }
+        if all_same { return way_back(p, i, ways[0u64]) }
+        i -= 1u64
+        for l in 0..ways.len() { ways[l] = p.open[i].back[ways[l]] }
+    }
+    []
+}
+
+priv fn likeliest_way(p: RecordingPlan) -> Vec<u64> {
+    way_back(p, p.walked, best_language(p.scores))
+}
+
+/// The languages of the first `n` stretches on the way that ends in `lang`.
+priv fn way_back(p: RecordingPlan, n: u64, lang: u64) -> Vec<u64> {
+    let out = Vec.filled<u64>(n, lang)
+    let i = n
+    let l = lang
+    while i > 0u64 {
+        i -= 1u64
+        out[i] = l
+        l = p.open[i].back[l]
+    }
+    out
+}
+
+priv fn join_part(mut p: RecordingPlan, i: u64, lang_at: u64) {
+    let lang = if p.langs.len() > 0u64 { p.langs[lang_at].clone() } else { "" }
+    if p.part_to > p.part_from && lang != p.part_lang { close_part(mut p) }
+    p.part_lang = lang
+    p.part_to = p.open[i].to
+    let steps = (p.part_to - p.part_from) / LEVEL_SAMPLES
+    if steps >= PART_LEVELS && (p.open[i].pause || steps >= 2u64 * PART_LEVELS) { close_part(mut p) }
+}
+
+priv fn close_part(mut p: RecordingPlan) {
+    if p.part_to <= p.part_from { return }
+    p.parts.push(RecordingPart {
+        id: p.next_part
+        from: p.part_from
+        to: p.part_to
+        lang: p.part_lang.clone()
+        follows: p.next_part > 0u64 && p.part_lang == p.last_lang
+    })
+    p.last_lang = p.part_lang.clone()
+    p.next_part += 1u64
+    p.part_from = p.part_to
+}
+
+/// Parts that are ready to be written.
+pub fn RecordingPlan.take_parts(mut p: RecordingPlan) -> Vec<RecordingPart> {
+    std.mem.replace(mut p.parts, [])
+}
+
+/// Everything was given out with `take_parts`.
+pub fn RecordingPlan.is_complete(p: RecordingPlan) -> bool {
+    p.ended && p.open.len() == 0u64 && p.parts.len() == 0u64
+}

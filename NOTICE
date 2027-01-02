@@ -7,11 +7,13 @@ This product includes software from TinyASR (https://github.com/dkaraush/tinyasr
 taken at commit 82df8aaa266baacd80f54f80459028dd24e55b31 and changed by the Bloodhush authors.
 The changed files, all under native/host/vendor/tinyasr/src:
 
-    ffi.rs  file.rs  kernels.rs  lib.rs  lid/ffi.rs  lid/mod.rs  model.rs  session.rs
+    ffi.rs  file.rs  kernels.rs  lib.rs  lid/ffi.rs  lid/mod.rs  model.rs  par.rs  pool.rs
+    session.rs
 
 and one file was added there: hear.rs
 
-How the app follows the language of a speaker (packages/core_models/src/follow.blood) comes from TinyDictate
+How the app follows the language of a speaker (packages/core_models/src/follow.blood) and how it finds the pauses in a
+recording (packages/core_models/src/split.blood) comes from TinyDictate
 (https://github.com/deepakness/TinyDictate), MIT License, Copyright (c) 2026 deepakness. It was rewritten in Blood
 and changed by the Bloodhush authors.
 

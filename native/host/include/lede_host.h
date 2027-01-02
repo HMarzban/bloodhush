@@ -28,7 +28,7 @@ extern "C" {
 /* ---- Opaque handles ---- */
 typedef struct lede_asr_models        lede_asr_models;
 typedef struct lede_asr_session       lede_asr_session;
-typedef struct lede_asr_file          lede_asr_file;
+typedef struct lede_recording         lede_recording;
 typedef struct lede_asr_media_decoder lede_asr_media_decoder;
 typedef struct lede_lid_model         lede_lid_model;
 typedef struct lede_shim_ctx          lede_shim_ctx;
@@ -246,6 +246,8 @@ int32_t           lede_asr_set_para_file(lede_asr_models *m, const char *para_pa
                                          char *err, size_t err_len);
 void              lede_asr_set_threads(lede_asr_models *m, uint32_t threads); /* 0 = auto P-cores */
 uint32_t          lede_asr_perf_cores(void);
+uint32_t          lede_asr_all_cores(void); /* without the second threads of a core, where that is known */
+int32_t           lede_asr_busy(const lede_asr_models *m); /* 1 while a session or a recording uses them */
 int32_t           lede_asr_use_gcd_pool(lede_asr_models *m, uint32_t threads); /* macOS GCD; fallback set_threads */
 uint32_t          lede_asr_chunk_ms(const lede_asr_models *m);
 uint32_t          lede_asr_lang_count(const lede_asr_models *m);
@@ -270,24 +272,6 @@ int32_t           lede_asr_session_read_last_json(const lede_asr_session *s,
 int32_t           lede_asr_session_lang(const lede_asr_session *s, char *out, size_t out_len);
 void              lede_asr_session_free(lede_asr_session *s);
 
-lede_asr_file    *lede_asr_file_new(const lede_asr_models *m, const char *lang,
-                                    uint32_t beam, char *err, size_t err_len);
-void              lede_asr_file_set_context(lede_asr_file *f, const char *title,
-                                            const char *description, const char *caption,
-                                            const char *phrases_nl_utf8, float score);
-void              lede_asr_file_push(lede_asr_file *f, const float *pcm, size_t n);
-void              lede_asr_file_finish(lede_asr_file *f);
-int32_t           lede_asr_file_next(lede_asr_file *f,
-                                     char *json_out, size_t json_out_len, size_t *needed_out);
-/* Lossless retry reader after LEDE_ERR_BUF_TOO_SMALL from lede_asr_file_next */
-int32_t           lede_asr_file_read_last_json(const lede_asr_file *f,
-                                               char *json_out, size_t json_out_len,
-                                               size_t *needed_out);
-float             lede_asr_file_progress(const lede_asr_file *f);
-float             lede_asr_file_position(const lede_asr_file *f);
-int32_t           lede_asr_file_lang(const lede_asr_file *f, char *out, size_t out_len);
-void              lede_asr_file_free(lede_asr_file *f);
-
 /* Loads an audio file into 16 kHz mono f32: decodes RIFF WAVE (16/24/32-bit PCM or f32, any
  * channels/sample rate) on all platforms, and falls back to macOS AudioToolbox on macOS for
  * MP3, M4A, AAC, FLAC, ALAC, AIFF, CAF, MP4, and MOV.
@@ -301,6 +285,51 @@ lede_asr_media_decoder *lede_asr_media_open(const char *path, uint64_t *duration
 int64_t                 lede_asr_media_read(lede_asr_media_decoder *d, float *pcm_out,
                                             size_t max_samples, char *err, size_t err_len);
 void                    lede_asr_media_close(lede_asr_media_decoder *d);
+
+/* A recording, read and written down by `workers` threads at once. The app decides where to cut and which language to
+ * write; nothing here waits, except lede_recording_state if asked to. See native/host/src/recording.rs. */
+typedef struct {
+    uint64_t read;      /* samples read so far; all of them when `ended` */
+    uint64_t done;      /* samples written down, in whatever order */
+    int32_t  ended;
+    int32_t  finished;  /* every text was given out */
+    uint32_t working;   /* threads at work now */
+    int32_t  failed;    /* lede_recording_failure says why; what was written stays */
+    uint64_t worked_ms; /* without pauses and the sleep of the computer */
+} lede_recording_info;
+
+/* Takes `media` over in every case. `lid` may be NULL. `hold`: samples kept at most, twice the longest part or more */
+lede_recording   *lede_recording_open(lede_asr_media_decoder *media, const lede_lid_model *lid,
+                                      uint32_t workers, uint64_t hold);
+/* Before the first part */
+void              lede_recording_context(const lede_recording *r, const char *title,
+                                         const char *description, const char *caption,
+                                         const char *phrases_nl_utf8, float score);
+/* Waits up to wait_ms for something new */
+int32_t           lede_recording_state(const lede_recording *r, uint32_t wait_ms, lede_recording_info *out);
+void              lede_recording_failure(const lede_recording *r, char *out, size_t out_len);
+/* Loudness since the last call, a value for every 100 ms. Returns how many */
+int64_t           lede_recording_levels(const lede_recording *r, float *out, size_t max);
+/* How likely is each of `langs` (comma-separated) between two samples? */
+int32_t           lede_recording_hear(const lede_recording *r, uint64_t id, uint64_t from, uint64_t to,
+                                      const char *langs);
+/* An answer, in any order: how many probabilities, or -1 for no answer now. any: the likeliest language of all */
+int32_t           lede_recording_heard(const lede_recording *r, uint64_t *id_out, uint64_t *voiced_out,
+                                       float *probs_out, size_t probs_len, char *any_out, size_t any_len,
+                                       float *any_prob_out);
+/* Parts come in order and leave nothing out. follows: same language as the part before */
+int32_t           lede_recording_write(const lede_recording *r, const lede_asr_models *m, uint64_t id,
+                                       uint64_t from, uint64_t to, const char *lang, uint32_t beam,
+                                       int32_t follows);
+/* No further part will come */
+void              lede_recording_complete(const lede_recording *r);
+/* The next text in the order of the recording (words as JSON, timed from its beginning); 0 for none now. The text
+ * stays when the buffer is too small */
+int32_t           lede_recording_text(const lede_recording *r, char *json_out, size_t json_out_len,
+                                      size_t *needed_out, char *lang_out, size_t lang_len, uint64_t *to_out);
+void              lede_recording_pause(const lede_recording *r, int32_t paused);
+/* Returns at once; the models are held until the last thread has stopped */
+void              lede_recording_close(lede_recording *r);
 
 /* TinyLID (78-language spoken language identification — full 13/13 tinylid.h coverage) */
 lede_lid_model   *lede_lid_load(const uint8_t *model, size_t len);

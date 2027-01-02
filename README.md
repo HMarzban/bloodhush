@@ -48,6 +48,7 @@ The current version is 1.1.0, from 2 January 2027. Bloodhush has been public sin
 **Recordings**
 
 - Input on macOS: WAV, MP3, M4A, AAC, FLAC, ALAC, AIFF, CAF, MP4 and MOV. On Linux and Windows: WAV.
+- Long recordings are written in parts, several at once. Each part gets its own language. A dictation in between stops the work until you are done.
 - Output: plain text, Markdown, SRT or VTT subtitles, or JSON.
 
 **App**

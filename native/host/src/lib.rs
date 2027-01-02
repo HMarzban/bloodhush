@@ -9,8 +9,11 @@ pub mod http_bridge;
 pub mod media;
 pub mod paste_policy;
 pub mod platform;
+pub mod recording;
 pub mod rewrite;
 pub mod shim;
+#[cfg(any(test, not(target_os = "macos")))]
+pub mod wav;
 
 use core::ffi::{CStr, c_char};
 
