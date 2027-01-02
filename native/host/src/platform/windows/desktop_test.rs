@@ -68,11 +68,12 @@ fn field_as_child() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
             // Windows reads every new clipboard for its history, and who asks in that moment is refused. A plain field then pastes
-            // nothing, 2 times of 1996, although the app did all it should. A browser asks again, and so does this one
-            for _ in 0..20 {
+            // nothing, 2 times of 1996, although the app did all it should. A browser asks again, and so does this one, and says so
+            for again in 1..=20 {
                 if msg.message != WM_CHAR || msg.wParam.0 != CTRL_V || GetWindowTextLengthW(field) != before {
                     break;
                 }
+                eprintln!("nothing came from the clipboard, asked again: {again}");
                 std::thread::sleep(Duration::from_millis(5));
                 SendMessageW(field, WM_PASTE, None, None);
             }

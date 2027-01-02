@@ -51,12 +51,14 @@ jobs:
           TIMES: ${{ inputs.times }}
           TEST: ${{ matrix.test }}
         run: |
-          bad=0
+          bad=0 refused=0
           for i in $(seq "$TIMES"); do
             # A run that counted no test is a failure too
             if ! { cargo test -q -- --exact "$TEST" --include-ignored > said.txt 2>&1 && grep -q "ok. 1 passed" said.txt; }; then
               bad=$((bad + 1)); echo "::group::$i failed"; cat said.txt; echo "::endgroup::"
             fi
+            # Green all the same, but not silent: the Windows field had to ask twice for the clipboard
+            if grep -w "asked again: 1" said.txt; then refused=$((refused + 1)); fi
           done
-          echo "$bad of $TIMES failed" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "$bad of $TIMES failed, in $refused the clipboard was refused at first" | tee -a "$GITHUB_STEP_SUMMARY"
           [ "$bad" = 0 ]
