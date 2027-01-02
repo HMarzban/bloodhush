@@ -870,6 +870,13 @@ async function recording() {
       await page.waitForTimeout(420);
       check(`${name}: ${keys.join("+")} is refused for Cancel`, /Not saved/.test(await says()) && /function key/.test(await says()) && await shown() === "Esc", `${await says()} ${await shown()}`);
     }
+    if (name === "x11") {
+      // A quick press: all keys are up again before the page has asked itself what the app heard
+      if (await capture.getAttribute("aria-pressed") !== "true") await capture.click();
+      await app_("down", "ControlLeft"); await app_("down", "KeyX"); await page.keyboard.press("x"); await app_("up", "KeyX"); await app_("up", "ControlLeft");
+      await page.waitForTimeout(150);
+      check("x11: a quick Ctrl+X is named in full", /Ctrl \+ X/.test(await says()), await says());
+    }
     if (await capture.getAttribute("aria-pressed") !== "true") await capture.click();
     await press("F9");
     await page.waitForTimeout(100);

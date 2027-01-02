@@ -550,6 +550,7 @@ export function mountShortcutRecorder(container, binding, { platform, bindings =
     });
   }
 
+  let heard = { code: "", at: 0 }; // the last key that came from the app
   function onKeyDown(ev) {
     if (!recording) return;
     ev.preventDefault();
@@ -562,7 +563,8 @@ export function mountShortcutRecorder(container, binding, { platform, bindings =
       activeDown.delete(ev.code);
     } else if (writesText([ev.code])) {
       // The app does not pass on what is written. Was it pressed with a key that only the app hears?
-      setTimeout(() => { if (recording && writesText([...activeDown, ev.code])) refuse([...activeDown, ev.code]); }, 60);
+      const pressedAt = performance.now();
+      setTimeout(() => { if (recording && !(heard.code === ev.code && heard.at > pressedAt - 250) && writesText([...activeDown, ev.code])) refuse([...activeDown, ev.code]); }, 60);
     }
   }
 
@@ -635,6 +637,7 @@ export function mountShortcutRecorder(container, binding, { platform, bindings =
       return;
     }
     if (!ev.keyCode || UNNAMED_KEY.test(ev.keyCode)) return;
+    heard = { code: ev.type === "down" ? ev.keyCode : heard.code, at: performance.now() };
     if (ev.type === "down") processDown(ev.keyCode);
     else if (ev.type === "up") processUp(ev.keyCode);
   }
