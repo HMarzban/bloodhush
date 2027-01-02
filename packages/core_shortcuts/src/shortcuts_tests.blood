@@ -278,3 +278,51 @@ test "One key belongs to one action, and the report names it" {
     has[1u64].enabled = false
     assert check_binding(p, has[..], "history.paste_last", ["MetaLeft", "ShiftLeft", "KeyD"]).severity is core_protocol.ConflictSeverity.Clean
 }
+
+priv fn ev_of(is_down: bool, code: str, timestamp_ms: u64) -> RawKeyEvent {
+    RawKeyEvent { is_down, key_code: code.clone(), timestamp_ms }
+}
+
+test "Cancel and Commit & Return listen to the key that was chosen, and no longer to Esc and Enter" {
+    let bindings = default_bindings(core_protocol.Platform.LinuxX11)
+    for i in 0u64..bindings.len() {
+        if bindings[i].action_id == "dictate.cancel" { bindings[i].keys = ["F9"] }
+        if bindings[i].action_id == "dictate.send" { bindings[i].keys = ["ControlLeft", "F10"] }
+    }
+    let fsm = ShortcutFsm.new(bindings)
+    // Nothing happens while nobody speaks
+    assert fsm.on_key(ev_of(true, "F9", 10u64)) == FsmAction.None
+    let _ = fsm.on_key(ev_of(false, "F9", 20u64))
+
+    let _ = fsm.on_key(ev_of(true, "ControlRight", 100u64))
+    let _ = fsm.on_key(ev_of(false, "ControlRight", 150u64))
+    for old in ["Escape", "Enter"] {
+        assert fsm.on_key(ev_of(true, old, 200u64)) == FsmAction.None
+        let _ = fsm.on_key(ev_of(false, old, 210u64))
+    }
+    assert fsm.on_key(ev_of(true, "F9", 300u64)) == FsmAction.CancelDictation
+    let _ = fsm.on_key(ev_of(false, "F9", 310u64))
+
+    let _ = fsm.on_key(ev_of(true, "ControlRight", 400u64))
+    let _ = fsm.on_key(ev_of(false, "ControlRight", 450u64))
+    assert fsm.on_key(ev_of(true, "ControlLeft", 500u64)) == FsmAction.None
+    assert fsm.on_key(ev_of(true, "F10", 510u64)) == FsmAction.CommitDictation { send_return: true }
+}
+
+test "Cancel and Commit & Return take no key that the app in front would write, and none that Dictate ends first" {
+    let p = core_protocol.Platform.LinuxX11
+    let b = default_bindings(p)
+    for action in ["dictate.cancel", "dictate.send"] {
+        let wrong: Vec<Vec<str>> = [["KeyX"], ["ControlLeft", "KeyX"], ["ShiftLeft"], ["AltLeft", "Enter"]]
+        for keys in wrong {
+            assert check_binding(p, b.view_of(), action, keys.view_of()).severity == core_protocol.ConflictSeverity.Blocked
+        }
+        assert check_binding(p, b.view_of(), action, ["ControlRight", "F9"]).severity == core_protocol.ConflictSeverity.Blocked
+        let right: Vec<Vec<str>> = [["F9"], ["AltLeft", "F9"]]
+        for keys in right {
+            assert check_binding(p, b.view_of(), action, keys.view_of()).severity == core_protocol.ConflictSeverity.Clean
+        }
+    }
+    assert check_binding(p, b.view_of(), "dictate.cancel", ["Escape"]).severity == core_protocol.ConflictSeverity.Clean
+    assert check_binding(p, b.view_of(), "dictate.send", ["Enter"]).severity == core_protocol.ConflictSeverity.Clean
+}

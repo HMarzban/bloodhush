@@ -59,8 +59,9 @@ async function app(name, os, more) {
     page.on("filechooser", () => problems.push("the page opened a file dialog of its own"));
     await page.exposeBinding("toApp", (_, json) => {
       const { id, method, params } = JSON.parse(json);
-      const result = answer(method, params || {});
-      const send = () => page.evaluate((msg) => window.__LEDE_ON_MESSAGE__(msg), { jsonrpc: "2.0", id, result }).catch(() => {});
+      const refused = state.refuseSave && method === "shortcut.save";
+      const result = refused ? undefined : answer(method, params || {});
+      const send = () => page.evaluate((msg) => window.__LEDE_ON_MESSAGE__(msg), { jsonrpc: "2.0", id, ...(refused ? { error: { code: -32602, message: "no" } } : { result }) }).catch(() => {});
       if (more.hold?.includes(method)) held.push(send);
       else send();
     });
@@ -757,13 +758,62 @@ async function recording() {
     await press("F8");
     await page.waitForTimeout(100);
     check(`${name}: a function key is saved, once`, saves().join() === "F8" && /Clean/.test(await says()), `${saves()} ${await says()}`);
+    // Modifiers alone: taken when all are up
+    const shown = async () => (await capture.locator("kbd").allInnerTexts()).join("+");
+    for (const [action, mode, label] of [["ui.cycle_preset", "chord", "Press"], ["dictate.primary", "hybrid", "Tap or Hold"]]) {
+      const keys = action === "dictate.primary" ? ["AltLeft", "ControlLeft"] : ["ControlLeft", "MetaLeft"];
+      await page.locator(`[data-select-action="${action}"]`).click();
+      await capture.click();
+      for (const c of keys) { await app_("down", c); await page.keyboard.down(c); }
+      await page.waitForTimeout(500);
+      check(`${name}: two modifiers are not taken while they are held`, !saves().includes(keys.join("+")));
+      for (const c of keys) { await app_("up", c); await page.keyboard.up(c); }
+      await page.waitForTimeout(300);
+      const last = a.called("shortcut.save").at(-1).params;
+      check(`${name}: ${keys.join("+")} is saved for ${action} when both are up, and named right`, last.actionId === action && last.keys.join("+") === keys.join("+") && last.mode === mode
+        && await capture.getAttribute("aria-pressed") === "false" && await page.locator('[data-role="mode-select"] option:checked').innerText() === label, JSON.stringify(last));
+    }
+    // What was refused does not stay in the field
+    await page.locator('[data-select-action="ui.cycle_preset"]').click();
+    const had = await shown();
+    if (name !== "macos") {
+      await capture.click();
+      await press("AltLeft", "F4");
+      await page.waitForTimeout(100);
+      check(`${name}: a refused key is named, and the field shows the key that the action has`, /Not saved: Left Alt \+ F4/.test(await says()) && await shown() === had, `${await says()} ${await shown()} ${had}`);
+    }
+    // Cancel and Commit & Return: only what writes nothing
+    await page.locator('[data-select-action="dictate.cancel"]').click();
+    for (const keys of [["ControlLeft", "KeyX"], ["ShiftLeft"]]) {
+      if (await capture.getAttribute("aria-pressed") !== "true") await capture.click();
+      await press(...keys);
+      await page.waitForTimeout(420);
+      check(`${name}: ${keys.join("+")} is refused for Cancel`, /Not saved/.test(await says()) && /function key/.test(await says()) && await shown() === "Esc", `${await says()} ${await shown()}`);
+    }
+    if (await capture.getAttribute("aria-pressed") !== "true") await capture.click();
+    await press("F9");
+    await page.waitForTimeout(100);
+    check(`${name}: F9 is saved for Cancel, and Esc can be had back`, a.called("shortcut.save").at(-1).params.keys.join() === "F9" && (await page.locator('[data-role="quick-pick"]').first().innerText()) === "Esc", await says());
+    await page.locator('[data-role="quick-pick"]').first().click();
+    await page.waitForTimeout(60);
+    check(`${name}: one click brings Esc back`, a.called("shortcut.save").at(-1).params.keys.join() === "Escape");
+    a.state.refuseSave = true;
+    await capture.click();
+    await press("F7");
+    await page.waitForTimeout(150);
+    check(`${name}: when the app refuses a key, the field shows the old one`, await shown() === "Esc", await shown());
+    a.state.refuseSave = false;
+    await page.locator('[data-select-action="ui.cycle_preset"]').click();
+    a.calls.length = 0;
+    for (const actionId of ["dictate.primary", "ui.cycle_preset"]) await page.evaluate(async ([id, keys]) => { const { mutate } = await import("./js/ipc.js"); await mutate("shortcut.save", { actionId: id, keys, mode: "hybrid" }); }, [actionId, actionId === "dictate.primary" ? ["ControlRight"] : ["F8"]]);
+
     if (name === "x11") {
       await capture.click();
       // Super never reaches the page; the letter does, and late
       await app_("down", "MetaLeft"); await page.keyboard.down("ShiftLeft"); await app_("down", "ShiftLeft");
       await page.keyboard.down("KeyP"); await app_("down", "KeyP");
       await page.waitForTimeout(120);
-      check("x11: Super is in the chord, though the page never hears it", saves().at(-1).split("+").sort().join("+") === "KeyP+MetaLeft+ShiftLeft" && saves().length === 2, saves().join());
+      check("x11: Super is in the chord, though the page never hears it", saves().at(-1).split("+").sort().join("+") === "KeyP+MetaLeft+ShiftLeft" && saves().length === 3, saves().join());
       await page.keyboard.up("KeyP"); await page.keyboard.up("ShiftLeft");
       for (const c of ["KeyP", "ShiftLeft", "MetaLeft"]) await app_("up", c);
       // The desktop takes the keyboard for as long as Super is down
@@ -775,14 +825,14 @@ async function recording() {
       check("x11: Super may be held for long before the rest", await on());
       await app_("down", "ShiftLeft"); await app_("down", "KeyO");
       await page.waitForTimeout(120);
-      check("x11: and the chord is saved then", saves().at(-1).split("+").sort().join("+") === "KeyO+MetaLeft+ShiftLeft" && saves().length === 3, saves().join());
+      check("x11: and the chord is saved then", saves().at(-1).split("+").sort().join("+") === "KeyO+MetaLeft+ShiftLeft" && saves().length === 4, saves().join());
       for (const c of ["KeyO", "ShiftLeft", "MetaLeft"]) await app_("up", c);
       await capture.click();
       await app_("down", "AltLeft"); await app_("down", "MetaLeft"); await blur();
       await page.waitForTimeout(1200);
       await app_("up", "MetaLeft"); await app_("up", "AltLeft");
       await page.waitForTimeout(1200);
-      check("x11: who lets go and stays in another app ends the recording", !(await on()) && saves().length === 3, saves().join());
+      check("x11: who lets go and stays in another app ends the recording", !(await on()) && saves().length === 4, saves().join());
     }
     // The page is drawn again when a toast goes away: a recording goes on, and so does what was said about a key
     const again = () => page.evaluate(async () => { const { store } = await import("./js/store.js"); store.pushToast("something else"); });

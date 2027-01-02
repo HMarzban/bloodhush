@@ -147,6 +147,23 @@ priv fn remove_active_key(mut active: Vec<str>, code: str) {
     }
 }
 
+/// The key of an action that listens only while somebody speaks, as the person chose it.
+priv fn keys_while_speaking(bindings: [core_protocol.KeyBinding], action_id: str) -> Vec<str> {
+    for b in bindings {
+        if b.action_id == action_id { return if b.enabled { b.keys.clone() } else { [] } }
+    }
+    [if action_id == "dictate.cancel" { "Escape" } else { "Enter" }]
+}
+
+/// This key going down completes the key of `action_id`, and nothing else is held.
+pub fn ShortcutFsm.pressed(fsm: ShortcutFsm, ev: RawKeyEvent, action_id: str) -> bool {
+    if !ev.is_down { return false }
+    let held = fsm.active_keys.clone()
+    let _ = add_active_key(mut held, ev.key_code)
+    let keys = keys_while_speaking(fsm.bindings.view_of(), action_id)
+    keys.len() > 0u64 && keys_exact_match(held.view_of(), keys.view_of())
+}
+
 priv fn find_primary_binding(bindings: [core_protocol.KeyBinding]) -> Option<core_protocol.KeyBinding> {
     for b in bindings {
         if b.enabled && b.action_id == "dictate.primary" {
@@ -188,13 +205,13 @@ pub fn ShortcutFsm.on_key(mut fsm: ShortcutFsm, ev: RawKeyEvent) -> FsmAction {
         fsm.chord_latched_action = ""
     }
 
-    // Contextual keys active while recording: Escape cancels, Enter commits & sends.
-    if is_recording(fsm.session) && ev.is_down && fsm.active_keys.len() == 1u64 {
-        if ev.key_code == "Escape" {
+    // Two keys only count while somebody speaks: one throws the recording away, one ends it and presses Return.
+    if is_recording(fsm.session) {
+        if fsm.pressed(ev, "dictate.cancel") {
             fsm.reset_session()
             return FsmAction.CancelDictation
         }
-        if ev.key_code == "Enter" {
+        if fsm.pressed(ev, "dictate.send") {
             fsm.reset_session()
             return FsmAction.CommitDictation { send_return: true }
         }
@@ -658,6 +675,18 @@ pub fn writes_text(keys: [str]) -> bool {
     writes
 }
 
+/// Cancel and Commit & Return are pressed while the cursor stands in somebody's text, and the app in front gets the key too.
+/// So besides Esc and Enter they can only have a key that writes nothing, such as F9, alone or with others.
+pub fn fits_while_speaking(action_id: str, keys: [str]) -> bool {
+    if keys.len == 1u64 && keys[0u64] == (if action_id == "dictate.cancel" { "Escape" } else { "Enter" }) { return true }
+    let real = false
+    for k in keys {
+        if is_writing_key(k) { return false }
+        if !is_modifier_key(k) { real = true }
+    }
+    real
+}
+
 /// The name of an action in Settings.
 pub fn action_label(action_id: str) -> str {
     match action_id {
@@ -676,6 +705,16 @@ pub fn action_label(action_id: str) -> str {
     }
 }
 
+/// The key of Dictate ends the recording at once, so a chord that contains it never comes to its end.
+priv fn ends_it_first(bindings: [core_protocol.KeyBinding], keys: [str]) -> bool {
+    let .Some(primary) = find_primary_binding(bindings) else { return false }
+    if primary.keys.len() == 0u64 { return false }
+    for k in primary.keys {
+        if !keys_contains(keys, k) { return false }
+    }
+    keys.len > primary.keys.len()
+}
+
 /// Another action that has these keys already. Two actions on one key: only the first would ever run.
 priv fn action_with(bindings: [core_protocol.KeyBinding], but: str, keys: [str]) -> Option<str> {
     for b in bindings {
@@ -684,23 +723,25 @@ priv fn action_with(bindings: [core_protocol.KeyBinding], but: str, keys: [str])
     .None
 }
 
-/// May `action_id` have these keys? `Blocked` must not be saved. Enter and Esc alone are fine for the two actions that
-/// only listen while somebody speaks.
+/// May `action_id` have these keys? `Blocked` must not be saved.
 pub fn check_binding(
     platform: core_protocol.Platform,
     bindings: [core_protocol.KeyBinding],
     action_id: str,
     keys: [str],
 ) -> core_protocol.ConflictReport {
-    let only_while_speaking = keys.len == 1u64
-        && (action_id == "dictate.send" && keys[0u64] == "Enter" || action_id == "dictate.cancel" && keys[0u64] == "Escape")
-    let report = if writes_text(keys) && !only_while_speaking {
+    let while_speaking = action_id == "dictate.cancel" || action_id == "dictate.send"
+    let report = if while_speaking && keys.len > 0u64 && !fits_while_speaking(action_id, keys) {
+        blocked_report(platform, "Not for this action", "The app you write in gets this key too. Take a function key, such as F9.")
+    } else if writes_text(keys) && !while_speaking {
         let add = match platform {
             core_protocol.Platform.Macos => "⌘, ⌥ or ⌃"
             core_protocol.Platform.Windows => "Ctrl, Alt or Win"
             _ => "Ctrl, Alt or Super"
         }
         blocked_report(platform, "A key for writing", "You need it for your text. Add $add, or take a function key.")
+    } else if while_speaking && ends_it_first(bindings, keys) {
+        blocked_report(platform, action_label("dictate.primary"), "Its key is a part of this one and ends the recording first. Take another key.")
     } else if action_with(bindings, action_id, keys) is .Some(other) {
         blocked_report(platform, action_label(other), "This action has the key already. Take another key, or change that action first.")
     } else {

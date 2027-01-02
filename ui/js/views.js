@@ -19,7 +19,7 @@ import {
 import { rpc, mutate, failText, isLiveBackend, reconnect, quitApp, hasNativeBridge, getTransportMode, dismissClipboardNotice, isNotSaved, OFFLINE_MESSAGE, DOWNLOAD_FAILED } from "./ipc.js";
 import { playEarcon } from "./earcons.js";
 import { mountHud } from "./presets.js";
-import { mountShortcutRecorder, renderKeycaps, renderStartKey, startKeyLabel, SHORTCUT_LABELS } from "./shortcuts.js";
+import { mountShortcutRecorder, renderKeycaps, renderStartKey, startKeyLabel, SHORTCUT_LABELS, SHORTCUT_MODES } from "./shortcuts.js";
 import { SpectrumRenderer } from "./spectrum.js";
 
 /* ==========================================================================
@@ -83,7 +83,6 @@ const PROFILE_LABELS = {
   raw: "Raw",
 };
 
-const SHORTCUT_MODES = { hybrid: "Hybrid", hold: "Hold", toggle: "Toggle", double_tap: "Double-Tap", chord: "Chord" };
 
 /** Catalog names carry technical notes in parentheses; tooltips and search keep the full detail. */
 const plainName = (name) => String(name || "").replace(/\s*\([^)]*\)/g, "").trim();
@@ -2648,11 +2647,11 @@ function wireViewEvents(root, state, localUi, cleanups) {
       bindings: state.shortcuts,
       taken: state.shortcutsTaken.includes(selected.actionId),
       listenInApp: state.platform === "linux_x11" && isLiveBackend(),
-      onSave: (updated) => {
-        mutate("shortcut.save", updated).then((r) => {
-          if (r !== undefined) store.pushToast(`Saved ${updated.displayLabel}`, "success");
-        });
-      },
+      onSave: (updated) => mutate("shortcut.save", updated).then((r) => {
+        if (r === undefined) return false;
+        store.pushToast(`Saved ${updated.displayLabel}`, "success");
+        return true;
+      }),
       onBeginCapture: (actionId) => rpc("shortcut.beginCapture", { actionId }),
       onEndCapture: () => rpc("shortcut.endCapture", {}),
     });

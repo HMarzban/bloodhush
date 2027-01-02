@@ -770,3 +770,18 @@ test "Deleting a term or a snippet removes the copy of damaged settings" {
         assert !std.sys.Fs.exists(copy)?
     }
 }
+
+test "a key for Cancel that would write into somebody's text goes back to Esc, and one that fits stays" {
+    let settings = PersistedSettings { shortcuts: core_shortcuts.default_bindings(core_protocol.Platform.Macos) }
+    let _ = migrate_settings(mut settings, core_protocol.Platform.Macos)
+    for i in 0u64..settings.shortcuts.len() {
+        if settings.shortcuts[i].action_id == "dictate.cancel" { settings.shortcuts[i].keys = ["KeyX"] }
+        if settings.shortcuts[i].action_id == "dictate.send" { settings.shortcuts[i].keys = ["F9"] }
+    }
+    assert migrate_settings(mut settings, core_protocol.Platform.Macos)
+    for b in settings.shortcuts {
+        if b.action_id == "dictate.cancel" { assert b.keys == ["Escape"] && b.display_label == "Esc" }
+        if b.action_id == "dictate.send" { assert b.keys == ["F9"] }
+    }
+    assert !migrate_settings(mut settings, core_protocol.Platform.Macos)
+}

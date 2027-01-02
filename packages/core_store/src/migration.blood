@@ -30,6 +30,7 @@ priv fn is_old_default(b: core_protocol.KeyBinding) -> bool {
 /// Idempotently upgrades a decoded `PersistedSettings` to the current schema version:
 /// - Appends any missing default `KeyBinding`s (e.g. `dictate.flipLanguage`) for `platform`
 ///   without overwriting user-customized bindings.
+/// - Gives Cancel and Commit & Return their own key back when the one in the file would write into somebody's text.
 /// - Backfills `profiles` with `core_context.default_profiles()` if empty.
 /// - Upgrades `schema_version` to `core_protocol.SCHEMA_VERSION`.
 /// - Preserves existing user fields such as legacy `ui.clipboard_restore_ms` (e.g. `180`).
@@ -59,6 +60,17 @@ pub fn migrate_settings(
         settings.key_defaults = KEY_DEFAULTS
         // Whoever has not seen the guide to its end gets it, and it tells of the key
         settings.tell_of_key = settings.onboarding_completed
+        changed = true
+    }
+
+    // Up to 1.1.0 these two could be given any key, and only Esc and Enter did anything. A letter would end a dictation now
+    for i in 0..settings.shortcuts.len() {
+        let b = settings.shortcuts[i].clone()
+        if b.action_id != "dictate.cancel" && b.action_id != "dictate.send" { continue }
+        if b.keys.len() == 0u64 || core_shortcuts.fits_while_speaking(b.action_id, b.keys.view_of()) { continue }
+        for def in core_shortcuts.default_bindings(platform) {
+            if def.action_id == b.action_id { settings.shortcuts[i] = def.clone() }
+        }
         changed = true
     }
 

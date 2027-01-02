@@ -4003,7 +4003,7 @@ priv fn tick_key_events(
         let ev = events[i].clone()
         ctrl.press_follows = for j in (i + 1u64)..events.len() { if events[j].is_down { break true } } else { false }
         defer ctrl.press_follows = false
-        if ctrl.pending_rewrite is .Some(_) && !ctrl.fsm.capturing && ev.is_down && ev.key_code == "Escape" {
+        if ctrl.pending_rewrite is .Some(_) && !ctrl.fsm.capturing && ctrl.fsm.pressed(ev, "dictate.cancel") {
             cancel_pending_rewrite(mut ctrl)
             continue
         }
