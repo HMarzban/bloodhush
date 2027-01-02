@@ -2,6 +2,15 @@
 
 This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Changes to one part are also in its own file: [`packages`](packages/CHANGELOG.md), [`native/host`](native/host/CHANGELOG.md), [`ui`](ui/CHANGELOG.md), [`website`](website/CHANGELOG.md).
 
+## [Unreleased]
+
+### Changed
+
+- The text comes sooner after you let go of the key. The engine's last step is 15 to 20 ms shorter, in our measurements on two machines. The words stay the same.
+- While you speak, Bloodhush uses about 30 % less processor time on computers with more than four fast cores.
+- The downloads are built with a compiler whose checksum is part of this repository, and with build steps fixed to one version.
+- [What has been done so far](docs/history.md), and why: a page for people and AI agents who continue the work.
+
 ## [1.1.0] - 2027-01-02
 
 ### Added

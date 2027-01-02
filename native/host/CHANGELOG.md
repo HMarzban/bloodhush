@@ -1,5 +1,12 @@
 # Changelog: native/host
 
+## [Unreleased]
+
+### Changed
+
+- The engine no longer runs the live stream to its end when the key goes up. Its words were thrown away at once.
+- `threads = 0` means the fast cores, but four at most. More gained nothing, neither for a file nor for the last step of a dictation.
+
 ## [1.1.0] - 2027-01-02
 
 ### Added
