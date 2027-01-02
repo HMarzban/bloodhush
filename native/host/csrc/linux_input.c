@@ -2204,9 +2204,9 @@ static void gnome_install(void) {
     gnome_look();
 }
 
-static void gnome_remove(void) {
+static bool gnome_remove(void) {
     char path[256];
-    if (!g_bus.list || !gnome_find(path, sizeof path)) return;
+    if (!g_bus.list || !gnome_find(path, sizeof path)) return false;
     gchar **list = g.g_settings_get_strv(g_bus.list, "custom-keybindings");
     size_t o = 0;
     for (size_t i = 0; list[i]; i++) {
@@ -2223,6 +2223,7 @@ static void gnome_remove(void) {
     g.g_object_unref(set);
     g.g_settings_sync();
     gnome_look();
+    return true;
 }
 
 /* ---- The portal for shortcuts: GNOME 48, KDE Plasma 6, Hyprland ---- */
@@ -2462,10 +2463,13 @@ static void kde_end(void) {
     if (r) g.g_variant_unref(r);
 }
 
-static void kde_remove(void) {
+static bool kde_remove(void) {
     GVariant *r = bus_call(g_bus.bus, KDE, KDE_PATH, KDE_FACE, "unregister", g.g_variant_new("(ss)", "bloodhush", "dictate"), BUS_CALL_MS);
+    gboolean there = FALSE;
+    if (r && g.g_variant_is_of_type(r, VT("(b)"))) g.g_variant_get(r, "(b)", &there);
     if (r) g.g_variant_unref(r);
     set_keys(LEDE_KEYS_DESKTOP_SETUP, "");
+    return there;
 }
 
 static bool kde_start(void) {
@@ -2896,10 +2900,14 @@ int32_t lede_linux_desktop_key_setup(unsigned long parent) {
     return atomic_load(&g_bus.keys) == LEDE_KEYS_NONE ? LEDE_ERR_UNSUPPORTED : ask_job(key_setup_job, parent);
 }
 
+typedef struct {
+    BusJob job;
+    bool there;
+} RemoveJob;
+
 static void key_remove_job(BusJob *j) {
-    (void)j;
-    gnome_remove();
-    if (g_bus.kde) kde_remove();
+    RemoveJob *r = (RemoveJob *)j;
+    r->there = gnome_remove() | (g_bus.kde && kde_remove());
     if (g_bus.key_session[0]) {
         char session[200];
         snprintf(session, sizeof session, "%s", g_bus.key_session);
@@ -2915,12 +2923,12 @@ int32_t lede_linux_paste_permission(void) { return atomic_load(&g_bus.paste); }
 
 int32_t lede_linux_paste_ask(unsigned long parent) { return ask_job(paste_ask_job, parent); }
 
-/* Takes back what the setup did. */
+/* Takes back what the setup did. LEDE_ERR_DEVICE_UNAVAIL: neither GNOME nor Plasma 5 has a key of ours. */
 int32_t lede_linux_desktop_key_remove(void) {
     if (!bus_start()) return LEDE_ERR_UNSUPPORTED;
-    BusJob j = {.run = key_remove_job};
-    bus_do(&j);
-    return LEDE_OK;
+    RemoveJob r = {.job.run = key_remove_job};
+    bus_do(&r.job);
+    return r.there ? LEDE_OK : LEDE_ERR_DEVICE_UNAVAIL;
 }
 
 /* ------------------------------------------------------------------------------------------------ paste */

@@ -87,10 +87,11 @@ pub fn key_setup(_handle: &mut PlatformHandle) -> i32 {
     if is_wayland() { unsafe { lede_linux_desktop_key_setup(lede_linux_own_window()) } } else { LEDE_ERR_UNSUPPORTED }
 }
 
-/// Takes the shortcut of the desktop away again.
-#[allow(dead_code)] // waits for a button in Settings
+/// Takes the shortcut of the desktop away again, for `--remove-key`: a process of its own, without a window. Also under X11,
+/// where GNOME still has the key that was set up under Wayland.
 pub fn key_remove() -> i32 {
-    if is_wayland() { unsafe { lede_linux_desktop_key_remove() } } else { LEDE_ERR_UNSUPPORTED }
+    let _ = std::fs::remove_file(std::path::Path::new(&LinuxPlatform::app_data_dir(APP_ID)).join("desktop-key"));
+    unsafe { lede_linux_desktop_key_remove() }
 }
 
 pub fn key_label(_handle: &mut PlatformHandle) -> String {
@@ -604,7 +605,7 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(unsafe { lede_linux_paste_ask(0) }, LEDE_OK);
-        assert_eq!(unsafe { lede_linux_desktop_key_remove() }, LEDE_OK);
+        assert_eq!(unsafe { lede_linux_desktop_key_remove() }, crate::LEDE_ERR_DEVICE_UNAVAIL);
         shutdown();
     }
 

@@ -245,6 +245,10 @@ impl PlatformOps for LinuxPlatform {
         input::key_setup(handle)
     }
 
+    fn key_remove() -> i32 {
+        input::key_remove()
+    }
+
     fn key_label(handle: &mut Self::Handle) -> String {
         input::key_label(handle)
     }

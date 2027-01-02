@@ -822,6 +822,11 @@ pub unsafe extern "C" fn lede_shim_key_setup(ctx: *mut LedeShimCtx) -> i32 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn lede_shim_key_remove() -> i32 {
+    platform::key_remove()
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn lede_shim_key_label(ctx: *mut LedeShimCtx, out: *mut c_char, out_len: usize) -> i32 {
     let Some(c) = ctx.as_mut() else {
         return LEDE_ERR_INVALID_ARG;

@@ -61,6 +61,10 @@ pub trait PlatformOps {
     /// `LEDE_KEYS_*`: who listens for the dictation key while another app is in front.
     fn key_mode(handle: &mut Self::Handle) -> i32;
     fn key_setup(handle: &mut Self::Handle) -> i32;
+    /// Takes back what the desktop keeps of `key_setup`, also when the app is gone.
+    fn key_remove() -> i32 {
+        crate::LEDE_ERR_UNSUPPORTED
+    }
     fn key_label(handle: &mut Self::Handle) -> String;
     /// Hands a tray command to the copy of the app that already runs for this user.
     fn control_send(cmd_id: u32) -> i32;
@@ -212,6 +216,9 @@ pub fn key_mode(handle: &mut PlatformHandle) -> i32 {
 }
 pub fn key_setup(handle: &mut PlatformHandle) -> i32 {
     <CurrentPlatform as PlatformOps>::key_setup(handle)
+}
+pub fn key_remove() -> i32 {
+    <CurrentPlatform as PlatformOps>::key_remove()
 }
 pub fn key_label(handle: &mut PlatformHandle) -> String {
     <CurrentPlatform as PlatformOps>::key_label(handle)

@@ -620,8 +620,19 @@ test "A second start waits for an app that is just starting, and not for a syste
     }
 }
 
+test "--remove-key says whether there was a key" {
+    assert parse_args(["--remove-key"]) == CliMode.RemoveKey
+    assert parse_args(["--doctor", "--remove-key"]) is CliMode.Invalid { .. }
+    let (gone, ok) = remove_key_answer(host_ffi.LEDE_OK)
+    assert gone.contains("taken out") && ok == 0u8
+    let (none, fine) = remove_key_answer(host_ffi.LEDE_ERR_DEVICE_UNAVAIL)
+    assert none.contains("no key") && fine == 0u8
+    let (_, bad) = remove_key_answer(host_ffi.LEDE_ERR_UNSUPPORTED)
+    assert bad == 1u8
+}
+
 test "--help on the Mac names no command that does not work there" {
-    for word in ["--toggle", "--quit"] {
+    for word in ["--toggle", "--quit", "--remove-key"] {
         assert !usage_text(true).contains(word)
         assert usage_text(false).contains(word)
     }
