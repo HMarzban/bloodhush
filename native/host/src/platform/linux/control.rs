@@ -310,6 +310,9 @@ mod tests {
         let dir = folder("crash");
         drop(UnixListener::bind(dir.join("s")).unwrap()); // std leaves the file, like kill -9
         assert!(dir.join("s").exists());
+        while UnixStream::connect(dir.join("s")).is_ok() {
+            thread::yield_now(); // a program that another test just starts still has a copy of the socket
+        }
         assert_eq!(send(&dir, "s", 1, ""), LEDE_ERR_DEVICE_UNAVAIL);
         let q = queues();
         let _server = Server::open(&dir, "s", Arc::clone(&q)).unwrap();

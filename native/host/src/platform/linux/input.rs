@@ -694,9 +694,17 @@ print(clip.wait_for_text(), told.get_data().decode() if told else "no hint")
         let queues = Arc::new(ShimQueues { ipc_inbox: Arc::default(), tray_cmds: Mutex::default(), key_events: Mutex::default() });
         let rust = Arc::as_ptr(&queues) as *mut c_void;
         assert_eq!(unsafe { lede_linux_keys_start(rust) }, LEDE_OK);
-        let heard = || -> Vec<(u8, u16, u32)> {
-            thread::sleep(Duration::from_millis(150));
-            queues.key_events.lock().unwrap().drain(..).map(|e| (e.kind, e.raw_keycode, e.modifiers)).collect()
+        let told = || queues.key_events.lock().unwrap().drain(..).map(|e| (e.kind, e.raw_keycode, e.modifiers)).collect::<Vec<_>>();
+        // When F12 is heard, everything before it was
+        let heard = || {
+            press("key F12");
+            let mut all = told();
+            until("F12", || {
+                all.extend(told());
+                all.last().is_some_and(|e| (e.0, e.1) == (2, 96))
+            });
+            all.retain(|e| e.1 != 96);
+            all
         };
 
         assert_eq!(unsafe { lede_linux_key_repeat() }, 321, "the X server knows the delay of a held key");
@@ -716,11 +724,17 @@ print(clip.wait_for_text(), told.get_data().decode() if told else "no hint")
         unsafe { lede_linux_keys_locked(true) };
         press("key F9");
         press("keydown 105 sleep 0.1 keyup 105");
-        assert_eq!(heard(), [], "what is pressed on the lock screen stays there");
+        thread::sleep(Duration::from_millis(150));
+        assert_eq!(told(), [], "what is pressed on the lock screen stays there");
         locker.kill().unwrap();
         locker.wait().unwrap();
         press("key F9");
-        assert_eq!(heard(), [(1, 75, 0), (2, 75, 0)], "it crashed and never said that it is gone");
+        // The thread asks for the keyboard itself to find that out. A key let go in that moment is missed, and told half a second later
+        let mut after = told();
+        until("it crashed and never said that it is gone", || {
+            after.extend(told());
+            after == [(1, 75, 0), (2, 75, 0)]
+        });
 
         let mut field = Command::new("python3").args(["-I", "-c", FIELD]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
         let text = Arc::new(Mutex::new(String::new()));
@@ -731,7 +745,7 @@ print(clip.wait_for_text(), told.get_data().decode() if told else "no hint")
         // Super+Shift+D: also written by the app in front, unless it is ours alone. NumLock makes no difference
         let chord = "keydown 133 keydown 50 key 40 keyup 50 keyup 133";
         let d = 40 | (0x41 << 16);
-        let told = [(3, 133, 0x40), (3, 50, 0x41), (1, 40, 0x41), (2, 40, 0x41), (3, 50, 0x40), (3, 133, 0)];
+        let chord_told = [(3, 133, 0x40), (3, 50, 0x41), (1, 40, 0x41), (2, 40, 0x41), (3, 50, 0x40), (3, 133, 0)];
         assert_eq!(hold_back_chords(&[d, 41 | (0x14 << 16)]), 0, "nobody else has them");
         for lock in ["", "key 77", "key 66", "key 77", "key 66"] {
             if !lock.is_empty() {
@@ -739,7 +753,7 @@ print(clip.wait_for_text(), told.get_data().decode() if told else "no hint")
             }
             press(chord);
             let heard: Vec<_> = heard().into_iter().filter(|e| e.1 != 66 && e.1 != 77).collect();
-            assert_eq!(heard, told, "we hear it as before");
+            assert_eq!(heard, chord_told, "we hear it as before");
             assert_eq!(*text.lock().unwrap(), "ready", "the app in front does not, {lock}");
         }
         press("key 41");

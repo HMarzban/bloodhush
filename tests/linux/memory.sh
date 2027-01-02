@@ -5,7 +5,7 @@
 # Needs: what smoke.sh needs, with its sound. To see it fail: JSC_useGenerationalGC=1 in front.
 set -u
 if [ -z "${MEMORY_DIR:-}" ]; then
-  MEMORY_DIR=$(mktemp -d); mkdir "$MEMORY_DIR/home"; mkdir -m 700 "$MEMORY_DIR/run"
+  MEMORY_DIR=$(mktemp -d); mkdir "$MEMORY_DIR/home"; mkdir -m 700 "$MEMORY_DIR/run" "$MEMORY_DIR/run/pulse" # pipewire-pulse ends when pactl makes it in the same moment
   env -u DISPLAY -u WAYLAND_DISPLAY -u XAUTHORITY -u DBUS_SESSION_BUS_ADDRESS -u XDG_SESSION_TYPE -u XDG_CURRENT_DESKTOP \
     -u XDG_DATA_HOME -u XDG_CACHE_HOME -u XDG_CONFIG_HOME \
     MEMORY_DIR="$MEMORY_DIR" HOME="$MEMORY_DIR/home" XDG_RUNTIME_DIR="$MEMORY_DIR/run" LANG=C.UTF-8 \
@@ -29,7 +29,9 @@ openbox > /dev/null & helpers+=($!)
 # A window that asks to be shown while openbox is still starting is never shown: wait until it answers for one
 xev -name probe > /dev/null & probe=$!
 within 10 eval 'xprop -name probe WM_STATE | grep -q Normal'; kill "$probe"
-for s in pipewire wireplumber pipewire-pulse; do "$s" > /dev/null & helpers+=($!); done
+pipewire > /dev/null & helpers+=($!)
+within 10 test -S "$XDG_RUNTIME_DIR/pipewire-0" # wireplumber ends when it is there first
+for s in wireplumber pipewire-pulse; do "$s" > /dev/null & helpers+=($!); done
 within 10 pactl info > "$dir/sound"
 pactl load-module module-null-sink sink_name=voice > /dev/null
 within 5 pactl load-module module-remap-source master=voice.monitor source_name=mic > "$dir/sound"

@@ -6,7 +6,7 @@
 # Nothing of the person who runs it is touched: HOME, the session bus, sound and the screen are new.
 set -u
 if [ -z "${SMOKE_DIR:-}" ]; then
-  SMOKE_DIR=$(mktemp -d); mkdir "$SMOKE_DIR/home"; mkdir -m 700 "$SMOKE_DIR/run"
+  SMOKE_DIR=$(mktemp -d); mkdir "$SMOKE_DIR/home"; mkdir -m 700 "$SMOKE_DIR/run" "$SMOKE_DIR/run/pulse" # pipewire-pulse ends when pactl makes it in the same moment
   env -u DISPLAY -u WAYLAND_DISPLAY -u XAUTHORITY -u DBUS_SESSION_BUS_ADDRESS -u XDG_SESSION_TYPE -u XDG_CURRENT_DESKTOP \
     -u XDG_DATA_HOME -u XDG_CACHE_HOME -u XDG_CONFIG_HOME \
     SMOKE_DIR="$SMOKE_DIR" HOME="$SMOKE_DIR/home" XDG_RUNTIME_DIR="$SMOKE_DIR/run" LANG=C.UTF-8 \
@@ -58,7 +58,10 @@ xev -name probe > /dev/null 2>&1 & probe=$!
 within 10 eval 'xprop -name probe WM_STATE 2>/dev/null | grep -q Normal'; kill "$probe"
 if command -v pipewire-pulse > /dev/null; then servers=(pipewire wireplumber pipewire-pulse)
 else servers=("pulseaudio -n --daemonize=no --exit-idle-time=-1 -L module-native-protocol-unix"); fi # Ubuntu 22.04
-for s in "${servers[@]}"; do $s > "$dir/${s%% *}.log" 2>&1 & helpers+=($!); done
+for s in "${servers[@]}"; do
+  $s > "$dir/${s%% *}.log" 2>&1 & helpers+=($!)
+  [ "$s" != pipewire ] || within 10 test -S "$XDG_RUNTIME_DIR/pipewire-0" # wireplumber ends when it is there first
+done
 within 10 pactl info > /dev/null 2>&1 || { echo "no sound system"; cat "$dir"/{pipewire,pulseaudio}*.log; exit 1; }
 pactl load-module module-null-sink sink_name=voice > /dev/null
 # What a speaker plays is not a microphone, and the app knows the difference: this one is a microphone that hears it
