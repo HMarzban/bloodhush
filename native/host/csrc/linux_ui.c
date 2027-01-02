@@ -343,10 +343,24 @@ static const char LEDE_BOOT_STUDIO[] =
     "  }, 150);"
     "}, { once: true });";
 
+/* The page records or tests a shortcut. A key that is pressed meanwhile is no key of the window, until it is let go. */
+static struct {
+    bool on;
+    gint64 ended;
+    guint16 key; /* the last one that went down */
+    bool taken;  /* it belongs to the recording */
+} g_record;
+
 static void lede_on_message(WebKitUserContentManager *manager, WebKitJavascriptResult *result, gpointer data) {
     (void)manager; (void)data;
     JSCValue *value = G.webkit_javascript_result_get_js_value(result);
     char *text = G.jsc_value_is_string(value) ? G.jsc_value_to_string(value) : G.jsc_value_to_json(value, 0);
+    /* With the quotes: inside a text they would have a backslash */
+    if (text && strstr(text, "\"shortcut.beginCapture\"")) g_record.on = true;
+    if (text && strstr(text, "\"shortcut.endCapture\"")) {
+        g_record.on = false;
+        g_record.ended = G.g_get_monotonic_time();
+    }
     if (text && g_queues) lede_internal_push_ipc(g_queues, text, strlen(text));
     G.g_free(text);
 }
@@ -529,9 +543,8 @@ static void lede_make_page(LedeView *v, const char *extra) {
         G.webkit_user_script_unref(script);
     }
     if (!g_web) {
-        /* WebKit keeps every script it was sent, and a dictation sends 30 a second. By itself it cleans up at a third of the
-           computer's memory, at most of 3 GB: ten minutes of talking took its process from 100 to 190 MB, for good. Now it
-           cleans up at 80 MB of its own, and thoroughly at 140; the pages need 40. It looks every 30 s */
+        /* By itself WebKit cleans up at a third of the computer's memory, at most of 3 GB. Now it does at 80 MB, and
+           thoroughly at 140. It looks every 30 s, and counts the shared libraries too */
         WebKitMemoryPressureSettings *memory = G.webkit_memory_pressure_settings_new();
         G.webkit_memory_pressure_settings_set_memory_limit(memory, 400);
         G.webkit_memory_pressure_settings_set_strict_threshold(memory, 0.35);
@@ -661,9 +674,22 @@ static guint lede_letter(const GdkEventKey *key) {
     return letter >= 'A' && letter <= 'Z' ? letter + 32 : letter;
 }
 
-/* Ctrl+W closes the window and Ctrl+Q quits, as everywhere. The page has every key first: where it takes one, as while a
-   shortcut is recorded, this is not called */
+/* Before the page has the key. Under X11 the app hears a key before its window does: the recording may just be over. */
+static gboolean lede_on_any_key(GtkWidget *window, GdkEventKey *key, gpointer data) {
+    (void)window; (void)data;
+    if (key->type == GDK_KEY_RELEASE) {
+        if (key->hardware_keycode == g_record.key) g_record.key = 0;
+    } else if (key->hardware_keycode != g_record.key) {
+        g_record.key = key->hardware_keycode;
+        g_record.taken = g_record.on || (g_record.ended && G.g_get_monotonic_time() - g_record.ended < 300 * 1000);
+    }
+    return FALSE;
+}
+
+/* Ctrl+W closes the window and Ctrl+Q quits, as everywhere. The page has every key first: where it takes one, this is not
+   called */
 static gboolean lede_on_key(GtkWidget *window, GdkEventKey *key, gpointer data) {
+    if (g_record.taken && key->hardware_keycode == g_record.key) return FALSE;
     if ((key->state & G.gtk_accelerator_get_default_mod_mask()) != GDK_CONTROL_MASK) return FALSE;
     switch (lede_letter(key)) {
         case 'w': return lede_on_close(window, NULL, data);
@@ -677,6 +703,7 @@ static gboolean lede_on_key(GtkWidget *window, GdkEventKey *key, gpointer data) 
 
 static gboolean lede_set_icon(gpointer data) {
     (void)data;
+    if (g_screen_gone) return G_SOURCE_REMOVE; /* larger than Xlib's buffer, which nothing empties any more: it would wait for ever */
     GList *icons = NULL;
     for (int i = 0; i < 2; i++) {
         size_t len = 0;
@@ -981,6 +1008,8 @@ int32_t lede_linux_open_studio(void *queues, const char *ui_dir, int32_t width, 
         LEDE_ON(window, "delete-event", lede_on_close);
         LEDE_ON(window, "window-state-event", lede_on_state);
         LEDE_ON(window, "configure-event", lede_on_configure);
+        LEDE_ON(window, "key-press-event", lede_on_any_key);
+        LEDE_ON(window, "key-release-event", lede_on_any_key);
         G.g_signal_connect_data(window, "key-press-event", G_CALLBACK(lede_on_key), NULL, NULL, G_CONNECT_AFTER);
         LEDE_ON(window, "notify::scale-factor", lede_on_screen);
         LEDE_ON(G.gdk_screen_get_default(), "monitors-changed", lede_on_screen);

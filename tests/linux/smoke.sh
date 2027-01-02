@@ -185,6 +185,27 @@ check "without an error" test "$rc" = 0
 check "and leaves only the icons in the runtime folder" test "$(ls -d "$XDG_RUNTIME_DIR"/bloodhush*)" = "$XDG_RUNTIME_DIR/bloodhush-tray"
 check "no browser was asked at any time" test ! -e "$dir/browser" || cat "$dir/browser"
 
+# ---- a shortcut is recorded: under X11 the app hears a key before its window does, and the window must leave it alone ----
+ui=$(dirname "$(realpath "$app")"); [ -d "$ui/ui" ] && ui=$ui/ui || ui=$ui/../ui # installed, or built here
+cp -r "$ui" "$dir/ui"
+cat >> "$dir/ui/js/studio-boot.js" <<'JS'
+import { store } from "./store.js";
+setTimeout(() => store.update((s) => { s.activeRoute = "shortcuts"; }), 600);
+setInterval(() => document.querySelector('[data-role="capture-btn"][aria-pressed="false"]')?.click(), 300);
+JS
+python3 - "$data/settings.json" <<'PY' # the guide of the first start would have the keys
+import json, sys
+s = json.load(open(sys.argv[1])); s["onboardingCompleted"] = True; json.dump(s, open(sys.argv[1], "w"))
+PY
+"$app" --ui-dir "$dir/ui" >> "$dir/log" 2>&1 & pid=$!
+within 20 window; sleep 2
+recorded() { grep -q "\"KeyW\"" "$data/settings.json"; }
+xdotool windowfocus --sync "$wid"
+for _ in $(seq 8); do xdotool keydown ctrl keydown w sleep .03 keyup w keyup ctrl; sleep .7; done # short, as real ones; without the care it went wrong every second time
+check "a shortcut with Ctrl+W can be recorded" within 3 recorded
+check "and does not close the window" window
+"$app" --quit > /dev/null; within 10 gone; wait "$pid"
+
 # ---- a start by the log-in, when GNOME Shell is still on its way: the window must not be drawn as for a desktop without shadows
 Xvfb -displayfd 4 -screen 0 1280x900x24 -nolisten tcp 4> "$dir/display2" 2>/dev/null & helpers+=($!)
 within 10 test -s "$dir/display2"
@@ -195,6 +216,17 @@ within 10 test -s "$dir/display2"
   framed() { window && xprop -id "$wid" _GTK_FRAME_EXTENTS | grep -q "= [1-9]"; }
   check "a window made while GNOME Shell starts gets its shadow and round corners" within 10 framed || xprop -id "${wid:-0}" _GTK_FRAME_EXTENTS
   "$app" --quit > /dev/null; within 10 gone; kill "$shell"
+  exit "$failed"
+) || failed=1
+
+# ---- the screen goes away as soon as the window is there: its icon is larger than what Xlib still takes ----
+Xvfb -displayfd 6 -screen 0 1280x900x24 -nolisten tcp 6> "$dir/display3" 2>/dev/null & screen=$!
+within 10 test -s "$dir/display3"
+(
+  DISPLAY=":$(cat "$dir/display3")"; export DISPLAY
+  "$app" >> "$dir/log" 2>&1 & pid=$!
+  until window; do sleep .01; done; kill -9 "$screen"
+  check "a screen that goes at the start does not leave the app running" within 10 gone || { kill -9 "$pid"; wait "$pid"; }
   exit "$failed"
 ) || failed=1
 
