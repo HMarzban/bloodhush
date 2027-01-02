@@ -48,9 +48,15 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Chan
 - macOS: clicks beside the floating display reach the app below, also around Dynamic Notch.
 - The message that a language is ready no longer covers the buttons of the guide.
 
+### Known issues
+
+- Auto-Detect often takes about a second of English for Russian or Ukrainian: 40 % of 40 short phrases in our measurement, "New line" among them. 1.1.1 does the same. With the language chosen, "New line" was right 6 of 6 times.
+- Safari on macOS 27 may type a text letter by letter when the same text went in just before and the page emptied its field at once. Return does not arrive then. Safari takes that for a page that blocks pasting. It does the same when you press Cmd+V yourself.
+
 ### For developers
 
-- CI answers a push in parallel jobs, and every branch is tested at each push. Thirty dictations and speech on emulated old processors run on `main`, on pull requests and for a release. The speech there is now also read, not only waited for. Rules for tests in `tests/README.md`, drivers for clean guests in `tests/lab/`.
+- CI answers a push to any branch in about 4 minutes, and runs everything in about 5. Before, every run took 12.7. Thirty dictations and speech on emulated old processors run on `main`, on pull requests and for a release. The speech there is now also read, not only waited for.
+- Rules for tests, and how each was seen failing: `tests/README.md`. `tests/lab/` has drivers for clean guests. Those for macOS and Windows have been run from there, those for Linux not yet.
 
 ## [1.1.1] - 2027-01-02
 

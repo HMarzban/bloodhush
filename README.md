@@ -198,7 +198,7 @@ The [changelog](CHANGELOG.md#known-issues) lists the known issues of each versio
 
 Report bugs and ask questions in the [issues](https://github.com/HMarzban/bloodhush/issues). The output of [`--doctor`](docs/command-line.md#diagnostics) helps with a bug report and contains no personal data.
 
-To change the code, start with [`AGENTS.md`](AGENTS.md): it has the rules, the commands and the map of the code. To test a change, run `make stage`, then `make check lint test test-asan`. These targets cover the Rust and Blood tests that CI runs on macOS.
+To change the code, start with [`AGENTS.md`](AGENTS.md): it has the rules, the commands and the map of the code. To test a change, run `make stage`, then `make check lint test test-asan`. These targets cover the Rust and Blood tests that CI runs on macOS. The rules for a new test are in [`tests/README.md`](tests/README.md).
 
 ## Licence and credits
 

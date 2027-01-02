@@ -16,6 +16,9 @@ For people and AI agents who continue the work. What each version contains is in
 | 2 January 2027 | 1.2.0, **in work, not released**: the text follows the language of the speaker | A word error rate of 34.5 % in mixed speech fell to 11.4 %. TinyDictate had shown that the same engine can do it |
 | 2 January 2027 | 1.2.0, **in work, not released**: recordings are written in parts, several at once, each in its own language | 22 minutes took 16.8 s and take 2.8 s, with less work for the processor: one pass spread over several cores had lost much of it to waiting |
 | 2 January 2027 | 1.2.0, **in work, not released**: a receipt for every text and for the app | The app package had never said what it may use, so the compiler would have let it open a connection. Nobody noticed until a page was to say that none of the parts can |
+| 2 January 2027 | 1.2.0, **in work, not released**: the known faults of 1.1.1 repaired, then tried in guests. Commit & Return now presses Return, and two quick dictations both arrive | The app in front reads the clipboard later than the keys reach it. Two testers had passed Commit & Return: they took a new line for "sent" |
+| 2 January 2027 | 1.2.0, **in work, not released**: the floating display on the Mac no longer grows, 34 MB after 60 dictations instead of 101 | An inherited CSS value, set 20 times a second, made WebKit keep a style for every element below. Our first guess, the messages to the page, was wrong, and a measurement showed it |
+| 2 January 2027 | CI in parallel jobs: 4 to 5 minutes instead of 12.7. Rules for tests, and the testers' drivers, are in the repository | A strange time is a finding. Speech took 170 s on an emulated processor: short recordings had lost all threads but one, and all our measurements had been long ones |
 
 ## Decisions that still hold
 
@@ -31,7 +34,7 @@ For people and AI agents who continue the work. What each version contains is in
 - **Text that cannot be pasted is not lost.** It is in History or on the clipboard, and the app says so.
 - **Our changes to TinyASR stay when it is upgraded.** [`NOTICE`](../NOTICE) names the files. An upgrade counts only after the same recordings went through the old and the new engine: short phrases, sentences cut in the middle, ordinary speech in several languages, processor time and memory.
 - **The app plays its sounds itself** on the Mac and on Linux, on a thread of its own. Only Windows lets the page do it.
-- **Cancel and Commit & Return** take only Esc, Enter and function keys: the app in front gets the key too, so it must not write anything there.
+- **Cancel and Commit & Return** take only Esc, Enter and function keys. While somebody speaks they are kept from the app in front on Windows, on X11, and on a Mac with Accessibility for all apps. Everywhere else that app gets them too, so they must not write anything there.
 - **The compiler is checked** against `scripts/blood.sha256`, and build steps are fixed to a commit.
 - **At most four threads for a dictation** by default. More gain nothing and cost processor time.
 
@@ -48,10 +51,14 @@ For people and AI agents who continue the work. What each version contains is in
 - **Threads for recordings in the "utility" class of macOS,** so that they step back by themselves: it took 15.5 s instead of 3.6 s. They hold still during a dictation instead.
 - **Parts of 60 or 90 s:** not more accurate than 30 s, and the last threads work alone for longer.
 - **Asking the system for freed memory** (`malloc_zone_pressure_relief`): it gives back nothing. Blocks from 64 KiB up have their own pages instead.
+- **Staying with the language spoken before** when a short phrase is unsure: fewer mistakes while nothing changes (29 to 6 %), far more after a change (33 to 85 %). Weighting it 2 to 20 times only moved the mistakes as well.
+- **Telling the second key listener on the Mac about a key beforehand,** against an Escape that reached the app in front twice: in 1,600 keys that listener always had the key first, so there was nothing to repair.
 - **One beam instead of four:** 5 to 20 % faster, with more wrong words.
 
 ## How it is tested
 
-- **On every change:** tests in Blood and Rust, and the packages are installed, opened and used on Linux and Windows by CI. On Linux also 30 dictations in a row, for memory and the floating display.
+- **On every push, on every branch:** tests in Blood and Rust, and the packages are installed, opened and used on Linux and Windows by CI.
+- **On `main`, on pull requests and for a release, also:** 30 dictations in a row on Linux, for memory and the floating display, and speech on emulated old processors.
+- **Not by CI:** whether a pasted text arrives in another app. Only the guests show that, with the drivers in [`tests/lab`](../tests/lab/README.md). The rules for a check are in [`tests/README.md`](../tests/README.md).
 - **Before a release:** people's paths by hand in virtual machines: macOS 15.7 and 27.3, Ubuntu 24.04 with Wayland and X11, Windows 11. KDE Plasma 5.27 and Xfce 4.18 for 1.1.0.
 - **Never yet:** a physical Linux or Windows computer, Windows 10, Plasma 6, several monitors, real or Bluetooth microphones in a planned test. [Reports](https://github.com/HMarzban/bloodhush/issues) help.

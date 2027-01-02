@@ -82,7 +82,7 @@ make ui-server    # 127.0.0.1 HTTP 200 /rpc + SSE /events UI server (PORT=0)
 ./out/bloodhush --transcribe sample.wav --lang en --beam 4 --context "TinyASR Blood" --format srt
 ```
 
-**Read [`tests/README.md`](tests/README.md) before you add or trust a check. Drivers for clean guests are in `tests/lab/`: use them, do not write new ones.**
+**Read [`tests/README.md`](tests/README.md) before you add or trust a check. Drivers for clean guests are in `tests/lab/`: use those.**
 
 For UI/website edits, always verify balanced CSS braces, LF line endings (no CRLF), zero structural emojis, and live headless Chrome CDP checks (0 console/page/network errors across Dark, Light, Blood, Cyberpunk, RTL, desktop 1440px, and mobile 390px) plus real click-through assertions on every interactive control.
 
@@ -151,9 +151,9 @@ For UI/website edits, always verify balanced CSS braces, LF line endings (no CRL
 Builds are signed ad hoc and not notarized. Commit with a GitHub noreply address.
 
 **Open:**
-- Languages: a dictation follows them by `core_models/src/follow.blood`, a recording by `split.blood`. Measure a change there on recordings in two languages, and on one-language ones for needless turns: with `tools/speak`, and with `--transcribe --lang auto`.
+- Languages: a dictation follows them by `core_models/src/follow.blood`, a recording by `split.blood`. Measure a change on recordings in two languages and in one, with `tools/speak` and `--transcribe --lang auto`.
 - Keys while somebody speaks (`core_shortcuts.keys_to_keep`, `lede_shim_keys_keep`) and the order of pastes (`paste_waiting`): a change needs tries in a guest on all three systems, held and tapped.
-- Linux and Windows: never on a physical computer, with a real microphone, graphics card or several monitors. Recordings are WAV only. Windows files are not signed.
+- Linux and Windows: never on a physical computer, with a real microphone, graphics card or several monitors. WAV only. Windows files are not signed.
 - Linux: after `apt remove` GNOME keeps the key. At 1.25x on Wayland the app is a little soft (XWayland).
 - Floating display: a banner or a menu that opens during a dictation still changes the size of the window. On Linux and Windows the window of Dynamic Notch stays large for 0.6 s.
 - Auto-Detect is weak on about a second of speech: 40 % of short English phrases pass for Russian or Ukrainian ("New line" too; also in 1.1.1). To stay with the language before only moves the mistake to the first words after a change.
