@@ -164,3 +164,13 @@ test "a dictation of an hour keeps only the last seconds of sound" {
         assert f.pcm.len() <= 80u64 * FOLLOW_CHUNK
     }
 }
+
+test "what was heard names the likeliest, and how likely the language of now is" {
+    let h = HeardLanguage.new(20_000u64, ["en", "ru", "uk"], [0.1f32, 0.5f32, 0.3f32], 0.7f32, "be", 0.6f32)
+    assert h.voiced == 20_000u64
+    assert h.lang == .Some("ru")
+    assert h.prob == 0.5f32
+    assert h.current_prob == 0.7f32
+    assert h.any_lang == .Some("be")
+    assert HeardLanguage.new(0u64, ["en"], [0.0f32], 0.0f32, "", 0.0f32).lang is .None
+}

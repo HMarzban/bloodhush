@@ -1,0 +1,29 @@
+namespace core_models
+
+priv fn heard_as(chances: Vec<(str, f32)>) -> HeardLanguage {
+    let langs: Vec<str> = []
+    let probs: Vec<f32> = []
+    for (l, p) in chances {
+        langs.push(l.clone())
+        probs.push(p)
+    }
+    HeardLanguage.new(16_000u64, langs, probs.view_of(), 0.0f32, "", 0.0f32)
+}
+
+priv fn read(lang: str, score: f32) -> LanguageReading { LanguageReading { lang: lang.clone(), score } }
+
+test "only languages that may have been spoken are read, the likeliest first" {
+    assert heard_as([("en", 0.2f32), ("ru", 0.01f32), ("uk", 0.4f32)]).likely() == ["uk", "en"]
+    assert heard_as([("en", 0.1f32), ("es", 0.2f32), ("it", 0.15f32), ("pt", 0.12f32), ("de", 0.11f32)]).likely() == ["es", "it", "pt", "de"]
+    assert heard_as([("uz-Latn", 0.3f32), ("uz-Cyrl", 0.3f32), ("en", 0.2f32)]).likely() == ["uz-Latn", "en"]
+    assert heard_as([]).likely().len() == 0u64
+}
+
+test "the text decides when the sound does not, and a small difference in the text does not" {
+    let h = heard_as([("en", 0.2f32), ("ru", 0.05f32), ("uk", 0.4f32)])
+    assert h.decide([read("uk", -5.0f32), read("en", -1.0f32), read("ru", -3.0f32)]) == .Some(LanguageChance { lang: "en", prob: 0.2f32 })
+    assert h.decide([read("uk", -1.2f32), read("en", -1.0f32)]) == .Some(LanguageChance { lang: "uk", prob: 0.4f32 })
+    // No text in any of them: the sound decides
+    assert h.decide([read("en", -500.0f32), read("uk", -1000.0f32)]) == .Some(LanguageChance { lang: "uk", prob: 0.4f32 })
+    assert h.decide([]) is .None
+}

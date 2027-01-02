@@ -2235,7 +2235,7 @@ impl Model {
         lang: usize,
         beam: usize,
         ctx: Option<&crate::context::ContextGraph>,
-    ) -> Vec<Token> {
+    ) -> Vec<Hyp> {
         let ep = self.joiner.enc.apply(enc, t);
         let mut ihc = IhCache::default();
         let (out, ids) = &self.joiner.out[lang];
@@ -2368,7 +2368,7 @@ impl Model {
                 h.logp += cg.finalize(h.ctx);
             }
         }
-        Model::best(&done)
+        done
     }
 
     fn start_beam(&self, lang: usize) -> Vec<Hyp> {
@@ -2432,6 +2432,21 @@ impl Model {
         }
     }
 
+    /// The log-probability of the likeliest text for `audio` in `lang`, among texts that are not empty. None: the audio
+    /// is too short, or the beam kept no text at all.
+    pub fn likelihood(&self, audio: &[f32], lang: usize, beam: usize) -> Option<f32> {
+        let (enc, te) = self.encode_audio(audio, lang)?;
+        let hyps = crate::par::serial(|| match &self.dur {
+            Some(dur) => self.beam_tdt(dur, &enc, te, lang, beam, None),
+            None => {
+                let mut hyps = self.start_beam(lang);
+                self.beam_rnnt(&enc, te, lang, &mut hyps, 0, beam, None);
+                hyps
+            }
+        });
+        hyps.iter().filter(|h| !h.toks.is_empty()).map(|h| h.logp).max_by(f32::total_cmp)
+    }
+
     /// The full-context encoder output of `audio` (frames at 25 Hz x 512, their count); None if it is too short.
     pub fn encode_audio(&self, audio: &[f32], lang: usize) -> Option<(Vec<f32>, usize)> {
         let t = Fbank::num_frames(audio.len());
@@ -2447,7 +2462,7 @@ impl Model {
         let search = || {
             if beam > 1 {
                 if let Some(dur) = &self.dur {
-                    let best = self.beam_tdt(dur, enc, te, lang, beam, ctx);
+                    let best = Model::best(&self.beam_tdt(dur, enc, te, lang, beam, ctx));
                     // The beam compares whole texts. On a short or cut-off clip the words are spread over many
                     // spellings, each less likely than writing nothing, so its best can be empty where most of the
                     // probability is on words. Greedy is cheap next to the beam: its text stays if the beam lost most.

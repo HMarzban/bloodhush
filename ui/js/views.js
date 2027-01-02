@@ -8,7 +8,7 @@ import { icon } from "./icons.js";
 import { BRAND } from "./brand.js";
 import {
   escapeHtml, renderLanguagePicker, wireLanguagePickers, renderAsrControls, wireAsrControls,
-  renderWordChips, wireWordChips, lidPill, liveParts, liveText, addLidPack, clearLiveText, setDictationLanguage,
+  renderWordChips, wireWordChips, lidPill, liveParts, liveText, addLidLanguage, renderLanguagesToDetect, clearLiveText, setDictationLanguage,
   rangeField, syncRange, copyText,
 } from "./asr-controls.js";
 import {
@@ -1168,7 +1168,7 @@ function renderLanguageNotice(state, localUi) {
     button = isBusyStatus(pack.status) ? "" : `<button type="button" class="btn btn-sm" data-lang-install="${escapeHtml(sug.packId)}">Install ${name}</button>`;
   } else if (pack && !speaking) {
     text = `Sounds like ${name}, which is not in Languages to Detect.`;
-    button = `<button type="button" class="btn btn-sm" data-lang-add="${escapeHtml(sug.packId)}">Add ${name}</button>`;
+    button = `<button type="button" class="btn btn-sm" data-lang-add="${escapeHtml(sug.lang)}">Add ${name}</button>`;
   } else if (d.phase === "committed" && d.finalText && d.activeLangSetting === "auto" && state.asr.enableTinylid && models.core.tinyLid === "available") {
     text = `Language detection is not installed. This is written as ${escapeHtml(nameOfLang(d.detectedLang || "en"))}.`;
     button = `<button type="button" class="btn btn-sm" data-action="install-language-detection">Install</button>`;
@@ -1672,9 +1672,10 @@ function renderLanguagesView(state, localUi) {
   });
 
   return `
+    ${renderLanguagesToDetect(state, { query: localUi.langQuery, open: localUi.langOpen === "models" })}
+
     <div class="languages-toolbar">
       <input type="search" class="input" id="model-search" placeholder="Search languages" value="${escapeHtml(localUi.modelQuery)}" aria-label="Search languages" />
-      ${renderLanguagePicker(state, { scope: "models", query: localUi.langQuery, open: localUi.langOpen === "models", value: state.dictation.activeLangSetting || "auto" })}
       <span class="text-xs mono muted ltr-isolate" title="Disk usage">${formatBytes(state.models.totalDiskBytes)}</span>
     </div>
 
@@ -2533,7 +2534,7 @@ function wireViewEvents(root, state, localUi, cleanups) {
     closeLanguageNotice();
   });
   root.querySelector("[data-lang-add]")?.addEventListener("click", (ev) => {
-    addLidPack(ev.currentTarget.dataset.langAdd);
+    addLidLanguage(ev.currentTarget.dataset.langAdd);
     closeLanguageNotice();
   });
   root.querySelector('[data-action="install-language-detection"]')?.addEventListener("click", downloadMissingCore);

@@ -1,0 +1,54 @@
+/// A second or so of speech often does not tell its language by the sound alone. Then the recognizer is asked too: it finds
+/// a likely text in the language that was spoken, and hardly one in another. Only the rule is here; it asks nobody.
+namespace core_models
+
+/// Languages to try, the likeliest first, and how likely one must be beside the likeliest to be worth it
+const MOST_READ: u64 = 4u64
+const WORTH_READING: f32 = 0.05f32
+/// What the recognizer says counts more than the sound. Between 1 and 2 the results are nearly the same.
+const READING_WEIGHT: f32 = 1.5f32
+/// Stands for "no text at all"
+const LEAST_READING: f32 = -30.0f32
+
+/// How well the sound reads in a language: the log-probability of its likeliest text.
+@derive(Eq, Show)
+pub struct LanguageReading {
+    pub lang: str
+    pub score: f32
+}
+
+/// The languages that may have been spoken, the likeliest first.
+pub fn HeardLanguage.likely(heard: HeardLanguage) -> Vec<str> {
+    let out: Vec<str> = []
+    let last = 2.0f32
+    for _ in 0u64..MOST_READ {
+        let next: Option<LanguageChance> = .None
+        // Spellings of one language ("uz-Latn", "uz-Cyrl") are equally likely: the first one stands for all
+        for c in heard.chances {
+            let best = if next is .Some(n) { n.prob } else { 0.0f32 }
+            if c.prob < last && c.prob > best { next = .Some(c.clone()) }
+        }
+        let .Some(n) = next else { break }
+        if n.prob < WORTH_READING * heard.prob { break }
+        last = n.prob
+        out.push(n.lang)
+    }
+    out
+}
+
+/// The language that fits both the sound and the text best, of those that were read.
+pub fn HeardLanguage.decide(heard: HeardLanguage, readings: [LanguageReading]) -> Option<LanguageChance> {
+    let found: Option<LanguageChance> = .None
+    let best = 0.0f32
+    for r in readings {
+        for c in heard.chances {
+            if c.lang != r.lang || c.prob <= 0.0f32 { continue }
+            let sum = std.f32.ln(c.prob) + READING_WEIGHT * std.num.max(r.score, LEAST_READING)
+            if found is .None || sum > best {
+                best = sum
+                found = .Some(c.clone())
+            }
+        }
+    }
+    found
+}

@@ -616,6 +616,12 @@ impl Model {
         pick(&self.langs, &self.sisters, probs, candidates)
     }
 
+    /// How likely each of `candidates` is among them, in their order: [`Self::restrict`] for codes as [`Self::pick`]
+    /// takes them. 0 for a code this model does not know. Variants of one language sound the same and get the same.
+    pub fn chances(&self, probs: &[f32], candidates: &[&str]) -> Vec<f32> {
+        chances(&self.langs, &self.sisters, probs, candidates)
+    }
+
     /// Whisper log-mel: (frames x n_mels), frames = audio.len() / HOP.
     fn log_mel(&self, audio: &[f32]) -> Vec<f32> {
         let frames = audio.len() / HOP;
@@ -1082,6 +1088,13 @@ fn pick(langs: &[String], sisters: &[Vec<usize>], probs: &[f32], candidates: &[&
     Some((code.into(), probs[best]))
 }
 
+/// See [`Model::chances`].
+fn chances(langs: &[String], sisters: &[Vec<usize>], probs: &[f32], candidates: &[&str]) -> Vec<f32> {
+    let probs = restrict_probs(langs, sisters, probs, candidates);
+    let of = |c: &str| langs.iter().zip(&probs).filter(|(l, _)| allows(c, l)).map(|(_, p)| *p).fold(0.0, f32::max);
+    candidates.iter().map(|c| of(c)).collect()
+}
+
 fn dot(a: &[f32], b: &[f32]) -> f32 {
     let k = a.len().min(b.len());
     let k8 = k / 8 * 8;
@@ -1141,6 +1154,18 @@ mod restrict_tests {
         let ku = [0.0, 0.0, 0.0, 0.0, 0.0, 0.7, 0.3, 0.0];
         assert_eq!(code(ku, &["ku"]).as_deref(), Some("ku-Sorani"));
         assert_eq!(code(ku, &["ku-Kurmanji", "ku-Sorani"]).as_deref(), Some("ku-Sorani"));
+    }
+
+    /// Asked about one at a time, each close language would get all that belongs to the others.
+    #[test]
+    fn chances_tell_close_languages_apart() {
+        let l = langs(&["en", "ru", "uk", "be", "uz", "other"]);
+        let s = resolve_sisters(&l, &vec![Vec::new(); 6]);
+        let p = [0.1, 0.2, 0.5, 0.1, 0.0, 0.1];
+        let c = chances(&l, &s, &p, &["en", "ru", "uk", "xx"]);
+        assert!((c[1] - 0.2).abs() < 1e-6 && (c[2] - 0.6).abs() < 1e-6 && c[0] > 0.0 && c[3] == 0.0, "{c:?}");
+        let c = chances(&l, &s, &[0.1, 0.0, 0.0, 0.0, 0.9, 0.0], &["uz-Latn", "uz-Cyrl", "en"]);
+        assert!(c[0] == c[1] && c[0] > c[2], "{c:?}");
     }
 
     fn langs(c: &[&str]) -> Vec<String> {

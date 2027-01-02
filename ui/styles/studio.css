@@ -474,10 +474,17 @@
   }
 
   /* --- Languages --- */
+  .languages-detect {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .languages-detect > .row-between { position: relative; }
+  .languages-detect .group-label { margin-block-end: 0; }
+  #lid-note { margin: 0; padding-inline: 4px; }
   .languages-toolbar {
-    position: relative;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
     gap: 12px;
   }
@@ -1192,10 +1199,10 @@
     text-overflow: ellipsis;
   }
 
-  /* The language panel hangs from the whole toolbar, so it can never leave the column */
-  :is(.dictate-toolbar, .languages-toolbar) .lang-picker { position: static; }
-  :is(.dictate-toolbar, .languages-toolbar) .lang-picker-panel { inline-size: min(520px, 100%); }
-  .languages-toolbar .lang-picker-panel { inset-inline: auto 0; }
+  /* The language panel hangs from the whole row, so it can never leave the column */
+  :is(.dictate-toolbar, .languages-detect) .lang-picker { position: static; }
+  :is(.dictate-toolbar, .languages-detect) .lang-picker-panel { inline-size: min(520px, 100%); }
+  .languages-detect .lang-picker-panel { inset-inline: auto 0; }
 }
 
 /* --- The dock fills the fixed stage, so its profile popover floats over it instead of stacking below.

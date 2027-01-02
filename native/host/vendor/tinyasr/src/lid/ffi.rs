@@ -299,6 +299,29 @@ pub unsafe extern "C" fn tinylid_pick(
     1
 }
 
+/// `Model::chances` for the probabilities of `tinylid_predict`: `out` gets one value for each of the comma-separated
+/// `candidates`, in their order. Returns their number, or -1 for bad arguments or more than `out_len`.
+///
+/// # Safety
+/// `h` from `tinylid_load`; `probs` has `tinylid_num_languages(h)` values; `candidates` is NUL-terminated; `out` has
+/// room for `out_len` values.
+#[cfg(feature = "std")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tinylid_chances(h: *const Handle, probs: *const f32, candidates: *const core::ffi::c_char, out: *mut f32, out_len: usize) -> i32 {
+    let Some(h) = (unsafe { h.as_ref() }) else { return -1 };
+    if probs.is_null() || candidates.is_null() || out.is_null() {
+        return -1;
+    }
+    let probs = unsafe { core::slice::from_raw_parts(probs, h.names.len()) };
+    let Ok(list) = unsafe { core::ffi::CStr::from_ptr(candidates) }.to_str() else { return -1 };
+    let list: Vec<&str> = list.split(',').map(str::trim).filter(|c| !c.is_empty()).collect();
+    if list.len() > out_len {
+        return -1;
+    }
+    unsafe { core::slice::from_raw_parts_mut(out, list.len()) }.copy_from_slice(&h.model.chances(probs, &list));
+    list.len() as i32
+}
+
 /// Whisper log-mel (80 x 3000, channel-major) of the first 30 s, for running Ear-style models.
 /// Rejects models with `n_mels != 80` to prevent fixed-buffer overflow (#118).
 #[unsafe(no_mangle)]

@@ -4,13 +4,13 @@
  * Pure HTML-string renderers + delegated wiring, shared by Studio (views.js) and the HUD (presets.js):
  *   - range slider, searchable language picker, collapsed word timestamps, detected-language pill
  *   - engine settings (AsrConfig via asr.setConfig), shown inside Languages > Advanced
- * Explanations belong in `title` tooltips, never in visible copy.
+ * Explanations belong in `title` tooltips, never in visible copy. What a control does now is no explanation.
  */
 
 import { icon } from "./icons.js";
 import { store, escapeHtml, resolveAccent, resolveCustomHudAccent, STUDIO_HUE_SL } from "./store.js";
 import { rpc, mutate, failText } from "./ipc.js";
-import { langMark, langName, langNames, langsOf } from "./language-parts.js";
+import { langMark, langName, langNames, langsOf, nameOfLang } from "./language-parts.js";
 
 export { escapeHtml };
 
@@ -325,8 +325,6 @@ function asrSwitch(id, checked, label, title, disabled = false) {
 
 export function renderAsrControls(state) {
   const a = state.asr;
-  const packs = state.models.packs.filter((p) => p.status === "installed" && !p.legacy);
-  const cand = new Set(a.lidCandidates || []);
   const loaded = state.models.loadedInfo || [];
   const vadReady = state.models.core?.sileroVad === "installed";
 
@@ -353,18 +351,6 @@ export function renderAsrControls(state) {
           <span class="badge ${vadReady ? "badge-success" : "badge-warning"}">${vadReady ? "Ready" : "Missing"}</span>
         </div>
       </div>
-
-      ${packs.length ? `
-        <div>
-          <h3 class="group-label ui-prose" title="Limits detection to these languages. With none selected, every installed language counts. Fewer languages mean fewer mistakes.">Languages to Detect</h3>
-          <div class="region-pills">
-            ${packs.map((p) => `
-              <button type="button" aria-pressed="${p.languages.some((l) => cand.has(l))}" data-lid-pack="${escapeHtml(p.id)}" ${a.enableTinylid ? "" : "disabled"} title="${escapeHtml(p.languages.join(", "))}">${escapeHtml(p.nameEn.split(/[,(]/)[0].trim())}</button>
-            `).join("")}
-            ${cand.size ? `<button type="button" data-lid-clear>Clear</button>` : ""}
-          </div>
-        </div>
-      ` : ""}
 
       ${rangeField({
         id: "asr-ctx-score", label: "Context Bias", value: a.contextScore, min: 0, max: 3, step: 0.05,
@@ -421,11 +407,60 @@ function pushAsr(patch) {
   rpc("asr.setConfig", { ...store.getState().asr }).catch(() => {});
 }
 
-/** From now on the languages of this pack may be detected too. */
-export function addLidPack(packId) {
-  const s = store.getState();
-  const pack = s.models.packs.find((p) => p.id === packId);
-  if (pack) pushAsr({ lidCandidates: [...new Set([...(s.asr.lidCandidates || []), ...pack.languages])] });
+/** From now on this language may be detected too. */
+export function addLidLanguage(code) {
+  pushAsr({ lidCandidates: [...new Set([...store.getState().asr.lidCandidates, code])] });
+}
+
+/**
+ * The installed languages that can be told apart, by name. "Arabic" stands for its dialects and "Serbian" for both its
+ * scripts; where only variants exist (Chinese, Kurdish), each has its own button and its full name.
+ */
+function detectableLanguages(state) {
+  const installed = new Set(state.models.packs.filter((p) => p.status === "installed").map((p) => p.id));
+  const base = (o) => o.code.split(/[-_]/)[0];
+  const plain = new Set(state.languageOptions.filter((o) => !o.isVariant).map(base));
+  const folded = new Set(state.languageOptions.filter((o) => o.isVariant).map(base));
+  return state.languageOptions
+    .filter((o) => installed.has(o.packId) && !(o.isVariant && plain.has(base(o))))
+    .map((o) => ({ code: o.code, name: !o.isVariant && folded.has(o.code) ? langName(o).replace(/\s*\(.*\)$/, "") : langName(o) }))
+    .sort((a, b) => a.name.localeCompare(b.name, "en"));
+}
+
+/** What the row of buttons means now. All of them off would otherwise look like "nothing is detected". */
+function detectNote(state, langs, chosen) {
+  const fixed = state.dictation.activeLangSetting || "auto";
+  if (fixed !== "auto") return `Auto-Detect is off: ${nameOfLang(fixed)} is written.`;
+  if (!state.asr.enableTinylid) return "Detection is turned off under Advanced, Engine.";
+  if (state.models.core.tinyLid !== "installed") return "The model that detects languages is not installed. It is under Advanced, Core Engines.";
+  if (langs.length < 2) return langs.length ? `Only ${langs[0].name} is installed.` : "No language is installed yet.";
+  return chosen ? "Only the chosen languages are detected." : "None chosen: all of them are detected. Choose the ones you speak for fewer mistakes.";
+}
+
+/** Which languages Auto-Detect looks for. One model often writes several, and few people speak all of them. */
+export function renderLanguagesToDetect(state, { query, open }) {
+  const langs = detectableLanguages(state);
+  // A chosen language whose model was deleted does not count (lid_candidates_csv)
+  const chosen = new Set(state.asr.lidCandidates.filter((c) => langs.some((l) => l.code === c)));
+  const setting = state.dictation.activeLangSetting || "auto";
+  const off = setting !== "auto" || !state.asr.enableTinylid || state.models.core.tinyLid !== "installed";
+  return `
+    <section class="languages-detect">
+      <div class="row-between">
+        <h2 class="group-label ui-prose" id="lid-langs">Languages to Detect</h2>
+        <div class="row">
+          ${chosen.size && !off ? `<button type="button" class="btn btn-sm btn-ghost" data-lid-clear>Clear</button>` : ""}
+          ${renderLanguagePicker(state, { scope: "models", query, open, value: setting })}
+        </div>
+      </div>
+      ${langs.length > 1 ? `
+        <div class="region-pills" role="group" aria-labelledby="lid-langs" aria-describedby="lid-note">
+          ${langs.map((l) => `<button type="button" aria-pressed="${chosen.has(l.code)}" data-lid-lang="${escapeHtml(l.code)}"${off ? " disabled" : ""}>${escapeHtml(l.name)}</button>`).join("")}
+        </div>
+      ` : ""}
+      <p class="text-xs muted ui-prose" id="lid-note">${escapeHtml(detectNote(state, langs, chosen.size))}</p>
+    </section>
+  `;
 }
 
 export function wireAsrControls(root) {
@@ -446,18 +481,21 @@ export function wireAsrControls(root) {
   root.querySelector("[data-asr-text]")?.addEventListener("change", (ev) => {
     pushAsr({ contextDescription: ev.target.value });
   });
-  root.querySelectorAll("[data-lid-pack]").forEach((btn) => {
+  root.querySelectorAll("[data-lid-lang]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const s = store.getState();
-      const pack = s.models.packs.find((p) => p.id === btn.dataset.lidPack);
-      if (!pack) return;
-      const cur = new Set(s.asr.lidCandidates || []);
-      const on = pack.languages.some((l) => cur.has(l));
-      for (const l of pack.languages) { if (on) cur.delete(l); else cur.add(l); }
-      pushAsr({ lidCandidates: [...cur] });
+      const code = btn.dataset.lidLang;
+      const chosen = new Set(s.asr.lidCandidates);
+      if (!chosen.delete(code)) chosen.add(code);
+      // Only what is shown: a code from before that nobody sees could not be taken back
+      pushAsr({ lidCandidates: detectableLanguages(s).map((o) => o.code).filter((c) => chosen.has(c)) });
     });
   });
-  root.querySelector("[data-lid-clear]")?.addEventListener("click", () => pushAsr({ lidCandidates: [] }));
+  root.querySelector("[data-lid-clear]")?.addEventListener("click", () => {
+    pushAsr({ lidCandidates: [] });
+    // The button is gone now, and the focus would go with it
+    document.querySelector("[data-lid-lang]")?.focus({ preventScroll: true });
+  });
   root.querySelector("[data-asr-reset]")?.addEventListener("click", () => pushAsr({ ...ASR_DEFAULTS, lidCandidates: [] }));
   root.querySelector("[data-asr-inspect]")?.addEventListener("click", async () => {
     try {

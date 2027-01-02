@@ -22,6 +22,9 @@ const SPOKEN_SHARE: f32 = 0.15f32
 pub const PART_LEVELS: u64 = 300u64
 /// What a change of language must be worth, in seconds of speech that is surely the other one
 const CHANGE_COST: f32 = 0.75f32
+/// The same between Russian and Ukrainian: now and then a few words of one sound like the other, mostly Russian ones like
+/// Ukrainian. More would lose the turns of two people who each speak their own. With Czech and Slovak it made nothing better.
+const CLOSE_CHANGE_COST: f32 = 1.5f32
 /// One stretch counts at most as much as so many seconds of speech
 const MOST_SECONDS: f32 = 4.0f32
 /// So many stretches may wait for their language; then the oldest gets the likeliest so far
@@ -273,15 +276,27 @@ priv fn settle(mut p: RecordingPlan) {
     if p.ended && p.open.len() == 0u64 { close_part(mut p) }
 }
 
+priv fn cost_of(p: RecordingPlan, from: str, to: str) -> f32 {
+    let close = (from == "ru" && to == "uk") || (from == "uk" && to == "ru")
+    if close { std.num.max(p.change_cost, CLOSE_CHANGE_COST) } else { p.change_cost }
+}
+
 /// One stretch further: for each language the best way that ends in it. A way changes its language only if that is worth it.
 priv fn walk(mut p: RecordingPlan) {
-    let best = best_language(p.scores)
-    let change = p.scores[best] - p.change_cost
+    let before = p.scores.clone()
     let i = p.walked
     for l in 0..p.langs.len() {
-        let stays = p.scores[l] >= change
-        p.open[i].back.push(if stays { l } else { best })
-        p.scores[l] = std.num.max(p.scores[l], change) + p.open[i].votes[l]
+        let from = l
+        let most = before[l]
+        for k in 0..p.langs.len() {
+            let score = before[k] - if k == l { 0.0f32 } else { cost_of(p, p.langs[k], p.langs[l]) }
+            if score > most {
+                most = score
+                from = k
+            }
+        }
+        p.open[i].back.push(from)
+        p.scores[l] = most + p.open[i].votes[l]
     }
     let top = p.scores[best_language(p.scores)]
     for l in 0..p.langs.len() { p.scores[l] -= top }

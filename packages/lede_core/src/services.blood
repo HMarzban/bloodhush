@@ -262,6 +262,9 @@ pub service AsrEngine {
     /// What is spoken in `pcm`: the likeliest of `candidates_csv`, and how likely `current` is. The model runs once, and
     /// not at all with less than `min_voiced` samples of speech.
     fn hear_language(pcm: [f32], min_voiced: u64, candidates_csv: str, current: str) -> core_models.HeardLanguage
+    /// How well a few seconds of sound read in `lang`: the log-probability of the likeliest text, far below 0 without one.
+    /// The model of `pack_id` must be loaded.
+    fn read_as(pack_id: str, lang: str, pcm: [f32]) -> f32
     fn session_start(cfg: AsrSessionConfig) -> u64 fails { AsrHostError }
     fn session_push(session_handle: u64, pcm: [f32]) -> AsrStepResult fails { AsrHostError }
     fn session_finish(session_handle: u64) -> AsrFinishResult fails { AsrHostError }
@@ -376,6 +379,8 @@ priv struct FakeAsrState {
     next_detected_lang: Option<(str, f32)>
     next_heard: Option<core_models.HeardLanguage>
     languages_asked: u64
+    readings: Vec<core_models.LanguageReading>
+    languages_read: Vec<str>
     voiced_samples_override: Option<u64>
     fail_load: Option<str>
     last_session_cfg: Option<AsrSessionConfig>
@@ -411,6 +416,8 @@ priv fn default_fake_asr_state() -> FakeAsrState {
         next_detected_lang: .Some(("en", 0.97f32))
         next_heard: .None
         languages_asked: 0u64
+        readings: []
+        languages_read: []
         voiced_samples_override: .None
         fail_load: .None
         last_session_cfg: .None
@@ -443,6 +450,9 @@ pub service FakeAsrCtrl {
     fn set_next_detected_lang(lang: Option<(str, f32)>)
     fn set_next_heard(res: Option<core_models.HeardLanguage>)
     fn languages_asked() -> u64
+    /// How well the sound reads in each language; -50 in those left out
+    fn set_readings(move readings: Vec<core_models.LanguageReading>)
+    fn languages_read() -> Vec<str>
     fn set_voiced_samples_override(samples: Option<u64>)
     fn set_fail_load(reason: Option<str>)
     fn loaded_packs() -> Vec<str>
@@ -517,6 +527,14 @@ pub layer AsrEngine.Fake: AsrEngine, FakeAsrCtrl {
 
     fn set_next_detected_lang(lang: Option<(str, f32)>) {
         state.with_mutex { mut st => st.next_detected_lang = lang.clone() }
+    }
+
+    fn set_readings(move readings: Vec<core_models.LanguageReading>) {
+        state.with_mutex { mut st => st.readings = move readings }
+    }
+
+    fn languages_read() -> Vec<str> {
+        state.with_mutex { mut st => st.languages_read.clone() }
     }
 
     fn set_next_heard(res: Option<core_models.HeardLanguage>) {
@@ -723,6 +741,14 @@ pub layer AsrEngine.Fake: AsrEngine, FakeAsrCtrl {
                 }
                 .None => core_models.HeardLanguage { voiced }
             }
+        }
+    }
+
+    fn read_as(_pack_id: str, lang: str, _pcm: [f32]) -> f32 {
+        state.with_mutex { mut st =>
+            st.languages_read.push(lang.clone())
+            for r in st.readings { if r.lang == lang { return r.score } }
+            -50.0f32
         }
     }
 

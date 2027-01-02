@@ -254,6 +254,8 @@ uint32_t          lede_asr_chunk_ms(const lede_asr_models *m);
 uint32_t          lede_asr_lang_count(const lede_asr_models *m);
 int32_t           lede_asr_lang(const lede_asr_models *m, uint32_t index,
                                 char *out, size_t out_len);
+/* How well a few seconds of sound read as lang: the log-probability of the likeliest text. -INFINITY without a text */
+float             lede_asr_likelihood(const lede_asr_models *m, const char *lang, const float *pcm, size_t n);
 void              lede_asr_free(lede_asr_models *m);
 
 lede_asr_session *lede_asr_session_new(const lede_asr_models *m, const char *lang,
@@ -356,11 +358,12 @@ int32_t           lede_lid_detect(const lede_lid_model *m, const float *pcm, siz
                                   const char *candidates, char *lang_out, size_t lang_len,
                                   float *p_out);
 /* All that the app asks about a stretch of sound, with one pass of the speech detector and one of the model. Returns the
- * number of speech samples; with fewer than min_voiced the model does not run. probs_out[3]: the likeliest of candidates
- * (comma-separated), then current, then the likeliest of all languages. */
+ * number of speech samples; with fewer than min_voiced the model does not run. probs_out: how likely each of candidates
+ * (comma-separated) is, in their order, then current asked about alone, so that what sounds like a close language counts
+ * for it too, then the likeliest of all languages, which any_out names. */
 int64_t           lede_lid_hear(const lede_lid_model *m, const float *pcm, size_t n, uint64_t min_voiced,
-                                const char *candidates, const char *current, char *lang_out, size_t lang_len,
-                                char *any_out, size_t any_len, float *probs_out, size_t probs_len);
+                                const char *candidates, const char *current, char *any_out, size_t any_len,
+                                float *probs_out, size_t probs_len);
 int32_t           lede_lid_restrict(const lede_lid_model *m, const float *probs, size_t probs_len,
                                     const char *langs, float *out, size_t out_len);
 int64_t           lede_lid_speech(const lede_lid_model *m, const float *audio, size_t n,

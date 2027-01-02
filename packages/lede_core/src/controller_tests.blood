@@ -296,6 +296,7 @@ test "AsrConfig: asr.setConfig persists beam/lowCpu/threads/TinyPAR/context and 
 test "Live Auto-LID: candidate restriction, p >= 0.70 decision, and buffered PCM replay into the new session" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
         seed_starter_pack()?
+        std.sys.Fs.write("/bloodhush-app-data/models/fa.tzf", std.bytes.of_str("TZF"))?
         std.sys.Fs.write("/bloodhush-app-data/models/tinylid.bin", std.bytes.of_str("LID"))?
         std.sys.Fs.write("/bloodhush-app-data/models/silero_vad.onnx", std.bytes.of_str("VAD"))?
         let ctrl = LedeController.init()?

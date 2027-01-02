@@ -285,6 +285,13 @@ impl Models {
         self.asr.langs.iter().map(|l| l.code.as_str()).collect()
     }
 
+    /// How well `audio` (a few seconds at most) reads as `lang`: the log-probability of its likeliest text. Of several
+    /// languages the one that is spoken mostly has the highest, also between models. None when there is no text.
+    pub fn likelihood(&self, audio: &[f32], lang: &str) -> Option<f32> {
+        let lang = self.one_lang(lang).ok()?;
+        self.with_threads(|| self.asr.likelihood(audio, lang, DEFAULT_BEAM))
+    }
+
     /// See [`one_lang`].
     fn one_lang(&self, lang: &str) -> Result<usize, String> {
         one_lang(&self.langs(), lang)

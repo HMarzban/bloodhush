@@ -182,6 +182,7 @@ unsafe extern "C" {
         lang_len: usize,
         p_out: *mut f32,
     ) -> i32;
+    fn tinylid_chances(m: *const TinylidModel, probs: *const f32, candidates: *const c_char, out: *mut f32, out_len: usize) -> i32;
     fn tinylid_restrict(
         m: *const TinylidModel,
         probs: *const f32,
@@ -465,6 +466,20 @@ pub unsafe extern "C" fn lede_asr_free(m: *mut LedeAsrModels) {
         let models = Box::from_raw(m);
         tinyasr_free(models.raw);
     }
+}
+
+/// How well a few seconds of sound read as `lang`: the log-probability of the likeliest text, at most 0. Of several languages
+/// the one that is spoken mostly has the highest, also between models. `-INFINITY` when there is no text, or for bad arguments.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_asr_likelihood(m: *const LedeAsrModels, lang: *const c_char, pcm: *const f32, n: usize) -> f32 {
+    let (Some(models), Some(lang)) = (m.as_ref(), crate::cstr_to_str(lang)) else { return f32::NEG_INFINITY };
+    if pcm.is_null() {
+        return f32::NEG_INFINITY;
+    }
+    models.hold();
+    let found = models.models().likelihood(std::slice::from_raw_parts(pcm, n), lang);
+    models.release();
+    found.unwrap_or(f32::NEG_INFINITY)
 }
 
 extern "C" fn host_monotonic_clock() -> f64 {
@@ -819,23 +834,27 @@ pub(crate) struct HeardEach {
     /// The likeliest language of all
     pub any: String,
     pub any_prob: f32,
+    /// How likely `current` is with nothing else to choose from: what sounds like a close language counts for it too
+    pub current_prob: f32,
 }
 
-pub(crate) unsafe fn lid_hear_each(m: *const TinylidModel, pcm: &[f32], langs: &[std::ffi::CString]) -> HeardEach {
-    let (voiced, probs) = lid_probabilities(m, pcm, 1);
-    let Some(probs) = probs else { return HeardEach { voiced, ..HeardEach::default() } };
-    let pick = |only: *const c_char| {
-        let (mut name, mut p) = ([0 as c_char; 32], 0.0f32);
-        tinylid_pick(m, probs.as_ptr(), only, name.as_mut_ptr(), name.len(), &mut p);
-        (CStr::from_ptr(name.as_ptr()).to_string_lossy().into_owned(), p)
-    };
-    let (any, any_prob) = pick(std::ptr::null());
-    HeardEach { voiced, probs: langs.iter().map(|l| pick(l.as_ptr()).1).collect(), any, any_prob }
+pub(crate) unsafe fn lid_hear_each(m: *const TinylidModel, pcm: &[f32], min_voiced: u64, langs: &CStr, current: &CStr) -> HeardEach {
+    let (voiced, all) = lid_probabilities(m, pcm, min_voiced);
+    let Some(all) = all else { return HeardEach { voiced, ..HeardEach::default() } };
+    let mut probs = vec![0.0f32; langs.to_bytes().split(|&b| b == b',').count()];
+    let n = tinylid_chances(m, all.as_ptr(), langs.as_ptr(), probs.as_mut_ptr(), probs.len());
+    probs.truncate(n.max(0) as usize);
+    let (mut any, mut any_prob) = ([0 as c_char; 32], 0.0f32);
+    tinylid_pick(m, all.as_ptr(), std::ptr::null(), any.as_mut_ptr(), any.len(), &mut any_prob);
+    let mut current_prob = 0.0f32;
+    tinylid_chances(m, all.as_ptr(), current.as_ptr(), &mut current_prob, 1);
+    HeardEach { voiced, probs, any: CStr::from_ptr(any.as_ptr()).to_string_lossy().into_owned(), any_prob, current_prob }
 }
 
 /// Everything the app asks about a stretch of sound, with one pass of the speech detector and one of the model.
 /// Returns the number of speech samples. With fewer than `min_voiced` the model does not run and nothing else is set.
-/// `probs_out`: the likeliest of `candidates`, then `current`, then the likeliest of all languages.
+/// `probs_out`: how likely each of the comma-separated `candidates` is, in their order, then `current` asked about alone,
+/// then the likeliest of all languages, which `any_out` names.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lede_lid_hear(
     m: *const TinylidModel,
@@ -844,32 +863,27 @@ pub unsafe extern "C" fn lede_lid_hear(
     min_voiced: u64,
     candidates: *const c_char,
     current: *const c_char,
-    lang_out: *mut c_char,
-    lang_len: usize,
     any_out: *mut c_char,
     any_len: usize,
     probs_out: *mut f32,
     probs_len: usize,
 ) -> i64 {
-    if m.is_null() || pcm.is_null() || lang_out.is_null() || lang_len == 0 || any_out.is_null() || any_len == 0 || probs_out.is_null() {
+    if m.is_null() || pcm.is_null() || candidates.is_null() || current.is_null() || any_out.is_null() || any_len == 0 || probs_out.is_null() {
         return LEDE_ERR_INVALID_ARG as i64;
     }
-    if probs_len < 3 {
+    *any_out = 0;
+    let out = std::slice::from_raw_parts_mut(probs_out, probs_len);
+    out.fill(0.0);
+    let heard = lid_hear_each(m, std::slice::from_raw_parts(pcm, n), min_voiced, CStr::from_ptr(candidates), CStr::from_ptr(current));
+    let count = heard.probs.len();
+    if count + 2 > probs_len {
         return LEDE_ERR_BUF_TOO_SMALL as i64;
     }
-    *lang_out = 0;
-    *any_out = 0;
-    let found = std::slice::from_raw_parts_mut(probs_out, 3);
-    found.fill(0.0);
-    let (len, probs) = lid_probabilities(m, std::slice::from_raw_parts(pcm, n), min_voiced);
-    let Some(probs) = probs else { return len as i64 };
-    tinylid_pick(m, probs.as_ptr(), candidates, lang_out, lang_len, &mut found[0]);
-    if !current.is_null() && *current != 0 {
-        let mut same = [0 as c_char; 32];
-        tinylid_pick(m, probs.as_ptr(), current, same.as_mut_ptr(), same.len(), &mut found[1]);
-    }
-    tinylid_pick(m, probs.as_ptr(), std::ptr::null(), any_out, any_len, &mut found[2]);
-    len as i64
+    out[..count].copy_from_slice(&heard.probs);
+    out[count] = heard.current_prob;
+    out[count + 1] = heard.any_prob;
+    write_c_string(&heard.any, any_out, any_len);
+    heard.voiced as i64
 }
 
 #[unsafe(no_mangle)]
@@ -1102,6 +1116,26 @@ mod tests {
         assert!(auto_threads() <= detect_perf_cores());
     }
 
+    /// With the real models, like the test below.
+    #[test]
+    fn a_second_of_speech_reads_best_in_its_language() {
+        let (Ok(dir), Ok(clip)) = (std::env::var("TINYASR_TEST_MODELS"), std::env::var("TINYASR_TEST_CLIP")) else { return };
+        let c = |name: &str| std::ffi::CString::new(format!("{dir}/{name}")).unwrap();
+        let wav = std::fs::read(clip).unwrap();
+        let pcm: Vec<f32> = wav[44..44 + 2 * 24_000].chunks_exact(2).map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0).collect();
+        let mut err = [0 as c_char; 256];
+        unsafe {
+            let m = lede_asr_load_file(c("en-ru-uk.tzf").as_ptr(), c("silero_vad.onnx").as_ptr(), err.as_mut_ptr(), 256);
+            let read = |lang: &std::ffi::CStr, n: usize| lede_asr_likelihood(m, lang.as_ptr(), pcm.as_ptr(), n);
+            let en = read(c"en", pcm.len());
+            assert!(en <= 0.0 && en > read(c"ru", pcm.len()) && en > read(c"uk", pcm.len()), "{en}");
+            assert_eq!(read(c"de", pcm.len()), f32::NEG_INFINITY);
+            assert_eq!(read(c"en", 100), f32::NEG_INFINITY);
+            assert_eq!((*m).active.load(Ordering::Acquire), 0);
+            lede_asr_free(m);
+        }
+    }
+
     /// With the real models: `TINYASR_TEST_MODELS=<folder> TINYASR_TEST_CLIP=<16 kHz mono 16-bit wav in English>`.
     /// One answer must be what the separate questions gave.
     #[test]
@@ -1120,18 +1154,22 @@ mod tests {
                 assert_eq!(found, 1);
                 (CStr::from_ptr(lang.as_ptr()).to_str().unwrap().to_owned(), p)
             };
-            let hear = |min: u64| {
-                let (mut lang, mut any, mut p) = ([0 as c_char; 32], [0 as c_char; 32], [9.0f32; 3]);
-                let voiced = lede_lid_hear(m, pcm.as_ptr(), pcm.len(), min, c"es,en".as_ptr(), c"es".as_ptr(), lang.as_mut_ptr(), 32, any.as_mut_ptr(), 32, p.as_mut_ptr(), 3);
-                (voiced, CStr::from_ptr(lang.as_ptr()).to_str().unwrap().to_owned(), CStr::from_ptr(any.as_ptr()).to_str().unwrap().to_owned(), p)
+            let hear = |min: u64, list: &std::ffi::CStr| {
+                let (mut p, mut any) = ([9.0f32; 5], [0 as c_char; 32]);
+                let voiced = lede_lid_hear(m, pcm.as_ptr(), pcm.len(), min, list.as_ptr(), c"ru".as_ptr(), any.as_mut_ptr(), 32, p.as_mut_ptr(), 5);
+                (voiced, CStr::from_ptr(any.as_ptr()).to_str().unwrap().to_owned(), p)
             };
-            let (voiced, lang, any, p) = hear(16_000);
+            let (voiced, any, p) = hear(16_000, c"es,en");
             assert!(voiced > 16_000 && voiced <= pcm.len() as i64);
-            assert_eq!((lang, p[0]), detect(c"es,en"));
-            assert_eq!(p[1], detect(c"es").1);
-            assert_eq!((any, p[2]), detect(c""));
-            let (few, lang, any, p) = hear(1 << 40);
-            assert_eq!((few, lang.as_str(), any.as_str(), p), (voiced, "", "", [0.0; 3]));
+            assert_eq!(("en".to_owned(), p[1]), detect(c"es,en"));
+            assert!(p[0] < p[1] && p[4] == 0.0);
+            assert_eq!(p[2], detect(c"ru").1);
+            assert_eq!((any, p[3]), detect(c""));
+            // Russian and Ukrainian share what little there is, they do not both get all of it
+            let (.., p) = hear(16_000, c"ru,uk");
+            assert!(p[0] < p[2] && p[1] < p[2] && p[0] != p[1], "{p:?}");
+            let (few, any, p) = hear(1 << 40, c"es,en");
+            assert_eq!((few, any.as_str(), p), (voiced, "", [0.0; 5]));
             lede_lid_free(m);
         }
     }
