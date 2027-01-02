@@ -1172,7 +1172,7 @@ async function small() {
   await a.kill();
 }
 
-/** What the floating display asks of its window, and says. */
+/** What the floating display asks of its window, says and closes by itself. */
 async function display() {
   const said = (n) => ({ sessionId: "s1", openText: "harbor ".repeat(n).trim(), tailText: "was", interimText: "", stableText: "", words: [], lang: "en" });
   const speak = (phase = "listening_speech") => ["dictation.state", { phase, sessionId: "s1", elapsedMs: 900 }];
@@ -1235,10 +1235,65 @@ async function display() {
     check(`${preset}: a line break said alone is named, and only then`, seen.every(Boolean) && (await line.innerText()).trim() === "Hello", JSON.stringify(seen));
     await d.kill();
   }));
+
+  /* An open menu: the end of the dictation closes it, and where the desktop has the key, a pointer that stays away */
+  await Promise.all([["desktop_hold", true], ["desktop_toggle", true], ["raw", false]].map(async ([keyMode, closes]) => {
+    const d = await show("linux", "glass-pill", { platform: keyMode === "raw" ? "linux_x11" : "linux_wayland", keyMode });
+    const hud = await d.open("/hud.html", { width: 560, height: 420 });
+    const menus = () => hud.locator(".hud-lang-popover, .hud-profile-popover").count();
+    for (const toggle of ['[data-lang-toggle="hud"]', '[data-hud-action="toggle-profiles"]']) {
+      await hud.tell(...speak());
+      await hud.locator(toggle).click();
+      const opened = await menus();
+      await hud.tell(...speak("listening_silence"));
+      const stays = await menus();
+      await hud.tell(...speak("processing"));
+      check(`${keyMode}: ${/lang/.test(toggle) ? "the languages" : "the profiles"} stay open in a pause and close with the dictation`, opened === 1 && stays === 1 && await menus() === 0 && d.called("ui.hudMenu").at(-1).params.open === false, `${opened} ${stays}`);
+    }
+    await hud.tell(...speak());
+    await hud.locator('[data-lang-toggle="hud"]').click();
+    const pointer = (type) => hud.evaluate((type) => { document.documentElement.dispatchEvent(new PointerEvent(type)); }, type);
+    await pointer("pointerleave");
+    await hud.waitForTimeout(1500);
+    await pointer("pointerenter");
+    await hud.waitForTimeout(2200);
+    const back = await menus();
+    await pointer("pointerleave");
+    await hud.waitForTimeout(2300);
+    const soon = await menus();
+    await hud.waitForTimeout(1200);
+    check(`${keyMode}: a menu ${closes ? "closes 3 seconds after the pointer has left, not when it comes back" : "stays open without the pointer, Esc closes it"}`, back === 1 && soon === 1 && await menus() === (closes ? 0 : 1), `${back} ${soon} ${await menus()}`);
+    await d.kill();
+  }));
+}
+
+/** One way to press for everything but Dictate, and no message over the guide. */
+async function oneWay() {
+  const a = await app("one way", "linux", { platform: "linux_x11", keyMode: "raw", shortcuts: keys(false).map((k) => ({ ...k, mode: "double_tap" })), models: { core: { sileroVad: "installed", tinyLid: "installed", tinyPar: "installed" }, packs: [{ id: "en-ru-uk", status: "downloading" }, { id: "fr-de", status: "downloading" }] } });
+  const page = await a.open();
+  await go(page, "settings/shortcuts");
+  const offers = {};
+  for (const { actionId } of a.state.shortcuts) {
+    const row = page.locator(`[data-select-action="${actionId}"]`);
+    await row.click();
+    offers[actionId] = [await page.locator('[data-role="mode-select"] option').count(), await page.locator(".timing-bar-wrap").count(), /Double-Tap/.test(await row.innerText())];
+  }
+  const { "dictate.primary": dictate, ...others } = offers;
+  check("only Dictate has more than one way to press", JSON.stringify(dictate) === "[5,1,true]" && Object.values(others).length === 4 && Object.values(others).every((o) => JSON.stringify(o) === "[0,0,false]"), JSON.stringify(offers));
+
+  const installed = (packId) => page.tell("model.download_progress", { packId, status: "installed", downloadedBytes: 2, totalBytes: 2 });
+  await go(page, "guide");
+  await installed("en-ru-uk");
+  await page.waitForTimeout(150);
+  const over = /is ready\. It works/.test(await text(page));
+  await go(page, "dictate");
+  await installed("fr-de");
+  check("a language that is ready is news, but not over the guide", !over && await has(page, /is ready\. It works without the internet/), `${over} ${await text(page)}`);
+  await a.kill();
 }
 
 const parts = {
-  display: () => [display()],
+  display: () => [display(), oneWay()],
   words: () => WHO.map(words),
   rest: () => [rest()],
   person: () => [person()],
