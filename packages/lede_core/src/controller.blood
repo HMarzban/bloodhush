@@ -571,6 +571,10 @@ pub struct LedeController {
     priv next_paste_ms: u64 = 0u64
     /// The keys that end the recording do not reach the app in front right now
     priv keys_kept: bool = false
+    /// Also together with the key of the dictation
+    priv held_keys_kept: bool = false
+    /// Key events come with a clock of their own, which began with the app. So much is ours ahead of it
+    priv key_clock_behind_ms: u64 = 0u64
     priv perm_unchanged_polls: u32 = 0u32
     /// A permission came for the key listener while a dictation was running: it is started anew afterwards.
     priv rearm_keys: bool = false
@@ -1869,6 +1873,8 @@ priv fn start_dictation_internal(
         }
     }
 
+    // Opening the microphone and the models takes a moment. An Escape that comes meanwhile ends this dictation too
+    keep_keys(mut ctrl, ctrl.fsm.keys_to_keep_at_start())
     let started_audio = try {
         let eff_mic = DesktopHost.audio_start(ctrl.audio.selected_mic_id, ctrl.store.settings.ui.mic_policy, is_meeting)?
         ctrl.audio.effective_mic_id = eff_mic
@@ -4205,14 +4211,20 @@ priv fn start_by_key(mut ctrl: LedeController, now_ms: u64) needs { std.sys.Fs, 
 /// While the key of the dictation is held only for a moment, the two may be a shortcut of that app.
 priv fn tick_kept_keys(mut ctrl: LedeController, now_ms: u64) needs { DesktopHost } {
     if !ctrl.dictating { return give_keys_back(mut ctrl) }
-    if ctrl.keys_kept || !ctrl.fsm.speaks(now_ms) { return }
+    if ctrl.held_keys_kept || !ctrl.fsm.speaks(now_ms - std.num.min(now_ms, ctrl.key_clock_behind_ms)) { return }
+    ctrl.held_keys_kept = true
+    keep_keys(mut ctrl, ctrl.fsm.keys_to_keep())
+}
+
+priv fn keep_keys(mut ctrl: LedeController, keys: Vec<Vec<str>>) needs { DesktopHost } {
     ctrl.keys_kept = true
-    DesktopHost.keep_keys(ctrl.fsm.keys_to_keep())
+    DesktopHost.keep_keys(keys)
 }
 
 priv fn give_keys_back(mut ctrl: LedeController) needs { DesktopHost } {
     if !ctrl.keys_kept { return }
     ctrl.keys_kept = false
+    ctrl.held_keys_kept = false
     DesktopHost.keep_keys([])
 }
 
@@ -4235,6 +4247,7 @@ priv fn tick_key_events(
             cancel_pending_rewrite(mut ctrl)
             continue
         }
+        ctrl.key_clock_behind_ms = now_ms - std.num.min(now_ms, ev.timestamp_ms + ev.waited_ms)
         let action = ctrl.fsm.on_key(ev)
         // The wait of the person begins with the key, not with our look at it
         ctrl.stopped_ns = .Some(began_ns - std.num.min(ev.waited_ms * 1_000_000u64, began_ns))

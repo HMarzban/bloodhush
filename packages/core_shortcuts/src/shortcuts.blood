@@ -194,11 +194,24 @@ pub fn ShortcutFsm.speaks(fsm: ShortcutFsm, now_ms: u64) -> bool {
 /// What the app in front must not get while somebody speaks: the keys that end the recording, each alone and together with
 /// the key of the dictation, which may still be held.
 pub fn ShortcutFsm.keys_to_keep(fsm: ShortcutFsm) -> Vec<Vec<str>> {
+    fsm.keys_that_end(true)
+}
+
+/// The same from the press on, while the microphone still opens: after a tap Escape is ours at once. Together with the key
+/// of the dictation it may be a shortcut of that app until `speaks`. A letter or an F key that is held does not show in the
+/// keys after it, so with such a key nothing is kept yet.
+pub fn ShortcutFsm.keys_to_keep_at_start(fsm: ShortcutFsm) -> Vec<Vec<str>> {
+    for k in fsm.keys_of_dictation() { if !is_modifier_key(k) { return [] } }
+    fsm.keys_that_end(false)
+}
+
+priv fn ShortcutFsm.keys_that_end(fsm: ShortcutFsm, held_too: bool) -> Vec<Vec<str>> {
     let out: Vec<Vec<str>> = []
     for action in ["dictate.send", "dictate.cancel"] {
         let keys = keys_while_speaking(fsm.bindings.view_of(), action)
         if keys.len() == 0u64 { continue }
         out.push(keys.clone())
+        if !held_too { continue }
         for k in fsm.keys_of_dictation() {
             if !keys_contains(keys.view_of(), k) { keys.push(k.clone()) }
         }

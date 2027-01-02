@@ -3036,7 +3036,8 @@ test "Commit & Return presses Return after the text, and the app in front does n
         FakeHostCtrl.push_key_event(primary_key(true, 1_000u64))
         ctrl.tick(1_000u64)
         ctrl.tick(1_400u64)
-        assert FakeHostCtrl.kept_keys().len() == 0u64 // it may still be a shortcut of the app
+        // With the key of the dictation held it may still be a shortcut of the app
+        assert FakeHostCtrl.kept_keys() == [["Enter"], ["Escape"]]
         ctrl.tick(1_500u64)
         assert FakeHostCtrl.kept_keys().contains(["Enter"]) && FakeHostCtrl.kept_keys().len() == 4u64
         FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "Enter", timestamp_ms: 3_000u64 })
@@ -3056,6 +3057,34 @@ test "Commit & Return presses Return after the text, and the app in front does n
         ctrl.tick(11_000u64)
         assert !FakeHostCtrl.audio_running()
         assert FakeHostCtrl.returns_pressed() == 1u64
+    }
+}
+
+test "The key of the dictation held for a moment leaves Option+Enter to the app, also when the keys have a clock of their own" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        // As in the app: it runs for a second, the computer for a day
+        let day = 86_400_000u64
+        FakeHostCtrl.push_key_event(primary_key(true, 1_000u64))
+        ctrl.tick(day)
+        ctrl.tick(day + 400u64)
+        assert FakeHostCtrl.kept_keys() == [["Enter"], ["Escape"]]
+        ctrl.tick(day + 500u64)
+        assert FakeHostCtrl.kept_keys().len() == 4u64
+    }
+}
+
+test "Escape is ours before the microphone opens, and goes back to the app in front when it does not open" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        FakeHostCtrl.set_audio_start_fail(.Some(HostError.PermissionDenied))
+        ctrl.toggle_dictation(1_000u64)
+        assert ctrl.dictation.last_error is .Some(_)
+        assert FakeHostCtrl.kept_keys() == [["Enter"], ["Escape"]]
+        ctrl.tick(1_010u64)
+        assert FakeHostCtrl.kept_keys().len() == 0u64
     }
 }
 
