@@ -42,7 +42,7 @@ enum {
     LEDE_INJECT_SECURE_INPUT    =  5, /* macOS Secure Input active: copied with TransientType */
     LEDE_INJECT_TRIED           =  6, /* macOS 27.3: Cmd+V pressed without a yes for this app, so macOS may ask; the text stays on the clipboard */
     LEDE_INJECT_OWN_WINDOW      =  7, /* macOS: this app itself is in front, or Finder without a text field; the text stays on the clipboard */
-    LEDE_INJECT_LATER           =  8, /* A key went down again, see lede_internal_press_waits: nothing pressed, clipboard as before */
+    LEDE_INJECT_LATER           =  8, /* A key went down again, see lede_internal_press_waits, or (X11) a key of ours is still down: nothing pressed, clipboard as before */
     LEDE_ERR_INVALID_ARG        = -1,
     LEDE_ERR_BUF_TOO_SMALL      = -2,
     LEDE_ERR_PERMISSION_DENIED  = -3,

@@ -3156,7 +3156,9 @@ static void paste_job(Job *job) {
     if (!later) {
         if (wayland) pressed = press_wayland(&remote, how, &by_sym);
         else pressed = press_x11(how);
-        later = !pressed && lede_internal_press_waits();
+        /* Who rests a finger on Enter still wants the text: it goes in when the key is let go. Not so for a modifier, which
+         * can be locked for good. */
+        later = !pressed && (lede_internal_press_waits() || (!wayland && held_chord_key()));
     }
     if (later) { /* the person already speaks the next text, with the key held: Ctrl+V would not arrive, and end that recording */
         if (remote.ok) {

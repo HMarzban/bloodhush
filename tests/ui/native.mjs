@@ -1290,6 +1290,17 @@ async function display() {
     const soon = await menus();
     await hud.waitForTimeout(1200);
     check(`${keyMode}: a menu ${closes ? "closes 3 seconds after the pointer has left, not when it comes back" : "stays open without the pointer, Esc closes it"}`, back === 1 && soon === 1 && await menus() === (closes ? 0 : 1), `${back} ${soon} ${await menus()}`);
+    if (!closes) return d.kill();
+    // XWayland never says that the pointer left. Moving and scrolling keep the menu, a pointer that does nothing does not
+    await hud.locator('[data-lang-toggle="hud"]').click();
+    await hud.waitForTimeout(3500);
+    await hud.mouse.move(280, 200);
+    await hud.waitForTimeout(3500);
+    await hud.mouse.wheel(0, 40);
+    await hud.waitForTimeout(3500);
+    const used = await menus();
+    await hud.waitForTimeout(3000);
+    check(`${keyMode}: a menu closes when the pointer did nothing for 6 seconds`, used === 1 && await menus() === 0, `${used} ${await menus()}`);
     await d.kill();
   }));
 }

@@ -125,7 +125,8 @@ fn text_of(buf: &[c_char]) -> String {
 
 /// GNOME runs `bloodhush --toggle` when its shortcut goes down, and again and again while it is held (measured on GNOME 46:
 /// after the repeat delay of the keyboard, then every 30 ms). So the end of the repeats is the release of the key, and
-/// hold to talk works. A press without repeats was a tap.
+/// hold to talk works. A press without repeats was a tap. A tap that comes just when the first repeat would (the next text,
+/// half a second after the last one) looks like that repeat, but no second one follows it.
 #[derive(Debug, Default)]
 struct HeldKey {
     down_at: Option<u64>,
@@ -161,11 +162,11 @@ impl HeldKey {
 
     /// One start of `--toggle`. Returns what the key did, with its time.
     fn pressed(&mut self, now: u64, delay: Delay) -> Vec<(u32, u64)> {
-        let mut out = Vec::new();
+        let mut out = self.silence(now, delay);
         if self.down_at.is_some() {
             // The first repeat cannot come before the delay is over: until then it is a second tap
             let repeat = self.repeats > 0 || now < self.last + TWO_TAPS_MS || now + 100 >= self.last + delay.0;
-            if now < self.deadline(delay) && repeat {
+            if repeat {
                 self.late = self.repeats > 0 && now > self.last + LATE_MS;
                 self.repeats += 1;
                 self.last = now;
@@ -175,6 +176,24 @@ impl HeldKey {
         }
         *self = Self { down_at: Some(now), last: now, ..Self::default() };
         out.push((crate::LEDE_TRAY_CMD_DICTATE_DOWN, now));
+        out
+    }
+
+    /// What the silence until now says: nothing yet, or that the key is up.
+    fn silence(&mut self, now: u64, delay: Delay) -> Vec<(u32, u64)> {
+        let mut out = Vec::new();
+        while let Some(down_at) = self.down_at
+            && now >= self.deadline(delay)
+        {
+            if self.repeats == 1 {
+                // A held key goes on to repeat. So this was a press of its own, and may still be held
+                out.push((crate::LEDE_TRAY_CMD_DICTATE_UP, down_at + TAP_MS));
+                out.push((crate::LEDE_TRAY_CMD_DICTATE_DOWN, self.last));
+                *self = Self { down_at: Some(self.last), last: self.last, ..Self::default() };
+            } else {
+                out.extend(self.released());
+            }
+        }
         out
     }
 
@@ -216,15 +235,19 @@ pub fn desktop_key_pressed(queues: &Arc<ShimQueues>) {
         loop {
             let Ok(mut held) = HELD.lock() else { return };
             let now = crate::shim::monotonic_elapsed_ms();
-            let end = held.deadline(delay);
-            if now >= end {
-                if let (Some(up), Ok(mut q)) = (held.released(), queues.tray_cmds.lock()) {
-                    q.push_back(up);
+            let did = held.silence(now, delay);
+            let (up, end) = (held.down_at.is_none(), held.deadline(delay));
+            if !did.is_empty() {
+                // With the lock, so that a press that comes now is told after this
+                if let Ok(mut q) = queues.tray_cmds.lock() {
+                    q.extend(did);
                 }
-                drop(held);
-                return LinuxPlatform::wake_main_loop();
+                LinuxPlatform::wake_main_loop();
             }
             drop(held);
+            if up {
+                return;
+            }
             thread::sleep(Duration::from_millis(end - now));
         }
     });
@@ -347,9 +370,7 @@ mod tests {
     fn play_with(starts: &[u64], delay: Delay) -> Vec<(u32, u64)> {
         let (mut key, mut out) = (HeldKey::default(), Vec::new());
         for t in 0..starts.last().unwrap() + 2000 {
-            if key.down_at.is_some() && t >= key.deadline(delay) {
-                out.extend(key.released());
-            }
+            out.extend(key.silence(t, delay));
             if starts.contains(&t) {
                 out.extend(key.pressed(t, delay));
             }
@@ -400,13 +421,25 @@ mod tests {
             assert_eq!(play_with(&held, ANY_DELAY), [(DOWN, 100), (UP, *held.last().unwrap())], "{first}");
         }
         assert_eq!(play_with(&[100, 1500], ANY_DELAY), [(DOWN, 100), (UP, 180), (DOWN, 1500), (UP, 1580)]);
-        // Too close to tell from a held key: then the second one is its end, and the dictation ends as it should
-        assert_eq!(play_with(&[100, 800], ANY_DELAY), [(DOWN, 100), (UP, 800)]);
+        assert_eq!(play_with(&[100, 800], ANY_DELAY), [(DOWN, 100), (UP, 180), (DOWN, 800), (UP, 880)]);
     }
 
     #[test]
     fn two_quick_taps_are_two_taps() {
         assert_eq!(play(&[100, 350]), [(DOWN, 100), (UP, 180), (DOWN, 350), (UP, 430)]);
+    }
+
+    #[test]
+    fn a_tap_when_the_first_repeat_would_come_is_a_tap() {
+        // The end of one dictation and the start of the next, half a second apart
+        for gap in [300, 410, 500, 600, 740, 800] {
+            let next = 100 + gap;
+            assert_eq!(play(&[100, next]), [(DOWN, 100), (UP, 180), (DOWN, next), (UP, next + 80)], "{gap}");
+            // and the next one spoken with the key held
+            let held: Vec<u64> = [100, next].into_iter().chain((next + 500..4000).step_by(30)).collect();
+            assert_eq!(play(&held), [(DOWN, 100), (UP, 180), (DOWN, next), (UP, *held.last().unwrap())], "{gap} held");
+        }
+        assert_eq!(play(&[100, 600, 1100]), [(DOWN, 100), (UP, 180), (DOWN, 600), (UP, 680), (DOWN, 1100), (UP, 1180)]);
     }
 
     #[test]

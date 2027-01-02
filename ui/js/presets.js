@@ -42,7 +42,7 @@ export function mountHud(container, { isPreview = false } = {}) {
   let prevNotchState = null;
   let toldMenuOpen = false;
   let wasListening = false;
-  let menuAwayTimer = 0;
+  let menuTimer = 0;
   let notchDoneAt = 0;
   let notchFoldTimer = 0;
   let foldedTimer = 0;
@@ -653,13 +653,15 @@ export function mountHud(container, { isPreview = false } = {}) {
     }
   }
   /* Where the desktop hears the keys, Esc never gets here, and neither does a click beside the display. So a menu also
-     closes when the pointer has left the display for a while. */
-  function onPointerAway(ev) {
-    clearTimeout(menuAwayTimer);
-    if (ev.type !== "pointerleave" || !(profileMenuOpen || langUi.langOpen) || !desktopHasKey(store.getState())) return;
-    menuAwayTimer = setTimeout(closeMenus, 3000);
+     closes when the pointer has left the display for a while. Under XWayland nobody says that it left: there a menu closes
+     when the pointer did nothing on the display for longer. */
+  const POINTER_EVENTS = ["pointerenter", "pointermove", "pointerdown", "wheel", "pointerleave"];
+  function onMenuPointer(ev) {
+    clearTimeout(menuTimer);
+    if (!desktopHasKey(store.getState())) return;
+    menuTimer = setTimeout(() => { if (profileMenuOpen || langUi.langOpen) closeMenus(); }, ev.type === "pointerleave" ? 3000 : 6000);
   }
-  if (!isPreview) for (const type of ["pointerenter", "pointerleave"]) document.documentElement.addEventListener(type, onPointerAway);
+  if (!isPreview) for (const type of POINTER_EVENTS) document.documentElement.addEventListener(type, onMenuPointer, { passive: true });
   document.addEventListener("pointerdown", onOutsidePointerDown, true);
   document.addEventListener("keydown", onEscapeKey);
   if (!isPreview) window.addEventListener("bloodhush-close-menu", closeMenus);
@@ -708,8 +710,8 @@ export function mountHud(container, { isPreview = false } = {}) {
     clearTimeout(notchFoldTimer);
     clearTimeout(foldedTimer);
     clearTimeout(restTimer);
-    clearTimeout(menuAwayTimer);
-    for (const type of ["pointerenter", "pointerleave"]) document.documentElement.removeEventListener(type, onPointerAway);
+    clearTimeout(menuTimer);
+    for (const type of POINTER_EVENTS) document.documentElement.removeEventListener(type, onMenuPointer);
     for (const type of ["pointerover", "pointermove", "pointerleave"]) document.documentElement.removeEventListener(type, onNotchPointer);
     cancelAnimationFrame(geomRaf);
     spectrum?.destroy();

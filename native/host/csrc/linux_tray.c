@@ -324,6 +324,19 @@ static void note_state(int32_t state, const char *tip) {
     }
 }
 
+/* The signals of the item's own interface only say that something is new. GNOME's extension then asks for it when its shell
+ * has nothing else to do, and on X11 that can be never while the floating display moves: the icon stayed plain during a
+ * dictation, or red after it. The usual D-Bus signal brings the values along, and they count at once. */
+static void tell_values(int32_t state) {
+    GVariantBuilder values;
+    T.g_variant_builder_init(&values, VT("a{sv}"));
+    T.g_variant_builder_add(&values, "{sv}", "IconName", T.g_variant_new("s", STATES[state].name));
+    T.g_variant_builder_add(&values, "{sv}", "IconAccessibleDesc", T.g_variant_new("s", STATES[state].says));
+    T.g_variant_builder_add(&values, "{sv}", "XAyatanaLabel", T.g_variant_new("s", STATES[state].label));
+    T.g_dbus_connection_emit_signal(g_bus, NULL, ITEM_PATH, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+                                    T.g_variant_new("(sa{sv}as)", ITEM_IFACE, &values, NULL), NULL);
+}
+
 static gboolean tell_state(gpointer data) {
     (void)data;
     char tip[256];
@@ -331,6 +344,7 @@ static gboolean tell_state(gpointer data) {
     if (!g_bus) return FALSE;
     note_state(state, tip);
     if (state != g_last_state) {
+        tell_values(state);
         emit("NewIcon", NULL);
         if (strcmp(STATES[state].label, STATES[g_last_state].label))
             emit("XAyatanaNewLabel", T.g_variant_new("(ss)", STATES[state].label, ""));
