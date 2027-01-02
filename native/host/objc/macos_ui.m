@@ -346,9 +346,16 @@ static NSString *const kLedeHudTypingScript =
 #define LEDE_NOTCH_PAGE_W 560.0
 #define LEDE_NOTCH_PAGE_H 180.0
 
+/* A window takes every click in its frame, also where nothing is drawn. So the page is asked what is under the pointer. Beside
+   its shapes the window ignores the mouse, and the app below gets the click. Such a window hears nothing of the pointer any
+   more: for as long as the pointer is there, and no longer, two monitors tell where it goes. */
 @interface LedeHudContainer : NSView
 @property (nonatomic, assign) BOOL notch;
-- (void)tellPointer:(NSEvent *)event;
+@property (nonatomic, assign) BOOL clickThrough; /* the app wants no clicks at all */
+@property (nonatomic, assign) BOOL beside;       /* the pointer is in the frame, where nothing is drawn */
+@property (nonatomic, strong) NSArray *watchers;
+- (NSPoint)pointer;
+- (void)look;
 @end
 
 @implementation LedeHudContainer
@@ -376,20 +383,60 @@ static NSString *const kLedeHudTypingScript =
                                                          owner:self
                                                       userInfo:nil]];
 }
-- (void)tellPointer:(NSEvent *)event {
-    WKWebView *page = self.subviews.firstObject;
-    if (!self.notch || !page) return;
-    NSPoint at = NSMakePoint(-1.0, -1.0);
-    if (event) {
-        NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
-        at = NSMakePoint(p.x - NSMinX(page.frame), NSHeight(self.bounds) - p.y);
-    }
-    [page evaluateJavaScript:[NSString stringWithFormat:@"window.__HUD_POINTER__&&window.__HUD_POINTER__(%.1f,%.1f)", at.x, at.y]
-           completionHandler:nil];
+- (NSPoint)pointer { return NSEvent.mouseLocation; }
+- (void)look {
+    NSWindow *window = self.window;
+    NSPoint p = self.pointer;
+    /* NSMouseInRect: the topmost row of the screen belongs to the notch */
+    [self tellPointer:p inside:window.isVisible && NSMouseInRect(p, window.frame, NO)];
 }
-- (void)mouseEntered:(NSEvent *)event { [self tellPointer:event]; }
-- (void)mouseMoved:(NSEvent *)event { [self tellPointer:event]; }
-- (void)mouseExited:(NSEvent *)event { (void)event; [self tellPointer:nil]; }
+- (void)tellPointer:(NSPoint)p inside:(BOOL)inside {
+    WKWebView *page = self.subviews.firstObject;
+    if (!inside) self.beside = NO;
+    if (!page) return;
+    NSRect frame = self.window.frame;
+    NSPoint at = inside ? NSMakePoint(p.x - NSMinX(frame) - NSMinX(page.frame), NSMaxY(frame) - p.y) : NSMakePoint(-1.0, -1.0);
+    __weak LedeHudContainer *weak = self;
+    /* The answers come in the order of the questions. Without one, from a page that is not there yet, clicks stay here. */
+    [page evaluateJavaScript:[NSString stringWithFormat:@"!window.__HUD_POINTER__||window.__HUD_POINTER__(%.1f,%.1f)", at.x, at.y]
+           completionHandler:^(id drawn, NSError *error) {
+        (void)error;
+        weak.beside = inside && [drawn isKindOfClass:NSNumber.class] && ![drawn boolValue];
+    }];
+}
+- (void)setClickThrough:(BOOL)clickThrough {
+    _clickThrough = clickThrough;
+    self.window.ignoresMouseEvents = _clickThrough || _beside;
+}
+- (void)setBeside:(BOOL)beside {
+    if (_beside == beside) return;
+    if (beside) {
+        __weak LedeHudContainer *weak = self;
+        id other = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskMouseMoved handler:^(NSEvent *event) {
+            (void)event;
+            [weak look];
+        }];
+        if (!other) return; /* nobody would say when the pointer comes back */
+        id own = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskMouseMoved handler:^NSEvent *(NSEvent *event) {
+            [weak look];
+            return event;
+        }];
+        self.watchers = own ? @[ other, own ] : @[ other ];
+    } else {
+        for (id watcher in self.watchers) [NSEvent removeMonitor:watcher];
+        self.watchers = nil;
+    }
+    _beside = beside;
+    self.window.ignoresMouseEvents = _clickThrough || _beside;
+}
+- (void)mouseEntered:(NSEvent *)event { (void)event; [self look]; }
+- (void)mouseMoved:(NSEvent *)event { (void)event; [self look]; }
+/* It also comes when the window begins to ignore the mouse; then the pointer is still there. */
+- (void)mouseExited:(NSEvent *)event {
+    (void)event;
+    if (self.beside) [self look];
+    else [self tellPointer:NSZeroPoint inside:NO];
+}
 @end
 
 @interface LedeHudWebView : WKWebView
@@ -1607,7 +1654,7 @@ int32_t lede_macos_open_hud(void *ptr, int32_t x, int32_t y, int32_t width, int3
             lede_set_hud_frame(st->hud_panel, rect, st->hud_panel.isVisible);
         }
         st->hud_visible = 1;
-        st->hud_panel.ignoresMouseEvents = NO;
+        ((LedeHudContainer *)st->hud_panel.contentView).clickThrough = NO;
         [st->hud_panel orderFrontRegardless];
         lede_sync_notch_metrics_to_hud(st, scr);
     }
@@ -1626,9 +1673,11 @@ int32_t lede_macos_set_hud(void *ptr, int32_t visible, int32_t click_through,
             lede_apply_hud_window_level(st);
             NSRect rect = lede_compute_hud_frame(st, x, y, width, height, &scr);
             lede_set_hud_frame(st->hud_panel, rect, wasVisible);
-            st->hud_panel.ignoresMouseEvents = (click_through != 0);
+            LedeHudContainer *box = (LedeHudContainer *)st->hud_panel.contentView;
+            box.clickThrough = (click_through != 0);
             lede_hud_order_front(st);
             lede_sync_notch_metrics_to_hud(st, scr);
+            [box look]; /* the frame or what is drawn in it has changed under a pointer that may not move */
         } else {
             /* Keep frame in sync even while hidden so a subsequent show uses the new preset size. */
             if (width > 0 || height > 0) {
@@ -1637,12 +1686,13 @@ int32_t lede_macos_set_hud(void *ptr, int32_t visible, int32_t click_through,
                     [st->hud_panel setFrame:rect display:NO];
                 }
             }
-            st->hud_panel.ignoresMouseEvents = YES;
+            LedeHudContainer *box = (LedeHudContainer *)st->hud_panel.contentView;
+            box.clickThrough = YES;
             g_hud_reveal++;
             st->hud_panel.typing = NO;
             [st->hud_panel orderOut:nil];
             st->hud_panel.alphaValue = 1.0;
-            [(LedeHudContainer *)st->hud_panel.contentView tellPointer:nil];
+            [box look];
         }
     }
     return 0;
@@ -2077,6 +2127,7 @@ void lede_macos_shutdown(void *ptr) {
         }
         if (st->hud_panel) {
             [st->hud_panel orderOut:nil];
+            ((LedeHudContainer *)st->hud_panel.contentView).beside = NO;
             st->hud_panel = nil;
         }
         if (st->studio_window) {

@@ -127,19 +127,26 @@ export function mountHud(container, { isPreview = false } = {}) {
     if (geomInfo?.preset === "notch-island") onWindowResize();
   };
 
-  /** Is the pointer on the notch? The Mac app says it itself (__HUD_POINTER__, -1 when it left), a browser by its events. */
+  /** Is the pointer on the notch? The Mac app says it itself (__HUD_POINTER__, -1 when it left), a browser by its events.
+      The body counts, not the strips beside it that belong to its two ears: nothing is drawn there. */
   let appPointer = false;
   let lastPointer = [-1, -1];
   function pointerAt(x, y) {
     lastPointer = [x, y];
-    const box = container.querySelector(".hud-notch-assembly")?.getBoundingClientRect();
+    const box = container.querySelector(".hud-preset-notch")?.getBoundingClientRect();
     const on = Boolean(box) && x >= box.left && x <= box.right && y >= 0 && y <= box.bottom;
     if (on === notchHover) return;
     notchHover = on;
     document.documentElement.toggleAttribute("data-notch-hover", on);
     if (geomInfo?.resting) syncGeometry();
   }
-  if (!isPreview) window.__HUD_POINTER__ = (x, y) => { appPointer = true; pointerAt(x, y); };
+  /** Answers whether the display is there. Where it is not, the Mac app lets the click through to the app below. An open
+      menu takes the clicks beside it too: they close it. */
+  if (!isPreview) window.__HUD_POINTER__ = (x, y) => {
+    appPointer = true;
+    pointerAt(x, y);
+    return toldMenuOpen || Boolean(document.elementFromPoint(x, y)?.closest(".hud-surface, .hud-preset-notch, .hud-orb-shell button, .hud-notice-banner, .hud-error-banner"));
+  };
   const onNotchPointer = (ev) => { if (!appPointer) pointerAt(ev.type === "pointerleave" ? -1 : ev.clientX, ev.clientY); };
   if (!isPreview) for (const type of ["pointerover", "pointermove", "pointerleave"]) document.documentElement.addEventListener(type, onNotchPointer);
 
