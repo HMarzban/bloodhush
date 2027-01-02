@@ -132,8 +132,16 @@ export GSETTINGS_BACKEND=keyfile # the settings of this HOME, without a session
 keys=org.gnome.settings-daemon.plugins.media-keys; at=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings
 has_gnome=$(gsettings list-keys $keys 2>/dev/null | grep -x custom-keybindings)
 if [ -n "$has_gnome" ]; then
-  gsettings set $keys custom-keybindings "['$at/custom0/', '$at/bloodhush/']"
-  gsettings set $keys.custom-keybinding:$at/bloodhush/ command "\"'$app' --toggle\""
+  set_key() {
+    gsettings set $keys custom-keybindings "['$at/custom0/', '$at/bloodhush/']"
+    gsettings set $keys.custom-keybinding:$at/bloodhush/ command "\"'$app' --toggle\""
+  }
+  remove_key() { XDG_CURRENT_DESKTOP=GNOME dbus-run-session -- "$app" --remove-key 2>&1; }
+  set_key
+  check "--remove-key takes the key out of GNOME" says "taken out" "$(remove_key)"
+  check "and no other" test "$(gsettings get $keys custom-keybindings)" = "['$at/custom0/']"
+  check "a second time there is none" says "found no key" "$(remove_key)"
+  set_key
 fi
 said=$(bash "$share/bloodhush/install.sh" --uninstall 2>&1); rc=$?
 check "it removes itself" test "$rc" = 0 || echo "$said"
