@@ -1215,6 +1215,32 @@ async function display() {
     check(`${os} ${preset}: the window keeps its size while the text grows`, bad.length === 0, bad.join(" | "));
   })));
 
+  /* The glow follows the voice. What it follows is not taken over by the elements below: WebKit made and kept a style for
+     each of them twenty times a second, 2 MB for every dictation */
+  await Promise.all([...PRESETS.filter((p) => p !== "kinetic-orb"), "notch-island"].map(async (preset) => {
+    const d = await show("linux", preset);
+    const hud = await d.open("/hud.html", { width: 560, height: 180 });
+    await hud.tell(...speak());
+    await hud.tell("dictation.partial", said(5));
+    const glow = async (level) => {
+      await hud.tell("audio.spectrum", { bands: Array(16).fill(level), rms: level, vad: level, clip: false });
+      await hud.waitForTimeout(700);
+      return hud.evaluate(() => {
+        const shape = document.querySelector(".hud-custom-target");
+        const read = (el, name) => parseFloat(getComputedStyle(el).getPropertyValue(name)) || 0;
+        const energy = (el) => read(el, "--hud-energy");
+        return { shape: energy(shape), wide: new DOMMatrix(getComputedStyle(shape, "::after").transform).a, border: getComputedStyle(shape).boxShadow, below: [...shape.querySelectorAll("*")].filter((el) => energy(el) !== 0 || read(el, "--hud-kept") !== 0).length };
+      });
+    };
+    const quiet = await glow(0), loud = await glow(255);
+    check(`${preset}: the line below the display follows the voice, and nothing else has to`, quiet.shape < 0.1 && loud.shape > 0.9 && loud.wide > quiet.wide + 0.1 && loud.below === 0, JSON.stringify([quiet, loud]));
+    // The two other places that use the voice: the border "Glow" of an own style, and the line of the Notch in Cyberpunk
+    await hud.evaluate(() => { Object.assign(document.querySelector(".hud-root").dataset, { custom: "true", customBorder: "acoustic-glow" }); document.documentElement.dataset.theme = "cyberpunk"; });
+    const calm = await glow(0), lively = await glow(255);
+    check(`${preset}: the glowing border of an own style, and the line in Cyberpunk, follow the voice`, calm.border !== lively.border && lively.wide > calm.wide + 0.08, JSON.stringify([calm, lively]));
+    await d.kill();
+  }));
+
   /* "New line" said alone */
   await Promise.all([...PRESETS, "notch-island"].map(async (preset) => {
     const d = await show("linux", preset);

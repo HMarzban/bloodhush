@@ -483,7 +483,7 @@ export function mountHud(container, { isPreview = false } = {}) {
       spectrum = new SpectrumRenderer(canvas, {
         mode,
         barCount,
-        energyTarget: hudRootEl,
+        energyTargets: hudRootEl.querySelectorAll(".hud-custom-target"),
       });
       spectrum.setReducedMotion(store.isReducedMotion());
       spectrum.restoreLevels(levels);

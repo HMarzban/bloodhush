@@ -4,6 +4,11 @@
    the primary action and errors.
    ========================================================================== */
 
+/* Not inherited. What every element below takes over costs WebKit a new style for each of them with every change, and it keeps
+   them all: the energy of the voice, set twenty times a second, took 2 MB for every dictation. */
+@property --hud-energy { syntax: "<number>"; inherits: false; initial-value: 0; }
+@property --hud-kept { syntax: "<length>"; inherits: false; initial-value: 0px; }
+
 @layer presets {
   body.hud-window {
     background: transparent;
@@ -39,7 +44,6 @@
   }
 
   .hud-root {
-    --hud-energy: 0;
     --hud-avail: 100vw;
     --hud-spring: cubic-bezier(0.22, 1.2, 0.36, 1);
     position: relative;
@@ -258,6 +262,7 @@
     pointer-events: none;
   }
   .hud-root[data-phase="listening_speech"] .hud-custom-target::after {
+    --hud-energy: inherit;
     opacity: calc(0.3 + 0.55 * var(--hud-energy, 0));
     transform: scaleX(calc(0.2 + 0.8 * var(--hud-energy, 0)));
   }
