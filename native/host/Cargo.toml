@@ -10,7 +10,7 @@ name = "lede_host"
 crate-type = ["staticlib"]
 
 [dependencies]
-# Sparse-vendored exact source of https://github.com/dkaraush/tinyasr @ c2e03f26442ab2e4b9e14c3919a85eede2f86d84
+# Sparse-vendored source, with changes marked in the code, of https://github.com/dkaraush/tinyasr @ c2e03f26442ab2e4b9e14c3919a85eede2f86d84
 # (Apache-2.0, zero external crates; sparse-vendored to avoid multi-GB git model history on cargo fetch).
 tinyasr = { path = "vendor/tinyasr", features = ["c-api"] }
 sha2 = "0.10"

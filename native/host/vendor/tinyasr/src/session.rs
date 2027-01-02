@@ -245,9 +245,8 @@ impl<'m> Session<'m> {
             self.frame(&rest);
         }
         self.finished = true;
-        if !self.skip_stream {
-            self.stream.finish();
-        }
+        // Bloodhush: the live stream is not run to its end here. Its words would be dropped two lines below, and the
+        // second of silence it is fed costs 15 to 20 ms while a person waits for the text
         self.redecode(true);
         self.close_last();
         self.commit(true);

@@ -2627,6 +2627,7 @@ impl<'m> Stream<'m> {
     }
 
     /// End of input: pad with silence so the last audio goes through (like sherpa-onnx's tail padding).
+    #[allow(dead_code)] // Bloodhush: see Session::finish_here
     pub fn finish(&mut self) -> Vec<Token> {
         let pad = vec![0.0; (self.window() * 160).max(16000)];
         let mut out = self.accept(&pad);

@@ -238,6 +238,12 @@ pub fn detect_perf_cores() -> u32 {
         .unwrap_or(1)
 }
 
+/// What `threads = 0` stands for. More than 4 gain nothing (a file takes as long with 6 or 8, the last step after
+/// the key goes up too), and while someone speaks they cost about 30 % more processor time.
+fn auto_threads() -> u32 {
+    detect_perf_cores().min(4)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn lede_asr_perf_cores() -> u32 {
     detect_perf_cores()
@@ -357,7 +363,7 @@ pub unsafe extern "C" fn lede_asr_set_threads(m: *mut LedeAsrModels, threads: u3
         return;
     }
     let resolved = if threads == 0 {
-        detect_perf_cores()
+        auto_threads()
     } else {
         threads
     };
@@ -376,7 +382,7 @@ pub unsafe extern "C" fn lede_asr_use_gcd_pool(m: *mut LedeAsrModels, threads: u
         return LEDE_ERR_INVALID_ARG;
     }
     let resolved = if threads == 0 {
-        detect_perf_cores()
+        auto_threads()
     } else {
         threads
     };
@@ -794,7 +800,7 @@ pub unsafe extern "C" fn lede_lid_set_vad_file(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lede_lid_set_threads(m: *mut TinylidModel, threads: u32) {
     let resolved = if threads == 0 {
-        detect_perf_cores()
+        auto_threads()
     } else {
         threads
     };
@@ -807,7 +813,7 @@ pub unsafe extern "C" fn lede_lid_use_gcd_pool(m: *mut TinylidModel, threads: u3
         return LEDE_ERR_INVALID_ARG;
     }
     let resolved = if threads == 0 {
-        detect_perf_cores()
+        auto_threads()
     } else {
         threads
     };
@@ -1129,5 +1135,11 @@ mod tests {
         };
         assert_eq!(rc_next, 2);
         assert!(cache.is_empty());
+    }
+
+    #[test]
+    fn automatic_threads_are_at_least_one_and_at_most_four() {
+        assert!((1..=4).contains(&auto_threads()));
+        assert!(auto_threads() <= detect_perf_cores());
     }
 }
