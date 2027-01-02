@@ -261,6 +261,44 @@ pub unsafe extern "C" fn tinylid_detect(
     1
 }
 
+/// `tinylid_detect` for the probabilities of `tinylid_predict`.
+///
+/// # Safety
+/// `h` from `tinylid_load`; `probs` has `tinylid_num_languages(h)` values; `candidates` is NUL-terminated or null;
+/// `lang_out` has room for `lang_len` bytes, `p_out` for one value or null.
+#[cfg(feature = "std")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tinylid_pick(
+    h: *const Handle,
+    probs: *const f32,
+    candidates: *const core::ffi::c_char,
+    lang_out: *mut core::ffi::c_char,
+    lang_len: usize,
+    p_out: *mut f32,
+) -> i32 {
+    let Some(h) = (unsafe { h.as_ref() }) else { return -1 };
+    if probs.is_null() || lang_out.is_null() || lang_len == 0 {
+        return -1;
+    }
+    unsafe { *lang_out = 0 };
+    let probs = unsafe { core::slice::from_raw_parts(probs, h.names.len()) };
+    let list = if candidates.is_null() { Ok("") } else { unsafe { core::ffi::CStr::from_ptr(candidates) }.to_str() };
+    let Ok(list) = list else { return -1 };
+    let list: Vec<&str> = list.split(',').map(str::trim).filter(|c| !c.is_empty()).collect();
+    let Some((lang, p)) = h.model.pick(probs, &list) else { return 0 };
+    if lang.len() >= lang_len {
+        return -1;
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(lang.as_ptr(), lang_out as *mut u8, lang.len());
+        *lang_out.add(lang.len()) = 0;
+        if !p_out.is_null() {
+            *p_out = p;
+        }
+    }
+    1
+}
+
 /// Whisper log-mel (80 x 3000, channel-major) of the first 30 s, for running Ear-style models.
 /// Rejects models with `n_mels != 80` to prevent fixed-buffer overflow (#118).
 #[unsafe(no_mangle)]

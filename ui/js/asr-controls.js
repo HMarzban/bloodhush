@@ -8,12 +8,11 @@
  */
 
 import { icon } from "./icons.js";
-import { store, resolveAccent, resolveCustomHudAccent, STUDIO_HUE_SL } from "./store.js";
+import { store, escapeHtml, resolveAccent, resolveCustomHudAccent, STUDIO_HUE_SL } from "./store.js";
 import { rpc, mutate, failText } from "./ipc.js";
+import { langMark, langName, langNames, langsOf } from "./language-parts.js";
 
-export function escapeHtml(s) {
-  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-}
+export { escapeHtml };
 
 /* ==========================================================================
    Range slider: one renderer + one in-place sync shared by every view
@@ -99,11 +98,6 @@ export function languageLabel(state, code) {
   if (!code || code === "auto") return "Auto-Detect";
   const o = state.languageOptions.find((l) => l.code === code);
   return o ? `${o.labelEn} (${o.code})` : code;
-}
-
-/** Drops a model-version note ("(v2 …)") from a language name; dialect and script notes stay. */
-function langName(o) {
-  return o.labelEn.replace(/\s*\(v\d[^)]*\)/i, "");
 }
 
 /** Searchable list panel shared by Studio pickers and the HUD language chip. */
@@ -257,11 +251,15 @@ export function wireWordChips(root) {
   });
 }
 
+/** The language that is written now; in a finished text all of them. Empty until the first one is found. */
+export function shownLangs(d) {
+  return d.phase === "committed" ? langsOf({ parts: d.parts, lang: d.detectedLang }) : langsOf({ lang: d.detectedLang });
+}
+
 export function lidPill(dictation) {
-  const code = (dictation.detectedLang || "en").toUpperCase();
-  const c = dictation.detectedLangConfidence;
-  const title = typeof c === "number" ? `Detected language: ${code} (${Math.round(c * 100)}%)` : `Detected language: ${code}`;
-  return `<span class="lid-pill mono" title="${escapeHtml(title)}">${escapeHtml(code)}</span>`;
+  const codes = shownLangs(dictation);
+  const title = codes.length ? `Language: ${langNames(codes)}` : "The language is not known yet";
+  return `<span class="lid-pill mono" title="${escapeHtml(title)}">${escapeHtml(langMark(codes) || "AUTO")}</span>`;
 }
 
 /**
@@ -285,12 +283,27 @@ export function liveText(d) {
   return { body, tail, full: [body, tail].filter(Boolean).join(" ").trim() };
 }
 
+/**
+ * The same text as parts, when more than one language was spoken: `mark(settled, newest)` gives the HTML of the part
+ * that is still being written. Empty for a text in one language.
+ */
+export function liveParts(d, mark) {
+  if ((d.parts?.length || 0) < 2) return [];
+  const { body, tail } = liveText(d);
+  const settled = d.finalText || "";
+  const open = body.startsWith(settled) ? body.slice(settled.length).trim() : "";
+  const last = d.parts.at(-1);
+  const text = [last.text, open].filter(Boolean).join(" ");
+  return [...d.parts.slice(0, -1), { ...last, text, html: mark(text, tail) }].filter((p) => p.text || p.html);
+}
+
 /** Reset every live dictation field (Clear button). */
 export function clearLiveText(s) {
   s.dictation.finalText = "";
   s.dictation.interimText = "";
   s.dictation.openText = "";
   s.dictation.tailText = "";
+  s.dictation.parts = [];
   s.dictation.words = [];
   s.dictation.eouProb = null;
   s.dictation.elapsedMs = 0;
@@ -299,11 +312,11 @@ export function clearLiveText(s) {
 /* ==========================================================================
    Engine settings (AsrConfig via asr.setConfig), rendered inside Languages > Advanced
    ========================================================================== */
-function asrSwitch(id, checked, label, title) {
+function asrSwitch(id, checked, label, title, disabled = false) {
   return `
     <div class="inset-row" title="${escapeHtml(title)}">
       <label class="ui-prose" for="${id}">${label}</label>
-      <button type="button" role="switch" class="switch" id="${id}" aria-checked="${Boolean(checked)}" data-asr-switch></button>
+      <button type="button" role="switch" class="switch" id="${id}" aria-checked="${Boolean(checked)}" data-asr-switch${disabled ? " disabled" : ""}></button>
     </div>
   `;
 }
@@ -331,6 +344,7 @@ export function renderAsrControls(state) {
       <div class="inset-group">
         ${asrSwitch("asr-lowcpu", a.lowCpu, "Save Power", "Uses less of the processor, for battery and long meetings")}
         ${asrSwitch("asr-tinylid", a.enableTinylid, "Detect the Language", "Detects the spoken language")}
+        ${asrSwitch("asr-follow", a.enableTinylid && a.followLanguage, "Follow Language Changes", "When you go on in another language, the text follows. Looks only among the Languages to Detect.", !a.enableTinylid)}
         ${asrSwitch("asr-tinypar", a.enableTinypar, "Add Punctuation", "Adds punctuation, casing and paragraphs")}
         <div class="inset-row" title="Hears where speech begins and ends">
           <span class="ui-prose">Speech Detection</span>
@@ -340,7 +354,7 @@ export function renderAsrControls(state) {
 
       ${packs.length ? `
         <div>
-          <h3 class="group-label ui-prose" title="Limits detection to these languages. With none selected, every installed language counts.">Languages to Detect</h3>
+          <h3 class="group-label ui-prose" title="Limits detection to these languages. With none selected, every installed language counts. Fewer languages mean fewer mistakes.">Languages to Detect</h3>
           <div class="region-pills">
             ${packs.map((p) => `
               <button type="button" aria-pressed="${p.languages.some((l) => cand.has(l))}" data-lid-pack="${escapeHtml(p.id)}" ${a.enableTinylid ? "" : "disabled"} title="${escapeHtml(p.languages.join(", "))}">${escapeHtml(p.nameEn.split(/[,(]/)[0].trim())}</button>
@@ -382,7 +396,7 @@ export function renderAsrControls(state) {
 }
 
 export const ASR_DEFAULTS = Object.freeze({
-  beam: 4, lowCpu: false, threads: 0, enableTinypar: true, enableTinylid: true,
+  beam: 4, lowCpu: false, threads: 0, enableTinypar: true, enableTinylid: true, followLanguage: true,
   lidCandidates: [], contextScore: 1.3, contextDescription: "",
 });
 
@@ -405,6 +419,13 @@ function pushAsr(patch) {
   rpc("asr.setConfig", { ...store.getState().asr }).catch(() => {});
 }
 
+/** From now on the languages of this pack may be detected too. */
+export function addLidPack(packId) {
+  const s = store.getState();
+  const pack = s.models.packs.find((p) => p.id === packId);
+  if (pack) pushAsr({ lidCandidates: [...new Set([...(s.asr.lidCandidates || []), ...pack.languages])] });
+}
+
 export function wireAsrControls(root) {
   root.querySelectorAll("[data-asr-range]").forEach((el) => {
     el.addEventListener("change", () => {
@@ -413,7 +434,7 @@ export function wireAsrControls(root) {
       pushAsr({ [key]: v });
     });
   });
-  const flags = { "asr-lowcpu": "lowCpu", "asr-tinylid": "enableTinylid", "asr-tinypar": "enableTinypar" };
+  const flags = { "asr-lowcpu": "lowCpu", "asr-tinylid": "enableTinylid", "asr-follow": "followLanguage", "asr-tinypar": "enableTinypar" };
   root.querySelectorAll("[data-asr-switch]").forEach((el) => {
     el.addEventListener("click", () => {
       const key = flags[el.id];

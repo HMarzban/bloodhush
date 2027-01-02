@@ -1,4 +1,4 @@
 Workspace {
-    members: ["packages/*"]
+    members: ["packages/*", "tools/speak"]
     toolchain: "0.0.28"
 }

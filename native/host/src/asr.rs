@@ -178,6 +178,14 @@ unsafe extern "C" {
         lang_len: usize,
         p_out: *mut f32,
     ) -> i32;
+    fn tinylid_pick(
+        m: *const TinylidModel,
+        probs: *const f32,
+        candidates: *const c_char,
+        lang_out: *mut c_char,
+        lang_len: usize,
+        p_out: *mut f32,
+    ) -> i32;
     fn tinylid_restrict(
         m: *const TinylidModel,
         probs: *const f32,
@@ -915,6 +923,55 @@ pub unsafe extern "C" fn lede_lid_detect(
     tinylid_detect(m, pcm, n, candidates, lang_out, lang_len, p_out)
 }
 
+/// Everything the app asks about a stretch of sound, with one pass of the speech detector and one of the model.
+/// Returns the number of speech samples. With fewer than `min_voiced` the model does not run and nothing else is set.
+/// `probs_out`: the likeliest of `candidates`, then `current`, then the likeliest of all languages.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_lid_hear(
+    m: *const TinylidModel,
+    pcm: *const f32,
+    n: usize,
+    min_voiced: u64,
+    candidates: *const c_char,
+    current: *const c_char,
+    lang_out: *mut c_char,
+    lang_len: usize,
+    any_out: *mut c_char,
+    any_len: usize,
+    probs_out: *mut f32,
+    probs_len: usize,
+) -> i64 {
+    if m.is_null() || pcm.is_null() || lang_out.is_null() || lang_len == 0 || any_out.is_null() || any_len == 0 || probs_out.is_null() {
+        return LEDE_ERR_INVALID_ARG as i64;
+    }
+    if probs_len < 3 {
+        return LEDE_ERR_BUF_TOO_SMALL as i64;
+    }
+    *lang_out = 0;
+    *any_out = 0;
+    let found = std::slice::from_raw_parts_mut(probs_out, 3);
+    found.fill(0.0);
+    let mut speech = vec![0.0f32; n];
+    let voiced = tinylid_speech(m, pcm, n, speech.as_mut_ptr());
+    // No speech detector: everything counts as speech
+    let (audio, len) = if voiced < 0 { (pcm, n) } else { (speech.as_ptr(), voiced as usize) };
+    if len == 0 || (len as u64) < min_voiced {
+        return len as i64;
+    }
+    let mut probs = vec![0.0f32; tinylid_num_languages(m) as usize];
+    // On one thread: 2 s of speech take 7 ms instead of 4, and a third less processor time
+    if tinylid_predict(m, audio, len, 16_000, 0, probs.as_mut_ptr()) != 0 {
+        return LEDE_ERR_INVALID_ARG as i64;
+    }
+    tinylid_pick(m, probs.as_ptr(), candidates, lang_out, lang_len, &mut found[0]);
+    if !current.is_null() && *current != 0 {
+        let mut same = [0 as c_char; 32];
+        tinylid_pick(m, probs.as_ptr(), current, same.as_mut_ptr(), same.len(), &mut found[1]);
+    }
+    tinylid_pick(m, probs.as_ptr(), std::ptr::null(), any_out, any_len, &mut found[2]);
+    len as i64
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lede_lid_restrict(
     m: *const TinylidModel,
@@ -1141,5 +1198,39 @@ mod tests {
     fn automatic_threads_are_at_least_one_and_at_most_four() {
         assert!((1..=4).contains(&auto_threads()));
         assert!(auto_threads() <= detect_perf_cores());
+    }
+
+    /// With the real models: `TINYASR_TEST_MODELS=<folder> TINYASR_TEST_CLIP=<16 kHz mono 16-bit wav in English>`.
+    /// One answer must be what the separate questions gave.
+    #[test]
+    fn one_question_answers_like_the_separate_ones() {
+        let (Ok(dir), Ok(clip)) = (std::env::var("TINYASR_TEST_MODELS"), std::env::var("TINYASR_TEST_CLIP")) else { return };
+        let model = std::fs::read(format!("{dir}/tinylid.bin")).unwrap();
+        let vad = std::fs::read(format!("{dir}/silero_vad.onnx")).unwrap();
+        let wav = std::fs::read(clip).unwrap();
+        let pcm: Vec<f32> = wav[44..44 + 2 * 48_000].chunks_exact(2).map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0).collect();
+        unsafe {
+            let m = lede_lid_load(model.as_ptr(), model.len());
+            assert_eq!(lede_lid_set_vad(m, vad.as_ptr(), vad.len()), LEDE_OK);
+            let detect = |list: &std::ffi::CStr| {
+                let (mut lang, mut p) = ([0 as c_char; 32], 0.0f32);
+                let found = lede_lid_detect(m, pcm.as_ptr(), pcm.len(), list.as_ptr(), lang.as_mut_ptr(), 32, &mut p);
+                assert_eq!(found, 1);
+                (CStr::from_ptr(lang.as_ptr()).to_str().unwrap().to_owned(), p)
+            };
+            let hear = |min: u64| {
+                let (mut lang, mut any, mut p) = ([0 as c_char; 32], [0 as c_char; 32], [9.0f32; 3]);
+                let voiced = lede_lid_hear(m, pcm.as_ptr(), pcm.len(), min, c"es,en".as_ptr(), c"es".as_ptr(), lang.as_mut_ptr(), 32, any.as_mut_ptr(), 32, p.as_mut_ptr(), 3);
+                (voiced, CStr::from_ptr(lang.as_ptr()).to_str().unwrap().to_owned(), CStr::from_ptr(any.as_ptr()).to_str().unwrap().to_owned(), p)
+            };
+            let (voiced, lang, any, p) = hear(16_000);
+            assert!(voiced > 16_000 && voiced <= pcm.len() as i64);
+            assert_eq!((lang, p[0]), detect(c"es,en"));
+            assert_eq!(p[1], detect(c"es").1);
+            assert_eq!((any, p[2]), detect(c""));
+            let (few, lang, any, p) = hear(1 << 40);
+            assert_eq!((few, lang.as_str(), any.as_str(), p), (voiced, "", "", [0.0; 3]));
+            lede_lid_free(m);
+        }
     }
 }

@@ -1,0 +1,289 @@
+/// Follows the language while someone speaks, also inside a sentence. Only the rule is here: it gets sound, says when to
+/// listen for the language, gets the answer, and says where the language turned. It opens nothing and asks nobody, so the
+/// tests need neither a microphone nor a model.
+///
+/// The rule and most of its numbers come from TinyDictate (`LiveLanguageTracker.kt`, MIT, see NOTICE). Ours listens less
+/// often while the language stays the same.
+namespace core_models
+
+/// 100 ms at 16 kHz. All lengths below count such chunks.
+pub const FOLLOW_CHUNK: u64 = 1_600u64
+const KEEP: u64 = 40u64
+const WINDOW: u64 = 20u64
+const MIN_CHUNKS: u64 = 8u64
+const MAX_REWIND: u64 = 32u64
+const MIN_REWIND: u64 = 8u64
+const ASK_EVERY: u64 = 3u64
+/// Used after two answers in a row that were surely the language being written. A change is found as soon as before.
+const ASK_EVERY_WHEN_CALM: u64 = 6u64
+const UTTERANCE_END: u64 = 5u64
+const NEW_UTTERANCE: u64 = 7u64
+/// Speech that must be in the window before its language is asked for, in samples
+const MIN_VOICED: u64 = 16_000u64
+const MIN_VOICED_WHOLE: u64 = 11_200u64
+/// Loudness is kept as its square. A chunk counts as spoken above 0.002, and above 0.15 of the loudest one.
+const MIN_POWER: f32 = 0.000004f32
+const LOUD_SHARE: f32 = 0.0225f32
+const SURE: f32 = 0.80f32
+const SURE_WHOLE: f32 = 0.85f32
+/// Without new words on the screen there is little to lose, so weaker evidence is enough
+const UNWRITTEN: u64 = 12u64
+const SURE_UNWRITTEN: f32 = 0.60f32
+const LONG_UNWRITTEN: u64 = 20u64
+const SURE_LONG_UNWRITTEN: f32 = 0.20f32
+const UNWRITTEN_SHARE: f32 = 0.90f32
+/// A language far likelier than the one being written wins after some answers, even if it scores low
+const FAR_MIN: f32 = 0.15f32
+const FAR_SHARE: f32 = 0.85f32
+const FAR_VOTES: u64 = 4u64
+const FAR_BEFORE: u64 = 4u64
+const GROWTH_MARGIN: u64 = 6u64
+const SURE_RETURN: f32 = 0.60f32
+
+/// Listen to `LanguageFollower.window` and give the result to `LanguageFollower.answer`.
+@derive(Eq, Copy, Show)
+pub struct LanguageQuestion {
+    from: u64
+    /// A stretch of speech has ended and is heard as a whole
+    whole: bool
+    pub min_voiced: u64
+}
+
+/// What was heard in a window. Probabilities count against all languages that the model knows.
+@derive(Eq, Show)
+pub struct HeardLanguage {
+    pub voiced: u64 = 0u64
+    /// The likeliest of the languages a person chose
+    pub lang: Option<str> = .None
+    pub prob: f32 = 0.0f32
+    pub current_prob: f32 = 0.0f32
+    /// The likeliest of all languages
+    pub any_lang: Option<str> = .None
+    pub any_prob: f32 = 0.0f32
+}
+
+/// Write everything from `at_sample` on again, in `lang`.
+@derive(Eq, Show)
+pub struct LanguageTurn {
+    pub lang: str
+    pub prob: f32
+    pub at_sample: u64
+}
+
+/// The text had `words` words from chunk `index` on, when `spoken` chunks had been spoken.
+@derive(Copy)
+priv struct Growth {
+    words: u64
+    index: u64
+    spoken: u64
+}
+
+pub struct LanguageFollower {
+    /// The newest sound. It begins with chunk `first`, and may end with a part of a chunk.
+    priv pcm: Vec<f32> = []
+    priv first: u64 = 0u64
+    /// One for each whole chunk in `pcm`
+    priv powers: Vec<f32> = []
+    priv next: u64 = 0u64
+    /// Sound before this belongs to the language before
+    priv lang_start: u64 = 0u64
+    priv utterance_start: u64 = 0u64
+    priv spoken: u64 = 0u64
+    priv asked_at: u64 = 0u64
+    priv quiet: u64 = 0u64
+    priv calm: u64 = 0u64
+    priv growths: Vec<Growth> = []
+    /// Turned only because the Hindi model did not write English that was spoken
+    priv borrowed: bool = false
+    priv rival: str = ""
+    priv rival_votes: u64 = 0u64
+    priv far: str = ""
+    priv far_votes: u64 = 0u64
+    priv far_since: u64 = 0u64
+}
+
+pub fn LanguageFollower.new() -> LanguageFollower {
+    LanguageFollower { growths: [Growth { words: 0u64, index: 0u64, spoken: 0u64 }] }
+}
+
+/// True when the model of `current` already writes what is spoken in `heard`. The Hindi model writes English words and
+/// sentences, and people mix the two all the time.
+priv fn covers(current: str, heard: str) -> bool {
+    current == heard || (current == "hi" && heard == "en")
+}
+
+priv fn minus(a: u64, b: u64) -> u64 {
+    if a > b { a - b } else { 0u64 }
+}
+
+/// Sound that was just given to the recognizer, which has written `words` words by now. `ask` is false for sound whose
+/// language is already known.
+pub fn LanguageFollower.push(mut f: LanguageFollower, pcm: [f32], words: u64, ask: bool = true) -> Option<LanguageQuestion> {
+    for s in pcm { f.pcm.push(s) }
+    let question: Option<LanguageQuestion> = .None
+    loop {
+        let at = f.powers.len() * FOLLOW_CHUNK
+        if f.pcm.len() < at + FOLLOW_CHUNK { break }
+        let sum = 0.0f32
+        for i in at..at + FOLLOW_CHUNK { sum += f.pcm[i] * f.pcm[i] }
+        if take_chunk(mut f, sum / FOLLOW_CHUNK.to_f32(), words, ask) is .Some(q) { question = .Some(q) }
+    }
+    question
+}
+
+priv fn take_chunk(mut f: LanguageFollower, power: f32, words: u64, ask: bool) -> Option<LanguageQuestion> {
+    let index = f.next
+    f.next += 1u64
+    f.powers.push(power)
+    if f.powers.len() >= 2u64 * KEEP {
+        let drop = f.powers.len() - KEEP
+        f.powers = f.powers.slice(drop, f.powers.len())
+        f.pcm = f.pcm.slice(drop * FOLLOW_CHUNK, f.pcm.len())
+        f.first += drop
+    }
+    let loudest = 0.0f32
+    for i in minus(f.powers.len(), KEEP)..f.powers.len() { loudest = std.num.max(loudest, f.powers[i]) }
+    if power > std.num.max(MIN_POWER, LOUD_SHARE * loudest) {
+        if f.quiet >= NEW_UTTERANCE {
+            f.utterance_start = minus(index, 2u64)
+            f.asked_at = f.spoken
+        }
+        f.spoken += 1u64
+        f.quiet = 0u64
+    } else {
+        f.quiet += 1u64
+    }
+
+    // The recognizer often changes its mind about the last words, which is no sign of new ones
+    f.growths.retain { g => g.words <= words }
+    if f.growths.len() == 0u64 || words > f.growths[f.growths.len() - 1u64].words {
+        f.growths.push(Growth { words, index, spoken: f.spoken })
+    }
+    if !ask {
+        f.asked_at = f.spoken
+        return .None
+    }
+    // A short answer may be over before two questions fit, so there is one more in the pause after it
+    let whole = f.quiet == UTTERANCE_END
+    let every = if f.calm >= 2u64 { ASK_EVERY_WHEN_CALM } else { ASK_EVERY }
+    if whole || (f.quiet == 0u64 && f.spoken - f.asked_at >= every) { question(mut f, whole) } else { .None }
+}
+
+/// The last question, when the dictation stops right after speech.
+pub fn LanguageFollower.finish(mut f: LanguageFollower) -> Option<LanguageQuestion> {
+    if f.spoken == 0u64 || f.quiet >= UTTERANCE_END { return .None }
+    question(mut f, true)
+}
+
+priv fn question(mut f: LanguageFollower, whole: bool) -> Option<LanguageQuestion> {
+    let from = std.num.max(f.lang_start, f.utterance_start)
+    if f.next - from < MIN_CHUNKS { return .None }
+    f.asked_at = f.spoken
+    let length = if whole { WINDOW + UTTERANCE_END } else { WINDOW }
+    .Some(LanguageQuestion {
+        from: std.num.max(from, minus(f.next, length))
+        whole
+        min_voiced: if whole { MIN_VOICED_WHOLE } else { MIN_VOICED }
+    })
+}
+
+/// The sound a question is about.
+pub fn LanguageFollower.window(f: LanguageFollower, q: LanguageQuestion) -> Vec<f32> {
+    f.pcm.slice((q.from - f.first) * FOLLOW_CHUNK, f.powers.len() * FOLLOW_CHUNK)
+}
+
+/// The sound from a turn until now.
+pub fn LanguageFollower.since(f: LanguageFollower, turn: LanguageTurn) -> Vec<f32> {
+    f.pcm.slice(turn.at_sample - f.first * FOLLOW_CHUNK, f.pcm.len())
+}
+
+/// Takes what was heard in the window of `q`, while the text is written in `current`.
+pub fn LanguageFollower.answer(mut f: LanguageFollower, q: LanguageQuestion, heard: HeardLanguage, current: str) -> Option<LanguageTurn> {
+    if heard.voiced < q.min_voiced { return .None }
+    let lang = heard.lang ?? ""
+    let p = heard.prob
+    f.calm = if lang == current && p >= SURE { f.calm + 1u64 } else { 0u64 }
+    let share = if lang == "" || covers(current, lang) || p < FAR_MIN { 0.0f32 } else { p / (p + heard.current_prob) }
+    count_far(mut f, lang, share)
+    if lang == "" {
+        f.rival_votes = 0u64
+        f.rival = ""
+        return .None
+    }
+    let from = std.num.max(f.lang_start, f.utterance_start)
+    let oldest = std.num.max(from, minus(f.next, KEEP))
+
+    let growth = f.growths[f.growths.len() - 1u64]
+    let unwritten = f.spoken - growth.spoken
+    if lang != current && unwritten >= UNWRITTEN
+        && (p >= SURE_UNWRITTEN || (unwritten >= LONG_UNWRITTEN && p >= SURE_LONG_UNWRITTEN) || share >= UNWRITTEN_SHARE) {
+        // Begin where the words stopped. Hindi writes along closely, so English began right there. Other models may still
+        // owe the end of their own sentence, so the pause after it is looked for.
+        let earliest = std.num.max(oldest, minus(growth.index, GROWTH_MARGIN))
+        let covered = covers(current, lang)
+        let start = quietest(f, earliest, if covered { growth.index + GROWTH_MARGIN } else { f.next })
+        let t = turn(mut f, start, lang, p)
+        f.borrowed = covered
+        return .Some(t)
+    }
+    if f.borrowed && q.whole && lang != current && covers(lang, current) && p >= SURE_RETURN {
+        return .Some(turn(mut f, oldest, lang, p))
+    }
+    if f.far_votes >= (if q.whole { FAR_VOTES - 1u64 } else { FAR_VOTES }) {
+        let start = quietest(f, std.num.max(oldest, minus(f.far_since, WINDOW)), minus(f.far_since, FAR_BEFORE))
+        return .Some(turn(mut f, start, lang, p))
+    }
+    if p < SURE || covers(current, lang) {
+        f.rival = ""
+        f.rival_votes = 0u64
+        return .None
+    }
+    let votes = if q.whole && q.from == f.utterance_start && p >= SURE_WHOLE { 2u64 } else { 1u64 }
+    f.rival_votes = if f.rival == lang { f.rival_votes + votes } else { votes }
+    f.rival = lang.clone()
+    if f.rival_votes < 2u64 { return .None }
+    .Some(turn(mut f, quietest(f, std.num.max(from, minus(f.next, MAX_REWIND)), f.next), lang, p))
+}
+
+priv fn count_far(mut f: LanguageFollower, lang: str, share: f32) {
+    // Indian names, and sentences with English words in them, sound like Hindi to the model
+    if lang == "" || share < FAR_SHARE || lang == "hi" {
+        f.far = ""
+        f.far_votes = 0u64
+        return
+    }
+    if lang != f.far {
+        f.far = lang.clone()
+        f.far_votes = 0u64
+        f.far_since = minus(f.next, 1u64)
+    }
+    f.far_votes += 1u64
+}
+
+/// Words rarely change their language in the middle, so the cut is where the voice is quietest.
+priv fn quietest(f: LanguageFollower, earliest: u64, latest: u64) -> u64 {
+    let first = std.num.max(earliest, f.first)
+    let last = std.num.max(first, std.num.min(latest, minus(f.next, MIN_REWIND + 1u64)))
+    let best = first
+    let best_power = 1.0e9f32
+    for i in first..last + 1u64 {
+        let power = f.powers[i - f.first] + f.powers[std.num.min(i + 1u64, f.next - 1u64) - f.first]
+        if power < best_power {
+            best_power = power
+            best = i
+        }
+    }
+    best
+}
+
+priv fn turn(mut f: LanguageFollower, start: u64, lang: str, prob: f32) -> LanguageTurn {
+    f.lang_start = start
+    f.rival = ""
+    f.rival_votes = 0u64
+    f.far = ""
+    f.far_votes = 0u64
+    f.borrowed = false
+    f.calm = 0u64
+    f.growths = [Growth { words: 0u64, index: minus(f.next, 1u64), spoken: f.spoken }]
+    LanguageTurn { lang: lang.clone(), prob, at_sample: start * FOLLOW_CHUNK }
+}

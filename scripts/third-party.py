@@ -15,9 +15,9 @@ TARGETS = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "x86_64-pc-window
 TEXTS = re.compile(r"^(licen[cs]e|copying|notice|copyright|unlicense)", re.I)
 RULE = "=" * 78
 
-SILERO = """MIT License
+MIT = """MIT License
 
-Copyright (c) 2020-present Silero Team
+Copyright (c) {}
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -86,7 +86,8 @@ def generate(packs):
         "Bloodhush carries a changed copy. NOTICE lists the changed files. The licence is the same\nApache License 2.0 as in LICENSE.",
         "TinyASR, TinyLID and TinyPAR models (Apache-2.0), downloaded by the app and not part of it,\n"
         "https://huggingface.co/TelegramMessenger/TinyASR",
-        "Silero VAD (MIT), a model downloaded by the app and not part of it,\nhttps://github.com/snakers4/silero-vad\n\n" + SILERO,
+        "Silero VAD (MIT), a model downloaded by the app and not part of it,\nhttps://github.com/snakers4/silero-vad\n\n" + MIT.format("2020-present Silero Team"),
+        "TinyDictate (MIT), https://github.com/deepakness/TinyDictate\nThe rule that follows the language of a speaker, rewritten in Blood.\n\n" + MIT.format("2026 deepakness"),
         "Blood runtime and standard library (MIT), https://blood-lang.org\n\n" + read(blood / "LICENSE"),
         "Blood, its own third-party notices\n\n" + read(blood / "THIRD-PARTY-NOTICES.md"),
         "Unicode data in the Blood standard library (Unicode-3.0)\n\n" + read(blood / "UNICODE-LICENSE.txt"),

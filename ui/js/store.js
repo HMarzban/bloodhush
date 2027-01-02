@@ -583,6 +583,7 @@ export function createInitialState() {
       threads: 0, // 0 = auto P-cores
       enableTinypar: true,
       enableTinylid: true,
+      followLanguage: true,
       lidCandidates: [], // empty = all installed packs
       contextScore: 1.3,
       contextDescription: "",
@@ -597,10 +598,10 @@ export function createInitialState() {
       openText: "",
       tailText: "",
       finalText: "",
+      parts: [], // the same text by language: { lang, rtl, text }. Empty for one language
       eouProb: null,
       vadProb: 0,
-      detectedLang: "en",
-      detectedLangConfidence: null,
+      detectedLang: null, // null: nothing was heard yet
       detectedLangRtl: false,
       activeLangSetting: "auto",
       activeProfileId: "code",
@@ -609,6 +610,9 @@ export function createInitialState() {
       clipboardOnlyNotice: null,
       lastError: null,
       lidSuggestion: null,
+      turnedTo: null, // the language that the text went on in
+      explainedLang: null, // the first change ever is explained for a moment
+      unopenedLang: null,
       micConnecting: false,
       meetingMode: false,
       words: [],
@@ -722,10 +726,14 @@ function normalizePack(p) {
   };
 }
 
+export function escapeHtml(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
 export function normalizeRecord(r) {
   const durationMs = typeof r.durationMs === "number" ? r.durationMs : Math.round((r.durationSec || 0) * 1000);
   const createdAtMs = typeof r.createdAtMs === "number" ? r.createdAtMs : (r.createdAt ? Date.parse(r.createdAt) : Date.now());
-  return { ...r, durationMs, createdAtMs, words: Array.isArray(r.words) ? r.words : [], segments: Array.isArray(r.segments) ? r.segments : [] };
+  return { ...r, durationMs, createdAtMs, words: Array.isArray(r.words) ? r.words : [], parts: Array.isArray(r.parts) ? r.parts : [], segments: Array.isArray(r.segments) ? r.segments : [] };
 }
 
 class LedeStore {
@@ -959,6 +967,8 @@ class LedeStore {
           Object.assign(s.dictation, snapshot.dictation);
           if (!("pinnedProfileId" in snapshot.dictation)) s.dictation.pinnedProfileId = null;
           if (!("lidSuggestion" in snapshot.dictation)) s.dictation.lidSuggestion = null;
+          if (!("detectedLang" in snapshot.dictation)) s.dictation.detectedLang = null;
+          if (!("parts" in snapshot.dictation)) s.dictation.parts = [];
           if (!("clipboardOnlyNotice" in snapshot.dictation)) s.dictation.clipboardOnlyNotice = null;
           if (isInitial) this.openedOnResult = snapshot.dictation.phase === "committed";
         } else {

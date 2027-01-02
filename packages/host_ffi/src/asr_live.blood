@@ -84,6 +84,7 @@ pub struct ParsedSessionEvents {
     pub replace_words: Option<Vec<core_protocol.WordTimestamp>> = .None
     pub open_text: str = ""
     pub tail_text: str = ""
+    pub open_words: Vec<core_protocol.WordTimestamp> = []
     pub saw_partial: bool = false
     pub saw_eou: bool = false
     pub eou_prob: Option<f32> = .None
@@ -107,11 +108,15 @@ pub fn parse_tinyasr_session_events(json_str: str) -> ParsedSessionEvents {
         match ev_type {
             "partial" => {
                 res.saw_partial = true
+                res.open_words.clear()
                 if ev.get_view("open") is .Some(ov) {
-                    res.open_text = join_tinyasr_words_value(ov.clone())
+                    res.open_words = parse_tinyasr_words_value(ov.clone())
+                    res.open_text = lede_core.join_word_timestamps(res.open_words.view_of())
                 }
                 if ev.get_view("tail") is .Some(tv2) {
-                    res.tail_text = join_tinyasr_words_value(tv2.clone())
+                    let tail = parse_tinyasr_words_value(tv2.clone())
+                    res.tail_text = lede_core.join_word_timestamps(tail.view_of())
+                    for w in tail { res.open_words.push(w.clone()) }
                 }
             }
             // `commit` / `replace` fold in event order: a `replace` resets the word list,
@@ -879,45 +884,29 @@ pub layer AsrEngine.Live: lede_core.AsrEngine needs { HostRaw } {
         if old is .Some(o) { HostRaw.lid_free(o) }
     }
 
-    fn detect_language(pcm: [f32], candidates_csv: str) -> Option<(str, f32)> {
+    fn hear_language(pcm: [f32], min_voiced: u64, candidates_csv: str, current: str) -> core_models.HeardLanguage {
         let lid_opt = state.with_mutex { mut st => st.lid }
-        let .Some(lid) = lid_opt else { return .None }
-        lid_detect_pcm(lid, pcm, candidates_csv)
-    }
-
-    fn detect_language_detailed(pcm: [f32], candidates_csv: str) -> lede_core.LidDetailedResult {
-        let lid_opt = state.with_mutex { mut st => st.lid }
-        let .Some(lid) = lid_opt else { return lede_core.LidDetailedResult {} }
-        let unrestricted = lid_detect_pcm(lid, pcm, "")
-        let restricted = if candidates_csv == "" {
-            unrestricted.clone()
-        } else {
-            lid_detect_pcm(lid, pcm, candidates_csv)
+        let .Some(lid) = lid_opt else { return core_models.HeardLanguage {} }
+        if pcm.len() == 0u64 { return core_models.HeardLanguage {} }
+        provide { std.mem.Arena } {
+            let cands: Option<std.ffi.CStr> = if candidates_csv == "" { .None } else { (try std.ffi.CStr.from_str(candidates_csv)).ok() }
+            let cur: Option<std.ffi.CStr> = if current == "" { .None } else { (try std.ffi.CStr.from_str(current)).ok() }
+            let lang_buf = Vec.filled<u8>(32u64, 0u8)
+            let any_buf = Vec.filled<u8>(32u64, 0u8)
+            let probs = Vec.filled<f32>(3u64, 0.0f32)
+            let voiced = HostRaw.lid_hear(lid, pcm, min_voiced, cands, cur, mut lang_buf, mut any_buf, mut probs)
+            if voiced < 0i64 { return core_models.HeardLanguage {} }
+            let lang = cbuf_to_str(lang_buf.view_of(), lang_buf.len())
+            let any = cbuf_to_str(any_buf.view_of(), any_buf.len())
+            core_models.HeardLanguage {
+                voiced: voiced.to_u64()
+                lang: if lang != "" { .Some(lang) } else { .None }
+                prob: probs[0u64]
+                current_prob: probs[1u64]
+                any_lang: if any != "" { .Some(any) } else { .None }
+                any_prob: probs[2u64]
+            }
         }
-        let (r_lang, r_prob): (Option<str>, f32) = match restricted {
-            .Some((l, p)) => (Option<str>.Some(l), p)
-            .None => (Option<str>.None, 0.0f32)
-        }
-        let (u_lang, u_prob): (Option<str>, f32) = match unrestricted {
-            .Some((l, p)) => (Option<str>.Some(l), p)
-            .None => (Option<str>.None, 0.0f32)
-        }
-        lede_core.LidDetailedResult {
-            restricted_lang: r_lang
-            restricted_prob: r_prob
-            unrestricted_lang: u_lang
-            unrestricted_prob: u_prob
-        }
-    }
-
-    fn lid_speech_samples(pcm: [f32]) -> u64 {
-        let lid_opt = state.with_mutex { mut st => st.lid }
-        let .Some(lid) = lid_opt else { return 0u64 }
-        if pcm.len() == 0u64 { return 0u64 }
-        let out = Vec.filled<f32>(pcm.len(), 0.0f32)
-        let n = HostRaw.lid_speech(lid, pcm, mut out)
-        if n < 0i64 { return pcm.len() }
-        n.to_u64()
     }
 
     fn detect_wav_language(wav_path: str, candidates_csv: str) -> Option<(str, f32)> fails { lede_core.AsrHostError } {
@@ -995,6 +984,7 @@ pub layer AsrEngine.Live: lede_core.AsrEngine needs { HostRaw } {
             open_text: evs.open_text.clone()
             tail_text: evs.tail_text.clone()
             has_partial: evs.saw_partial
+            open_words: evs.open_words.clone()
             words: delta
             eou_prob: evs.eou_prob
             eou_at_sec: evs.eou_at_sec

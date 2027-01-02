@@ -227,6 +227,7 @@ pub shareable extern service HostRaw {
     fn lid_speech(m: LidModelHandle, audio: [f32], mut out: [f32]) -> i64 = "lede_lid_speech"
     fn lid_log_mel(m: LidModelHandle, audio: [f32], sample_rate: u32, mut out: [f32]) -> i32 = "lede_lid_log_mel"
     fn lid_detect(m: LidModelHandle, pcm: [f32], candidates: Option<std.ffi.CStr>, mut lang_out: [u8], mut p_out: f32) -> i32 = "lede_lid_detect"
+    fn lid_hear(m: LidModelHandle, pcm: [f32], min_voiced: u64, candidates: Option<std.ffi.CStr>, current: Option<std.ffi.CStr>, mut lang_out: [u8], mut any_out: [u8], mut probs_out: [f32]) -> i64 = "lede_lid_hear"
     fn lid_free(m: LidModelHandle) = "lede_lid_free"
 
     // 2. Poll-only cross-platform OS shim

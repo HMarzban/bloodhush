@@ -264,6 +264,11 @@ test "History search over Persian, CJK and curly-quoted text uses Unicode word b
     assert p.items[0u64].id == "f1"
     assert p.items[1u64].id == "f2"
 
+    // A text in two languages is found by either
+    records[3u64].parts = [core_protocol.TextPart { lang: "en", text: "a" }, core_protocol.TextPart { lang: "es", text: "b" }]
+    assert search_records(records.view_of(), HistoryQuery { q: .Some("es"), limit: 10u64 }).items[0u64].id == "e1"
+    assert search_records(records.view_of(), HistoryQuery { lang: .Some("es"), limit: 10u64 }).total_matched == 1u64
+
     let zwnj = search_records(records.view_of(), HistoryQuery { q: .Some("آزمایش"), limit: 10u64 })
     assert zwnj.total_matched == 1u64
     assert zwnj.items[0u64].id == "f1"

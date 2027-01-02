@@ -1,0 +1,9 @@
+Package {
+    name: "speak"
+    entry: "speak.main"
+    deps: [
+        Dep { name: "core_protocol" },
+        Dep { name: "lede_core", caps: [.Fs, .Clock], allow_ffi: true },
+        Dep { name: "host_ffi", caps: [.Fs, .Clock], allow_ffi: true },
+    ]
+}

@@ -322,6 +322,12 @@ int32_t           lede_lid_predict_parallel(const lede_lid_model *m, const float
 int32_t           lede_lid_detect(const lede_lid_model *m, const float *pcm, size_t n,
                                   const char *candidates, char *lang_out, size_t lang_len,
                                   float *p_out);
+/* All that the app asks about a stretch of sound, with one pass of the speech detector and one of the model. Returns the
+ * number of speech samples; with fewer than min_voiced the model does not run. probs_out[3]: the likeliest of candidates
+ * (comma-separated), then current, then the likeliest of all languages. */
+int64_t           lede_lid_hear(const lede_lid_model *m, const float *pcm, size_t n, uint64_t min_voiced,
+                                const char *candidates, const char *current, char *lang_out, size_t lang_len,
+                                char *any_out, size_t any_len, float *probs_out, size_t probs_len);
 int32_t           lede_lid_restrict(const lede_lid_model *m, const float *probs, size_t probs_len,
                                     const char *langs, float *out, size_t out_len);
 int64_t           lede_lid_speech(const lede_lid_model *m, const float *audio, size_t n,

@@ -1,5 +1,11 @@
 # Changelog: native/host
 
+## [1.2.0] - in work
+
+### Added
+
+- `lede_lid_hear`: voiced samples, the likeliest of the chosen languages, the likeliest of all and the probability of one language, from one pass of the speech detector and one of the model. 8 ms for 2 s of sound on an M5 Max, on one thread: two threads finish in 5 ms and cost a third more processor time. In the engine: `Model::pick` and `tinylid_pick`.
+
 ## [Unreleased]
 
 ### Changed

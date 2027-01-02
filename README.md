@@ -36,6 +36,7 @@ The current version is 1.1.0, from 2 January 2027. Bloodhush has been public sin
 - 75 languages in 94 script and dialect variants.
 - Each language pack is one download of about 29 to 38 MiB. Some packs hold several languages.
 - Bloodhush can detect which of your installed languages you speak. This needs a helper model of 3.7 MiB.
+- Go on in another of these languages, and the text follows. What was written before stays. The app needs about two seconds of speech to hear the change, so single foreign words stay in the language around them.
 
 **Text**
 

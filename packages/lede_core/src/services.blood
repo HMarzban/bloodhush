@@ -49,15 +49,6 @@ pub struct AsrFileConfig {
     pub ctx_score: f32 = 1.3f32
 }
 
-/// Dual restricted/unrestricted TinyLID result used for Auto-LID and out-of-pack language suggestions.
-@derive(Eq, Show)
-pub struct LidDetailedResult {
-    pub restricted_lang: Option<str> = .None
-    pub restricted_prob: f32 = 0.0f32
-    pub unrestricted_lang: Option<str> = .None
-    pub unrestricted_prob: f32 = 0.0f32
-}
-
 /// Parsed streaming events from one `tinyasr_session_push` call:
 /// - `partial`: two-pass `open_text` (beam-redecoded) + `tail_text` (volatile greedy)
 /// - `commit`: committed `words` with `start_ms`/`end_ms`/`join`
@@ -72,6 +63,8 @@ pub struct AsrStepResult {
     /// True when TinyASR emitted a `"partial"` event in this step (even if empty, replacing prior partial).
     /// When false and no words were committed, prior open/tail text must be preserved across sub-chunk ticks.
     pub has_partial: bool = false
+    /// The words of `open_text` and `tail_text`
+    pub open_words: Vec<core_protocol.WordTimestamp> = []
     pub words: Vec<core_protocol.WordTimestamp> = []
     pub detected_lang: Option<str> = .None
     pub eou_prob: Option<f32> = .None
@@ -215,9 +208,9 @@ pub service AsrEngine {
     fn set_para(pack_id: str, para_path: Option<str>) fails { AsrHostError }
     fn set_threads(pack_id: str, threads: u32)
     fn load_lid(lid_path: str, vad_path: str, threads: u32) fails { AsrHostError }
-    fn detect_language(pcm: [f32], candidates_csv: str) -> Option<(str, f32)>
-    fn detect_language_detailed(pcm: [f32], candidates_csv: str) -> LidDetailedResult
-    fn lid_speech_samples(pcm: [f32]) -> u64
+    /// What is spoken in `pcm`: the likeliest of `candidates_csv`, and how likely `current` is. The model runs once, and
+    /// not at all with less than `min_voiced` samples of speech.
+    fn hear_language(pcm: [f32], min_voiced: u64, candidates_csv: str, current: str) -> core_models.HeardLanguage
     fn detect_wav_language(wav_path: str, candidates_csv: str) -> Option<(str, f32)> fails { AsrHostError }
     fn session_start(cfg: AsrSessionConfig) -> u64 fails { AsrHostError }
     fn session_push(session_handle: u64, pcm: [f32]) -> AsrStepResult fails { AsrHostError }
@@ -297,7 +290,8 @@ priv struct FakeAsrState {
     next_finish: AsrFinishResult
     next_file_result: AsrFinishResult
     next_detected_lang: Option<(str, f32)>
-    next_lid_detailed: Option<LidDetailedResult>
+    next_heard: Option<core_models.HeardLanguage>
+    languages_asked: u64
     voiced_samples_override: Option<u64>
     fail_load: Option<str>
     last_session_cfg: Option<AsrSessionConfig>
@@ -326,7 +320,8 @@ priv fn default_fake_asr_state() -> FakeAsrState {
         next_finish: AsrFinishResult { text: "hello world" }
         next_file_result: AsrFinishResult { text: "file transcript ready" }
         next_detected_lang: .Some(("en", 0.97f32))
-        next_lid_detailed: .None
+        next_heard: .None
+        languages_asked: 0u64
         voiced_samples_override: .None
         fail_load: .None
         last_session_cfg: .None
@@ -348,7 +343,8 @@ pub service FakeAsrCtrl {
     fn set_next_file_result(move res: AsrFinishResult)
     fn set_file_steps(move steps: Vec<FileProgressState>)
     fn set_next_detected_lang(lang: Option<(str, f32)>)
-    fn set_next_lid_detailed(res: Option<LidDetailedResult>)
+    fn set_next_heard(res: Option<core_models.HeardLanguage>)
+    fn languages_asked() -> u64
     fn set_voiced_samples_override(samples: Option<u64>)
     fn set_fail_load(reason: Option<str>)
     fn loaded_packs() -> Vec<str>
@@ -405,8 +401,12 @@ pub layer AsrEngine.Fake: AsrEngine, FakeAsrCtrl {
         state.with_mutex { mut st => st.next_detected_lang = lang.clone() }
     }
 
-    fn set_next_lid_detailed(res: Option<LidDetailedResult>) {
-        state.with_mutex { mut st => st.next_lid_detailed = res.clone() }
+    fn set_next_heard(res: Option<core_models.HeardLanguage>) {
+        state.with_mutex { mut st => st.next_heard = res.clone() }
+    }
+
+    fn languages_asked() -> u64 {
+        state.with_mutex { mut st => st.languages_asked }
     }
 
     fn set_voiced_samples_override(samples: Option<u64>) {
@@ -583,36 +583,27 @@ pub layer AsrEngine.Fake: AsrEngine, FakeAsrCtrl {
         }
     }
 
-    fn detect_language(_pcm: [f32], candidates_csv: str) -> Option<(str, f32)> {
+    fn hear_language(pcm: [f32], min_voiced: u64, candidates_csv: str, current: str) -> core_models.HeardLanguage {
         state.with_mutex { mut st =>
+            let voiced = st.voiced_samples_override ?? pcm.len
+            if voiced == 0u64 || voiced < min_voiced { return core_models.HeardLanguage { voiced } }
             st.last_lid_candidates = candidates_csv.clone()
-            st.next_detected_lang.clone()
-        }
-    }
-
-    fn detect_language_detailed(_pcm: [f32], candidates_csv: str) -> LidDetailedResult {
-        state.with_mutex { mut st =>
-            st.last_lid_candidates = candidates_csv.clone()
-            if st.next_lid_detailed is .Some(d) {
-                return d.clone()
+            st.languages_asked += 1u64
+            if st.next_heard is .Some(h) {
+                let heard = h.clone()
+                heard.voiced = voiced
+                return heard
             }
             match st.next_detected_lang {
-                .Some((l, p)) => LidDetailedResult {
-                    restricted_lang: .Some(l.clone())
-                    restricted_prob: p
-                    unrestricted_lang: .Some(l.clone())
-                    unrestricted_prob: p
+                .Some((l, p)) => core_models.HeardLanguage {
+                    voiced
+                    lang: .Some(l.clone())
+                    prob: p
+                    current_prob: if l == current { p } else { 0.0f32 }
+                    any_lang: .Some(l.clone())
+                    any_prob: p
                 }
-                .None => LidDetailedResult {}
-            }
-        }
-    }
-
-    fn lid_speech_samples(pcm: [f32]) -> u64 {
-        state.with_mutex { mut st =>
-            match st.voiced_samples_override {
-                .Some(n) => n
-                .None => pcm.len
+                .None => core_models.HeardLanguage { voiced }
             }
         }
     }

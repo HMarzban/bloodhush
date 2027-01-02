@@ -11,6 +11,10 @@ The changed files, all under native/host/vendor/tinyasr/src:
 
 and one file was added there: hear.rs
 
+How the app follows the language of a speaker (packages/core_models/src/follow.blood) comes from TinyDictate
+(https://github.com/deepakness/TinyDictate), MIT License, Copyright (c) 2026 deepakness. It was rewritten in Blood
+and changed by the Bloodhush authors.
+
 The app downloads speech models that are not part of this product: TinyASR, TinyLID and TinyPAR
 (Apache License 2.0, https://huggingface.co/TelegramMessenger/TinyASR) and Silero VAD (MIT License,
 https://github.com/snakers4/silero-vad).

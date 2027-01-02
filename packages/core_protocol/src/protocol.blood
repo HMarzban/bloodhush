@@ -370,6 +370,8 @@ pub struct AsrConfig {
     pub threads: u32 = 0u32
     pub enable_tinypar: bool = true
     pub enable_tinylid: bool = true
+    /// The text follows when the person goes on in another language
+    pub follow_language: bool = true
     pub lid_candidates: Vec<str> = []
     pub context_score: f32 = 1.3f32
     pub context_description: str = ""
@@ -441,6 +443,16 @@ pub struct ModelPack {
     pub legacy: bool = false
 }
 
+/// A stretch of a text that was spoken in one language.
+@derive(std.Json, Eq, Show)
+pub struct TextPart {
+    @std.Json(rename_all: "camelCase") pub lang: str
+    pub rtl: bool = false
+    pub text: str
+    /// As it was heard, once the text is finished. A stretch may be all filler words and have an empty `text`.
+    @std.Json(omit_empty: true) pub raw: str = ""
+}
+
 @derive(std.Json, Eq, Show)
 pub struct TranscriptSegment {
     @std.Json(rename_all: "camelCase") pub start_ms: u64
@@ -468,6 +480,8 @@ pub struct TranscriptRecord {
     @std.Json(omit_empty: true) pub unfinished_file: Option<str> = .None
     /// The name of the recording the text was made from. Nothing for what was spoken, and for texts older than 1.1.1.
     @std.Json(omit_empty: true) pub source_file: Option<str> = .None
+    /// The cleaned text, cut where its language changes. Empty for a text in one language.
+    @std.Json(omit_empty: true) pub parts: Vec<TextPart> = []
 }
 
 @derive(std.Json, Eq, Show)
@@ -537,6 +551,8 @@ pub struct DictationSnapshot {
     @std.Json(omit_empty: true) pub eou_prob: Option<f32> = .None
     @std.Json(omit_empty: true) pub detected_lang: Option<str> = .None
     pub detected_lang_rtl: bool = false
+    /// The text so far, or the finished one, cut where its language changes. Empty for a text in one language.
+    @std.Json(omit_empty: true) pub parts: Vec<TextPart> = []
     pub active_lang_setting: str = "auto"
     pub active_profile_id: str = "chat"
     @std.Json(omit_empty: true) pub pinned_profile_id: Option<str> = .None

@@ -151,14 +151,11 @@ test "AsrEngine.Live: typed ModelLoadFailed on corrupt model, ModelNotLoaded wit
         let sess = try lede_core.AsrEngine.session_start(lede_core.AsrSessionConfig { lang: "en" })
         assert sess.err() == .Some(lede_core.AsrHostError.ModelNotLoaded)
         let pcm = Vec.filled<f32>(1600u64, 0.0f32)
-        assert lede_core.AsrEngine.detect_language(pcm.view_of(), "en,ru") == .None
-        assert lede_core.AsrEngine.lid_speech_samples(pcm.view_of()) == 0u64
+        assert lede_core.AsrEngine.hear_language(pcm.view_of(), 1u64, "en,ru", "en") == core_models.HeardLanguage {}
         let push = try lede_core.AsrEngine.session_push(99u64, pcm.view_of())
         assert push.err() is .Some(lede_core.AsrHostError.SessionFailed { .. })
         let step = try lede_core.AsrEngine.file_step(42u64)
         assert step.err() is .Some(lede_core.AsrHostError.SessionFailed { .. })
-        let det = lede_core.AsrEngine.detect_language_detailed(pcm.view_of(), "en,ru")
-        assert det.restricted_lang is .None && det.unrestricted_lang is .None
         lede_core.AsrEngine.shutdown_all()
     }
 }

@@ -44,11 +44,12 @@ make lint         # blood lint (0 findings)
 # Tests (run after modifying the corresponding surface)
 make test         # cargo test (native/host + tinyasr release) + blood test + node --check ui/js/*.js
 make test-rust    # host (64 on macOS, 95 on Linux) + vendor/tinyasr --release --features c-api --target-dir target (50 + 3 + 2; TINYASR_TEST_MODELS=<folder of models> makes the 3 use the real one)
-make test-blood   # blood test                           (195/195)
-make test-asan    # blood test --asan                    (195/195)
+make test-blood   # blood test                           (213/213)
+make test-asan    # blood test --asan                    (213/213)
 make test-ui      # node --check ui/js/*.js              (v1.0.0: 12/12 files)
 PLAYWRIGHT=<path to playwright-core> node tests/ui/check.mjs    # the page: lost app, many tabs, Quit, full disk. Not in CI: playwright-core would be a new dependency
 PLAYWRIGHT=<path to playwright-core> node tests/ui/native.mjs   # every control as on Linux and Windows
+PLAYWRIGHT=<path to playwright-core> node tests/ui/languages.mjs # a dictation in several languages, in every display
 bash tests/linux/smoke.sh <program> <folder of models>          # also in CI: window, tray, dictation, crash, Quit, no browser
 bash tests/linux/install.sh <archive> [archive of 1.0.1]        # also in CI: update, data, removal
 bash tests/linux/memory.sh <program> <folder of models> [count] # also in CI with 30 dictations: memory of the pages, floating display alive
@@ -93,6 +94,7 @@ For UI/website edits, always verify balanced CSS braces, LF line endings (no CRL
 | `packages/lede_core/` | Unified JSON-RPC 2.0 controller, Auto-LID, local rewrite orchestration, `AsrEngine`/`DesktopHost` fakes, `--emit cdylib` C ABI |
 | `packages/host_ffi/` | Safe poll-only C99 FFI bindings (`AsrEngine.Live`, `DesktopHost.Live`) + staged `native/` |
 | `packages/lede_app/` | Desktop shell (single-instance `bloodhush.lock`, pages beside the program, never from the working folder), CLI (`--self-test`, `--doctor`, `--download-model`, `--transcribe`, `--ui-server`) |
+| `tools/speak/` | For measurements: a recording through the real controller and models, `blood build speak.main -o out/speak` |
 | `native/host/` | Unified Rust `staticlib` (`lede_host`), sparse-vendored `vendor/tinyasr/`, `src/{lib,asr,audio,media,download,http_bridge,rewrite,shim}.rs`, `objc/macos_{internal.h,ui.m,audio.m,paste.m}`, `csrc/` (Linux windows, keys, tray in C), `platform/{mod,macos}.rs`, `platform/{linux,windows}/` |
 | `scripts/` | `set-repo.sh` (public address, `--check`), `third-party.py` (licence texts, rerun after a `Cargo.lock` change), `verify-abi.py`, `stage-native.{sh,ps1}`, `package-macos.sh`, `package-linux.sh`, `package-windows.ps1`, `benchmark.sh`, `install-blood.{sh,ps1}` with `blood.sha256` (the compiler for CI, checked; change all three places for a new Blood) |
 | `ui/` | Zero-build 5-section Studio (`index.html`), 6-preset HUD (`hud.html`), `styles/`, `js/` (`earcons.js`, modular `brand.js`) |
@@ -142,7 +144,7 @@ For UI/website edits, always verify balanced CSS braces, LF line endings (no CRL
 Builds are signed ad hoc and not notarized. Commit with a GitHub noreply address.
 
 **Open:**
-- One language for each dictation and file, found once at its start. Speech that changes language in the middle comes out wrong.
+- One language for each file, found once at its start. Dictation follows the language (`core_models/src/follow.blood`, `lede_core/src/following.blood`); measure a change there with `tools/speak` on recordings in two languages, and on one-language ones for needless turns.
 - Linux and Windows: never on a physical computer, with a real microphone, graphics card or several monitors. Recordings are WAV only. Windows files are not signed.
 - Linux: after `apt remove` GNOME keeps the key. At 1.25x on Wayland the app is a little soft (XWayland).
 - Floating display: live text that widens the pill moves it sideways for a single frame now and then. Only the look.

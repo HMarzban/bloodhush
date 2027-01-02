@@ -8,7 +8,7 @@ import { icon } from "./icons.js";
 import { BRAND } from "./brand.js";
 import {
   escapeHtml, renderLanguagePicker, wireLanguagePickers, renderAsrControls, wireAsrControls,
-  renderWordChips, wireWordChips, lidPill, liveText, clearLiveText, setDictationLanguage,
+  renderWordChips, wireWordChips, lidPill, liveParts, liveText, addLidPack, clearLiveText, setDictationLanguage,
   rangeField, syncRange, copyText,
 } from "./asr-controls.js";
 import {
@@ -17,6 +17,7 @@ import {
   holdWhilePressed,
 } from "./store.js";
 import { rpc, mutate, failText, isLiveBackend, reconnect, quitApp, hasNativeBridge, getTransportMode, dismissClipboardNotice, isNotSaved, OFFLINE_MESSAGE, DOWNLOAD_FAILED } from "./ipc.js";
+import { langMark, langNames, langsOf, languageNews, missingLang, nameOfLang, partsHtml } from "./language-parts.js";
 import { playEarcon } from "./earcons.js";
 import { mountHud } from "./presets.js";
 import { mountShortcutRecorder, renderKeycaps, renderStartKey, startKeyLabel, SHORTCUT_LABELS, SHORTCUT_MODES } from "./shortcuts.js";
@@ -409,7 +410,7 @@ function computeStructuralKey(state, localUi, section) {
     localUi.historyQuery, localUi.historySource, localUi.selectedHistoryId, localUi.historyViewMode,
     localUi.modelQuery, localUi.modelRegion, localUi.selectedProfileId, localUi.selectedActionId,
     localUi.dictTab, localUi.packAsked, localUi.customImportOpen, localUi.permPending, localUi.rewriteTest,
-    d.phase, d.lastError, d.clipboardOnlyNotice, d.lidSuggestion, d.activeLangSetting, d.activeProfileId, d.pinnedProfileId, d.meetingMode,
+    d.phase, d.lastError, d.clipboardOnlyNotice, d.lidSuggestion, d.unopenedLang, localUi.langsDeclined, d.activeLangSetting, d.activeProfileId, d.pinnedProfileId, d.meetingMode,
     state.supportedMediaExtensions,
     state.toasts.map((t) => [t.id, t.message]),
     models.core, models.coreProgress, models.errors, models.loadedInfo, models.totalDiskBytes,
@@ -431,6 +432,33 @@ function setLiveHtml(el, html) {
   return true;
 }
 
+/**
+ * Gives `el` the content of `html` and leaves every node alone that stays the same: a screen reader then reads only the
+ * new words, and a selection in the older ones survives.
+ */
+function syncHtml(el, html) {
+  if (liveHtml.get(el) === html) return false;
+  liveHtml.set(el, html);
+  const fresh = document.createElement("template");
+  fresh.innerHTML = html;
+  syncNodes(el, fresh.content);
+  return true;
+}
+
+function syncNodes(el, fresh) {
+  const next = [...fresh.childNodes];
+  const now = [...el.childNodes];
+  next.forEach((node, i) => {
+    const old = now[i];
+    if (!old) el.append(node);
+    else if (old.isEqualNode(node)) return;
+    else if (old.nodeType === 3 && node.nodeType === 3) old.data = node.data;
+    else if (old.nodeType === 1 && node.nodeType === 1 && old.cloneNode(false).isEqualNode(node.cloneNode(false))) syncNodes(old, node);
+    else old.replaceWith(node);
+  });
+  now.slice(next.length).forEach((old) => old.remove());
+}
+
 /** Within about two transcript lines of the end. */
 const isNearBottom = (el) => el.scrollHeight - el.scrollTop - el.clientHeight < 52;
 
@@ -440,7 +468,7 @@ function patchTranscript(surface, state) {
   if (surface.getAttribute("dir") !== dir) surface.setAttribute("dir", dir);
 
   const wasNearBottom = isNearBottom(surface);
-  if (!setLiveHtml(surface, transcriptHtml(state))) return;
+  if (!syncHtml(surface, transcriptHtml(state))) return;
   if (!full || !wasNearBottom || surface.scrollHeight <= surface.clientHeight) return;
   // A long smooth scroll would still be running at the next partial and read as "the user scrolled away",
   // so only a one or two line step is animated.
@@ -520,6 +548,7 @@ export function mountStudio(root) {
     onboardingStep: 1,
     langOpen: null,
     langQuery: "",
+    langsDeclined: [],
     customImportOpen: false,
     customImportText: "",
     permPending: {},
@@ -1072,7 +1101,7 @@ function renderDictateView(state, localUi) {
     ${renderPermissionNotice(state)}
     ${renderNoKeyNotice(state)}
     ${showInstallNotice ? renderInstallNotice(state) : ""}
-    ${dictation.lidSuggestion ? renderLidSuggestionBanner(state) : ""}
+    ${renderLanguageNotice(state, localUi)}
     ${dictation.clipboardOnlyNotice ? renderClipboardNotice(dictation.clipboardOnlyNotice) : ""}
     ${captureTab === "files" ? renderFilesPanel(state) : renderTranscriptPanel(state, isListening)}
   `;
@@ -1111,23 +1140,37 @@ function renderNoKeyNotice(state) {
   `;
 }
 
-function renderLidSuggestionBanner(state) {
-  const sug = state.dictation.lidSuggestion;
-  if (!sug) return "";
-  const code = String(sug.suggestedLang || sug.lang || "").trim();
-  if (!code) return "";
-  const opt = state.languageOptions.find((l) => l.code === code);
-  const label = opt?.labelEn || sug.nameNative || code.toUpperCase();
-  const conf = typeof sug.confidence === "number" ? ` (${Math.round(sug.confidence * 100)}%)` : "";
-  const appName = state.dictation.activeForegroundApp?.name ? ` in ${state.dictation.activeForegroundApp.name}` : "";
-  const msg = sug.message || `Detected ${label}${conf}${appName}`;
+/** Something about the language stood in the way of the text. While someone speaks there is no button: it can wait. */
+function renderLanguageNotice(state, localUi) {
+  const { dictation: d, models } = state;
+  const speaking = isListeningPhase(d.phase);
+  const sug = d.lidSuggestion && !localUi.langsDeclined.includes(d.lidSuggestion.lang) ? d.lidSuggestion : null;
+  const pack = sug && models.packs.find((p) => p.id === sug.packId);
+  const name = sug ? escapeHtml(nameOfLang(sug.lang)) : "";
+  let text = "";
+  let button = "";
+  if (d.unopenedLang) {
+    text = escapeHtml(languageNews(state));
+  } else if (sug && missingLang(state)) {
+    text = `Sounds like ${name}, which is not installed.${speaking ? "" : " Some words may be wrong."}`;
+    button = isBusyStatus(pack.status) ? "" : `<button type="button" class="btn btn-sm" data-lang-install="${escapeHtml(sug.packId)}">Install ${name}</button>`;
+  } else if (pack && !speaking) {
+    text = `Sounds like ${name}, which is not in Languages to Detect.`;
+    button = `<button type="button" class="btn btn-sm" data-lang-add="${escapeHtml(sug.packId)}">Add ${name}</button>`;
+  } else if (d.phase === "committed" && d.finalText && d.activeLangSetting === "auto" && state.asr.enableTinylid && models.core.tinyLid === "available") {
+    text = `Language detection is not installed. This is written as ${escapeHtml(nameOfLang(d.detectedLang || "en"))}.`;
+    button = `<button type="button" class="btn btn-sm" data-action="install-language-detection">Install</button>`;
+  }
+  if (!text) return "";
   return `
-    <div class="notice-bar lid-banner" role="status">
-      <span class="truncate ui-prose" title="${escapeHtml(msg)}">${icon("globe", { size: 13 })} <span class="truncate">${escapeHtml(msg)}</span></span>
-      <div class="row">
-        <button type="button" class="btn btn-sm" data-lid-accept="${escapeHtml(code)}">Switch</button>
-        <button type="button" class="btn btn-sm btn-ghost btn-icon" data-action="dismiss-lid" aria-label="Dismiss language suggestion" title="Dismiss">${icon("x", { size: 13 })}</button>
-      </div>
+    <div class="notice-bar" role="status" data-language-notice>
+      <span class="ui-prose">${text}</span>
+      ${speaking ? "" : `
+        <div class="row">
+          ${button}
+          ${d.unopenedLang || sug ? `<button type="button" class="btn btn-sm btn-ghost btn-icon" data-action="dismiss-language-notice" aria-label="Dismiss notice" title="Dismiss">${icon("x", { size: 13 })}</button>` : ""}
+        </div>
+      `}
     </div>
   `;
 }
@@ -1165,12 +1208,19 @@ function renderHowToStart(state) {
 }
 
 /* Live-region markup, shared by the full render below and patchDictateLive so the two cannot drift. */
-const transcriptDir = ({ dictation, ui }, full) => (full ? (dictation.detectedLangRtl ? "rtl" : "auto") : ui.uiDirection);
+const transcriptDir = ({ dictation, ui }, full) => {
+  if (!full) return ui.uiDirection;
+  if (dictation.parts?.length > 1) return dictation.parts[0].rtl ? "rtl" : "ltr";
+  return dictation.detectedLangRtl ? "rtl" : "auto";
+};
+
+const liveHtmlOf = (body, tail) => `<span class="transcript-body">${escapeHtml(body)}</span>${tail ? ` <span class="transcript-tail">${escapeHtml(tail)}</span>` : ""}`;
 
 function transcriptHtml(state) {
   const { body, tail, full } = liveText(state.dictation);
   if (full) {
-    return `<span class="transcript-body">${escapeHtml(body)}</span>${tail ? ` <span class="transcript-tail">${escapeHtml(tail)}</span>` : ""}`;
+    const parts = liveParts(state.dictation, liveHtmlOf);
+    return parts.length ? partsHtml(parts) : liveHtmlOf(body, tail);
   }
   return `<div class="quiet-empty">${icon("mic", { size: 22 })}${renderHowToStart(state)}</div>`;
 }
@@ -1359,7 +1409,7 @@ function renderHistoryView(state, localUi) {
       item.cleanedText.toLowerCase().includes(q) ||
       sourceFile(item).toLowerCase().includes(q) ||
       item.rawText.toLowerCase().includes(q) ||
-      item.lang.toLowerCase().includes(q) ||
+      langsOf(item).some((l) => l.toLowerCase().includes(q)) ||
       item.profileId.toLowerCase().includes(q)
     );
   });
@@ -1370,7 +1420,7 @@ function renderHistoryView(state, localUi) {
     whenLabel(item.createdAtMs) ? `<bdi>${escapeHtml(whenLabel(item.createdAtMs))}</bdi>` : "",
     sourceFile(item) ? `<bdi class="history-file" title="${escapeHtml(sourceFile(item))}">${escapeHtml(sourceFile(item))}</bdi>` : "",
     full || !sourceFile(item) ? escapeHtml(profileLabel(state, item.profileId)) : "",
-    escapeHtml(item.lang.toUpperCase()), `${durSec(item).toFixed(1)}s`, item.unfinishedFile ? "Not finished" : "",
+    `<span title="${escapeHtml(langNames(langsOf(item)))}">${escapeHtml(langMark(langsOf(item)))}</span>`, `${durSec(item).toFixed(1)}s`, item.unfinishedFile ? "Not finished" : "",
   ].filter(Boolean).join(" · ");
 
   return `
@@ -1381,7 +1431,7 @@ function renderHistoryView(state, localUi) {
         <div class="history-list" data-keep-scroll="history-list" role="listbox" aria-label="Recordings">
           ${filtered.map((item) => `
             <button type="button" class="history-row" role="option" aria-selected="${selected?.id === item.id}" data-history-id="${escapeHtml(item.id)}">
-              <span class="bidi-text truncate" dir="${item.rtl ? "rtl" : "auto"}">${escapeHtml(item.cleanedText || sourceFile(item))}</span>
+              <span class="bidi-text truncate" dir="${item.parts.length ? (item.parts[0].rtl ? "rtl" : "ltr") : item.rtl ? "rtl" : "auto"}">${escapeHtml(item.cleanedText || sourceFile(item))}</span>
               <span class="text-xs muted ltr-isolate">${metaLine(item, false)}</span>
             </button>
           `).join("")}
@@ -1406,13 +1456,7 @@ function renderHistoryView(state, localUi) {
               <span class="ui-prose">Not finished: <span class="ltr-isolate">${escapeHtml(selected.unfinishedFile)}</span>. ${escapeHtml(BRAND.name)} ended before it was done. Add the recording again to get all of its text.</span>
             </div>
           ` : ""}
-          <div class="transcript-surface bidi-text" dir="${selected.rtl ? "rtl" : "auto"}" tabindex="0" data-keep-scroll="history-${escapeHtml(selected.id)}-${localUi.historyViewMode}"><span class="transcript-body">${
-            localUi.historyViewMode === "raw"
-              ? escapeHtml(selected.rawText)
-              : localUi.historyViewMode === "diff"
-                ? renderWordDiffHtml(selected.rawText, selected.cleanedText)
-                : escapeHtml(selected.cleanedText)
-          }</span></div>
+          <div class="transcript-surface bidi-text" dir="${selected.rtl ? "rtl" : "auto"}" tabindex="0" data-keep-scroll="history-${escapeHtml(selected.id)}-${localUi.historyViewMode}">${historyTextHtml(selected, localUi.historyViewMode)}</div>
 
           ${renderWordChips(selected.words, { id: "history-timestamps" })}
 
@@ -1429,6 +1473,14 @@ function renderHistoryView(state, localUi) {
       ` : `<div class="quiet-empty"><span class="ui-prose">${waits ? "Searching…" : "No matches"}</span></div>`}
     </div>
   `;
+}
+
+/** A text by its languages; without parts each paragraph takes its direction from its own first letters. */
+function historyTextHtml(item, view) {
+  if (view === "diff") return `<span class="transcript-body">${renderWordDiffHtml(item.rawText, item.cleanedText)}</span>`;
+  const parts = item.parts.map((p) => (view === "raw" ? { ...p, text: p.raw || p.text } : p)).filter((p) => p.text);
+  if (parts.length) return partsHtml(parts);
+  return `<span class="transcript-body">${escapeHtml(view === "raw" ? item.rawText : item.cleanedText)}</span>`;
 }
 
 /* ==========================================================================
@@ -2490,15 +2542,20 @@ function wireViewEvents(root, state, localUi, cleanups) {
   root.querySelector('[data-action="flip-language"]')?.addEventListener("click", () => {
     mutate("dictation.flipLanguage", {});
   });
-  root.querySelectorAll("[data-lid-accept]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const code = btn.dataset.lidAccept;
-      store.update((s) => { s.dictation.lidSuggestion = null; });
-      if (code) setDictationLanguage(code);
-    });
+  const closeLanguageNotice = () => store.update((s) => { s.dictation.lidSuggestion = null; s.dictation.unopenedLang = null; });
+  root.querySelector("[data-lang-install]")?.addEventListener("click", (ev) => {
+    installPack(localUi, ev.currentTarget.dataset.langInstall);
+    closeLanguageNotice();
   });
-  root.querySelector('[data-action="dismiss-lid"]')?.addEventListener("click", () => {
-    store.update((s) => { s.dictation.lidSuggestion = null; });
+  root.querySelector("[data-lang-add]")?.addEventListener("click", (ev) => {
+    addLidPack(ev.currentTarget.dataset.langAdd);
+    closeLanguageNotice();
+  });
+  root.querySelector('[data-action="install-language-detection"]')?.addEventListener("click", downloadMissingCore);
+  root.querySelector('[data-action="dismiss-language-notice"]')?.addEventListener("click", () => {
+    const heard = store.getState().dictation.lidSuggestion?.lang;
+    if (heard) localUi.langsDeclined.push(heard); // not offered again until the app is opened anew
+    closeLanguageNotice();
   });
   root.querySelector('[data-action="data-notice-read"]')?.addEventListener("click", () => {
     mutate("data.noticeRead", {}, { optimistic: (s) => { s.dataNotice = ""; } });
@@ -3106,7 +3163,7 @@ async function exportTranscript(item, format) {
   if (format === "txt") {
     content = item.cleanedText;
   } else if (format === "md") {
-    content = `# ${BRAND.name} Transcript (${item.lang.toUpperCase()})\n\n- **Date:** ${new Date(item.createdAtMs || Date.now()).toISOString()}\n- **Profile:** ${item.profileId}\n- **Words:** ${item.wordCount}\n\n${item.cleanedText}\n`;
+    content = `# ${BRAND.name} Transcript (${langMark(langsOf(item))})\n\n- **Date:** ${new Date(item.createdAtMs || Date.now()).toISOString()}\n- **Profile:** ${item.profileId}\n- **Words:** ${item.wordCount}\n\n${item.cleanedText}\n`;
     mime = "text/markdown;charset=utf-8";
   } else if (format === "json") {
     content = JSON.stringify(item, null, 2);

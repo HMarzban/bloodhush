@@ -1,0 +1,166 @@
+namespace core_models
+
+priv struct Said {
+    lang: str
+    chunks: u64
+    /// 0 is silence
+    loud: f32
+}
+
+/// Speaks `said` to the follower. The model hears in each window the language that fills most of it, as surely as it fills
+/// it, and the recognizer writes three words a second, but none for a language it does not know if `silent`.
+priv fn follow(said: Vec<Said>, start: str, silent: bool = false) -> (Vec<LanguageTurn>, u64) {
+    let f = LanguageFollower.new()
+    let truth: Vec<str> = []
+    let current = start.clone()
+    let words = 0u64
+    let turns: Vec<LanguageTurn> = []
+    let questions = 0u64
+    let spoken = 0u64
+    for s in said {
+        for _ in 0u64..s.chunks {
+            truth.push(if s.loud > 0.0f32 { s.lang.clone() } else { "" })
+            if s.loud > 0.0f32 && (!silent || s.lang == current) {
+                spoken += 1u64
+                if spoken % 3u64 == 0u64 { words += 1u64 }
+            }
+            let pcm = Vec.filled<f32>(FOLLOW_CHUNK, s.loud)
+            if f.push(pcm.view_of(), words) is .Some(q) {
+                questions += 1u64
+                let heard = hear(truth.view_of(), q.from, current)
+                if f.answer(q, heard, current) is .Some(t) {
+                    assert f.since(t).len() == truth.len() * FOLLOW_CHUNK - t.at_sample
+                    current = t.lang.clone()
+                    turns.push(t)
+                }
+            }
+        }
+    }
+    if f.finish() is .Some(q) {
+        let heard = hear(truth.view_of(), q.from, current)
+        if f.answer(q, heard, current) is .Some(t) { turns.push(t) }
+    }
+    (turns, questions)
+}
+
+priv fn hear(truth: [str], from: u64, current: str) -> HeardLanguage {
+    let counts: Map<str, u64> = Map.new()
+    let all = 0u64
+    for i in from..truth.len() {
+        if truth[i] == "" { continue }
+        all += 1u64
+        counts.insert(truth[i].clone(), (counts.lookup(truth[i]) ?? 0u64) + 1u64)
+    }
+    if all == 0u64 { return HeardLanguage {} }
+    let best = ""
+    let most = 0u64
+    for l in counts.keys_view() {
+        let n = counts.lookup(l) ?? 0u64
+        if n > most {
+            most = n
+            best = l.clone()
+        }
+    }
+    let p = most.to_f32() / all.to_f32()
+    HeardLanguage {
+        voiced: all * FOLLOW_CHUNK
+        lang: .Some(best.clone())
+        prob: p
+        current_prob: (counts.lookup(current) ?? 0u64).to_f32() / all.to_f32()
+        any_lang: .Some(best)
+        any_prob: p
+    }
+}
+
+priv fn say(lang: str, chunks: u64) -> Said {
+    Said { lang: lang.clone(), chunks, loud: 0.1f32 }
+}
+
+priv fn pause(chunks: u64) -> Said {
+    Said { lang: "", chunks, loud: 0.0f32 }
+}
+
+test "the text turns to the new language once, and begins again in the pause between the two" {
+    let (turns, _) = follow([say("en", 50u64), pause(3u64), say("es", 40u64)], "en")
+    assert turns.len() == 1u64
+    assert turns[0u64].lang == "es"
+    let at = turns[0u64].at_sample / FOLLOW_CHUNK
+    assert at >= 50u64 && at <= 53u64
+}
+
+test "there and back again is two turns" {
+    let (turns, _) = follow([say("en", 50u64), pause(3u64), say("es", 45u64), pause(3u64), say("en", 45u64)], "en")
+    assert turns.len() == 2u64
+    assert turns[0u64].lang == "es"
+    assert turns[1u64].lang == "en"
+}
+
+test "one language never turns, and is asked for less often when it is surely the same" {
+    let (turns, questions) = follow([say("en", 300u64)], "en")
+    assert turns.len() == 0u64
+    assert questions >= 45u64 && questions <= 55u64
+}
+
+test "silence asks nothing" {
+    let (turns, questions) = follow([pause(200u64)], "en")
+    assert turns.len() == 0u64
+    assert questions == 0u64
+}
+
+test "a foreign word inside a sentence changes nothing" {
+    let (turns, _) = follow([say("en", 50u64), say("es", 5u64), say("en", 50u64)], "en")
+    assert turns.len() == 0u64
+}
+
+test "a short answer in another language is found when the dictation stops" {
+    let (turns, _) = follow([say("en", 40u64), pause(8u64), say("es", 12u64)], "en")
+    assert turns.len() == 1u64
+    assert turns[0u64].lang == "es"
+    assert turns[0u64].at_sample / FOLLOW_CHUNK >= 40u64
+}
+
+test "English inside Hindi stays with the Hindi model as long as it writes it" {
+    let (written, _) = follow([say("hi", 50u64), say("en", 40u64)], "hi")
+    assert written.len() == 0u64
+    let (lost, _) = follow([say("hi", 50u64), say("en", 40u64)], "hi", true)
+    assert lost.len() == 1u64
+    assert lost[0u64].lang == "en"
+}
+
+test "sound may come in pieces of any size, and the rest of a chunk is played again too" {
+    let f = LanguageFollower.new()
+    let total = 0u64
+    let turned: Option<LanguageTurn> = .None
+    for i in 0u64..400u64 {
+        let es = total >= 50u64 * FOLLOW_CHUNK
+        let piece = Vec.filled<f32>(371u64, 0.1f32)
+        total += 371u64
+        if f.push(piece.view_of(), i / 10u64) is .Some(q) {
+            let heard = HeardLanguage {
+                voiced: 32_000u64
+                lang: .Some(if es { "es" } else { "en" })
+                prob: 0.95f32
+                current_prob: if es { 0.02f32 } else { 0.95f32 }
+            }
+            if f.answer(q, heard, "en") is .Some(t) {
+                turned = .Some(t)
+                break
+            }
+        }
+    }
+    assert turned is .Some(_)
+    let t = turned ?? LanguageTurn { lang: "", prob: 0.0f32, at_sample: 0u64 }
+    assert t.lang == "es"
+    assert f.since(t).len() == total - t.at_sample
+    assert total - t.at_sample >= 8u64 * FOLLOW_CHUNK
+    assert total - t.at_sample <= 33u64 * FOLLOW_CHUNK
+}
+
+test "a dictation of an hour keeps only the last seconds of sound" {
+    let f = LanguageFollower.new()
+    for i in 0u64..1_000u64 {
+        let pcm = Vec.filled<f32>(FOLLOW_CHUNK, 0.1f32)
+        let _ = f.push(pcm.view_of(), i, false)
+        assert f.pcm.len() <= 80u64 * FOLLOW_CHUNK
+    }
+}

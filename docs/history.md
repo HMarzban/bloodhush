@@ -13,6 +13,7 @@ For people and AI agents who continue the work. What each version contains is in
 | 2 January 2027 | 1.1.0: Linux and Windows are apps of their own. The browser mode is gone | See below |
 | 2 January 2027 | After 1.1.0, not released yet: the speech engine is the TinyASR of 1 January | A word said alone, such as "stop", often gave nothing, and no test of ours had ever said one word alone. Now one does |
 | 2 January 2027 | 1.1.1, **in work, not released**: about 30 repairs from the tests of 1.1.0, less work for the processor, and a build whose tools are fixed. Its list is under "Unreleased" in the [changelog](../CHANGELOG.md) | Faults that need many dictations, or a real log-in, do not show in a short test. The display stood still from the second dictation on, and memory grew for hundreds |
+| 2 January 2027 | 1.2.0, **in work, not released**: the text follows the language of the speaker | A word error rate of 34.5 % in mixed speech fell to 11.4 %. TinyDictate had shown that the same engine can do it |
 
 ## Decisions that still hold
 
@@ -21,6 +22,8 @@ For people and AI agents who continue the work. What each version contains is in
 - **Linux is built on Ubuntu 22.04** for the sake of older systems, and Linux and Windows for processors without AVX2.
 - **What ships is what was tested.** The release takes the very files that passed CI. Every step of a release also runs in the trial, because a step that only a real release runs is untested.
 - **A locked screen ends a dictation** and the key does nothing behind it. A meeting goes on. Up to 1.0.1 the microphone stayed on.
+- **Following the language replaces only the newest words.** What was written before a change never changes again, and nothing is corrected in the other app after it was pasted. A language is never downloaded by itself.
+- **Two language models in memory, no more**, apart from the pinned ones.
 - **Text that cannot be pasted is not lost.** It is in History or on the clipboard, and the app says so.
 - **Our changes to TinyASR stay when it is upgraded.** [`NOTICE`](../NOTICE) names the files. An upgrade counts only after the same recordings went through the old and the new engine: short phrases, sentences cut in the middle, ordinary speech in several languages, processor time and memory.
 - **The app plays its sounds itself** on the Mac and on Linux, on a thread of its own. Only Windows lets the page do it.
@@ -37,6 +40,7 @@ For people and AI agents who continue the work. What each version contains is in
 - **Only TinyASR's own cure for short phrases**, which puts 0.3 s of quiet before the speech: in 1 of 313 recordings it silenced a whole sentence. So the engine also tries without it, last.
 - **Sounds from the page on Linux:** WebKit wakes its sound device on the thread that draws. When the sound server did not answer, the window and the floating display stood still for good: 10 of 10 starts in a closed X11 session, never seen in GNOME.
 - **Changing the page so that its memory does not grow:** it looked right for 100 dictations and failed at 300. The cause is WebKit's collector, which skips old elements; a setting of WebKit repairs it.
+- **Listening for the language more rarely** once it is sure: 3 % fewer questions and more wrong words in two of five pairs.
 - **One beam instead of four:** 5 to 20 % faster, with more wrong words.
 
 ## How it is tested

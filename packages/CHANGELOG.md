@@ -1,5 +1,19 @@
 # Changelog: packages
 
+## [1.2.0] - in work
+
+### Added
+
+- `core_models`: `LanguageFollower`, the rule that says when to listen for the language and where it turned. It opens nothing and asks nobody. After TinyDictate (MIT), see `NOTICE`.
+- `lede_core`: `following.blood` puts its questions to the model, and on a turn opens a second recognizer and plays the last seconds to it again. `dictation.language_detected` has `turned`, `first` and `unopened`; `dictation.partial`, `dictation.final`, the snapshot and the records of History have `parts`. Each part is cleaned by itself. `asr.setConfig` takes `followLanguage`.
+- `core_store`: History is searched by every language of a text.
+- `tools/speak`: the real dictation and the real models on a recording, without window and microphone, for measurements.
+
+### Changed
+
+- `lede_core`: at most two unpinned language packs stay loaded; the one used longest ago goes first.
+- `AsrEngine.hear_language` replaces `detect_language`, `detect_language_detailed` and `lid_speech_samples`: one pass of the model instead of up to three.
+
 ## [Unreleased]
 
 ### Added

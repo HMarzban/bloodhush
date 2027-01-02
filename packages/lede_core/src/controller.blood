@@ -36,6 +36,7 @@ pub struct DictationPartialEvent {
     pub words: Vec<core_protocol.WordTimestamp> = []
     pub replaced: bool = false
     pub rtl: bool
+    @std.Json(omit_empty: true) pub parts: Vec<core_protocol.TextPart> = []
 }
 
 @derive(std.Json, Eq, Show)
@@ -54,6 +55,7 @@ pub struct DictationFinalEvent {
     pub commit_latency_ms: u64 = 0u64
     pub words: Vec<core_protocol.WordTimestamp> = []
     @std.Json(omit_empty: true) pub notice: Option<str> = .None
+    @std.Json(omit_empty: true) pub parts: Vec<core_protocol.TextPart> = []
 }
 
 @derive(std.Json, Eq, Show)
@@ -86,6 +88,12 @@ pub struct LanguageDetectedEvent {
     pub name_native: str
     pub confidence: f32
     pub rtl: bool
+    /// The language changed while someone spoke, and the newest words are written again
+    pub turned: bool = false
+    /// The first change ever: the display explains it once
+    pub first: bool = false
+    /// It changed, but its model could not be opened
+    pub unopened: bool = false
 }
 
 @derive(std.Json, Eq, Show)
@@ -212,6 +220,7 @@ pub struct PendingRewrite {
     pub rtl: bool
     pub profile: core_protocol.ContextProfile
     pub final_words: Vec<core_protocol.WordTimestamp>
+    pub parts: Vec<core_protocol.TextPart>
     pub elapsed_ms: u64
     pub commit_started_ns: u64
     pub send_return: bool
@@ -227,6 +236,10 @@ pub struct WaitingPaste {
     pub app_id: str
     pub record_id: str
 }
+
+/// Language packs that stay in memory, besides the pinned ones. Two, so that going back and forth between two languages
+/// opens nothing.
+const PACKS_IN_MEMORY: u64 = 2u64
 
 /// Live Auto-LID gate: buffer up to 3 s of 16 kHz PCM, decide on `p >= 0.70` (or at the 3 s cap),
 /// then replay the buffered PCM into the freshly started TinyASR session.
@@ -552,6 +565,9 @@ pub struct LedeController {
     priv stable_text_cache: str = ""
     priv lid_ready: bool = false
     priv last_lid_attempt_ms: u64 = 0u64
+    priv following: Following = Following {}
+    /// Language packs in the order they were last used
+    priv packs_used: Vec<str> = []
     priv models_preloaded: bool = false
     priv last_asr_vad_prob: f32 = 0.0f32
     priv has_asr_vad: bool = false
@@ -684,10 +700,14 @@ priv fn lid_candidates_csv(ctrl: LedeController) -> str {
 
 /// Load an ASR pack on demand (no-op when `models.inspectLoaded` already lists it).
 /// Returns `.None` on success, or `.Some(reason)` when native model loading fails.
-priv fn ensure_pack_loaded(ctrl: LedeController, pack_id: str) -> Option<str> needs { AsrEngine } {
-    for m in AsrEngine.inspect_loaded_models() {
+priv fn ensure_pack_loaded(mut ctrl: LedeController, pack_id: str) -> Option<str> needs { AsrEngine } {
+    ctrl.packs_used.retain { p => p != pack_id }
+    ctrl.packs_used.push(pack_id.clone())
+    let loaded = AsrEngine.inspect_loaded_models()
+    for m in loaded {
         if m.pack_id == pack_id { return .None }
     }
+    forget_unused_packs(ctrl, loaded.view_of())
     let data_dir = ctrl.store.data_dir.clone()
     let cfg = ctrl.store.settings.asr.clone()
     let para: Option<str> = if cfg.enable_tinypar && ctrl.models.core.tiny_par is core_protocol.ModelStatus.Installed {
@@ -705,6 +725,26 @@ priv fn ensure_pack_loaded(ctrl: LedeController, pack_id: str) -> Option<str> ne
         e => return .Some(asr_error_text(e, ctrl.platform))
     }
     .None
+}
+
+/// Makes room for one more model, so that no more than `PACKS_IN_MEMORY` stay, each of about 50 MB. The one used longest
+/// ago goes first. Pinned ones always stay, and the engine keeps one that is at work.
+priv fn forget_unused_packs(ctrl: LedeController, loaded: [core_protocol.LoadedModelInfo]) needs { AsrEngine } {
+    let free: Vec<str> = []
+    for used in ctrl.packs_used {
+        for m in loaded {
+            if m.pack_id == used && !is_pack_pinned(ctrl, used) { free.push(used.clone()) }
+        }
+    }
+    if free.len() < PACKS_IN_MEMORY { return }
+    for i in 0u64..free.len() - PACKS_IN_MEMORY + 1u64 { AsrEngine.unload_model(free[i]) }
+}
+
+priv fn is_pack_pinned(ctrl: LedeController, pack_id: str) -> bool {
+    for p in ctrl.models.packs {
+        if p.id == pack_id { return p.pinned_in_ram }
+    }
+    false
 }
 
 /// Load TinyLID (+ Silero VAD speech gate) when enabled and installed.
@@ -933,13 +973,13 @@ pub fn preload_due(now_ms: u64, started_ms: u64, first_rpc_ms: Option<u64>) -> b
     now_ms >= started_ms + PRELOAD_LATEST_MS
 }
 
-priv fn warm_load_lang_pack(ctrl: LedeController, lang: str) needs { AsrEngine } {
+priv fn warm_load_lang_pack(mut ctrl: LedeController, lang: str) needs { AsrEngine } {
     if lang == "" || lang == "auto" { return }
     if !(ctrl.models.core.silero_vad is core_protocol.ModelStatus.Installed) { return }
     let canon = core_models.canonical_tinyasr_lang(lang)
     let pack_id = pack_id_for_lang(canon)
     if pack_status_of(ctrl, pack_id) is core_protocol.ModelStatus.Installed {
-        let _ = ensure_pack_loaded(ctrl, pack_id)
+        let _ = ensure_pack_loaded(mut ctrl, pack_id)
     }
 }
 
@@ -952,20 +992,20 @@ pub fn LedeController.preload_models(mut ctrl: LedeController) needs { AsrEngine
     if ctrl.dictation.active_lang_setting == "auto" { try_load_lid(mut ctrl) }
     for p in ctrl.models.packs {
         if p.status is core_protocol.ModelStatus.Installed && p.pinned_in_ram {
-            let _ = ensure_pack_loaded(ctrl, p.id)
+            let _ = ensure_pack_loaded(mut ctrl, p.id)
         }
     }
     let active_lang = ctrl.dictation.active_lang_setting.clone()
     if active_lang == "auto" {
         if has_any_installed_asr_pack(ctrl) {
-            warm_load_lang_pack(ctrl, fallback_installed_lang(ctrl))
+            warm_load_lang_pack(mut ctrl, fallback_installed_lang(ctrl))
         }
     } else {
-        warm_load_lang_pack(ctrl, active_lang)
+        warm_load_lang_pack(mut ctrl, active_lang)
     }
     let secondary = ctrl.store.settings.ui.secondary_language.clone()
     if secondary != "" {
-        warm_load_lang_pack(ctrl, secondary)
+        warm_load_lang_pack(mut ctrl, secondary)
     }
 }
 
@@ -1365,7 +1405,7 @@ priv fn clear_stale_error_if_idle(mut ctrl: LedeController) needs { DesktopHost 
 /// `ASR_SESSION_FAILED`, emits `dictation.state` Error and returns `false`.
 priv fn begin_asr_session(mut ctrl: LedeController, lang: str) -> bool needs { DesktopHost, AsrEngine } {
     let cfg = build_session_cfg(ctrl, lang)
-    if ensure_pack_loaded(ctrl, cfg.pack_id) is .Some(load_err) {
+    if ensure_pack_loaded(mut ctrl, cfg.pack_id) is .Some(load_err) {
         emit_dictation_error(
             mut ctrl,
             "ASR_MODEL_LOAD_FAILED",
@@ -1408,52 +1448,24 @@ priv fn native_name_for_lang(ctrl: LedeController, lang: str) -> str {
 /// Also surfaces out-of-pack / higher-confidence language suggestions via `dictation.lid_suggestion`.
 priv fn resolve_lid(mut ctrl: LedeController, force: bool) -> Option<str> needs { DesktopHost, AsrEngine } {
     let full = ctrl.lid_buffer.len() >= LID_MAX_BUFFER_SAMPLES
-    let voiced = AsrEngine.lid_speech_samples(ctrl.lid_buffer.view_of())
-    if voiced < LID_MIN_SPEECH_SAMPLES && !full && !force { return .None }
-    let csv = lid_candidates_csv(ctrl)
-    let det = if voiced > 0u64 {
-        AsrEngine.detect_language_detailed(ctrl.lid_buffer.view_of(), csv)
-    } else {
-        LidDetailedResult {}
+    let enough = if full || force { 1u64 } else { LID_MIN_SPEECH_SAMPLES }
+    let heard = AsrEngine.hear_language(ctrl.lid_buffer.view_of(), enough, lid_candidates_csv(ctrl), "")
+    if heard.voiced < LID_MIN_SPEECH_SAMPLES && !full && !force { return .None }
+    let restricted_canon = core_models.canonical_tinyasr_lang(heard.lang ?? "")
+    let any = core_models.canonical_tinyasr_lang(heard.any_lang ?? "")
+    if any != "" && any != restricted_canon && heard.any_prob >= LID_CONFIDENCE_THRESHOLD {
+        suggest_language(mut ctrl, any, heard.any_prob)
     }
 
-    if det.unrestricted_lang is .Some(raw_u) {
-        if det.unrestricted_prob >= LID_CONFIDENCE_THRESHOLD {
-            let u_lang = core_models.canonical_tinyasr_lang(raw_u)
-            let restricted_canon = match det.restricted_lang {
-                .Some(rl) => core_models.canonical_tinyasr_lang(rl)
-                .None => ""
-            }
-            if u_lang != "" && u_lang != restricted_canon {
-                let sug = core_protocol.LidSuggestion {
-                    lang: u_lang.clone()
-                    name_native: native_name_for_lang(ctrl, u_lang)
-                    prob: det.unrestricted_prob
-                    pack_id: pack_id_for_lang(u_lang)
-                }
-                if ctrl.dictation.lid_suggestion != .Some(sug.clone()) {
-                    ctrl.dictation.lid_suggestion = .Some(sug.clone())
-                    emit_notif<core_protocol.LidSuggestion>("dictation.lid_suggestion", sug)
-                }
-            }
-        }
-    }
-
-    let .Some(raw_lang) = det.restricted_lang else {
+    let .Some(raw_lang) = heard.lang else {
         return if full || force { .Some(LID_FALLBACK_LANG) } else { .None }
     }
-    let conf = det.restricted_prob
+    let conf = heard.prob
     let lang = core_models.canonical_tinyasr_lang(raw_lang)
     if conf < LID_CONFIDENCE_THRESHOLD && !full && !force { return .None }
-    let rtl = core_models.is_rtl_language(lang)
     ctrl.dictation.detected_lang = .Some(lang.clone())
-    ctrl.dictation.detected_lang_rtl = rtl
-    emit_notif<LanguageDetectedEvent>("dictation.language_detected", LanguageDetectedEvent {
-        lang: lang.clone()
-        name_native: native_name_for_lang(ctrl, lang)
-        confidence: conf
-        rtl
-    })
+    ctrl.dictation.detected_lang_rtl = core_models.is_rtl_language(lang)
+    tell_heard_language(ctrl, lang, conf, LanguageNews {})
     .Some(lang)
 }
 
@@ -1476,6 +1488,7 @@ priv fn abort_dictation(mut ctrl: LedeController) needs { DesktopHost } {
     ctrl.committed_words.clear()
     ctrl.stable_text_cache = ""
     ctrl.eou_commit_pending = false
+    stop_following(mut ctrl)
     ctrl.active_asr_handle = .None
     ctrl.dictation.session_id = .None
     set_mic_connecting(mut ctrl, false)
@@ -1493,7 +1506,23 @@ priv fn flush_lid_buffer(mut ctrl: LedeController, lang: str, sid: str) -> bool 
     if replay.len() > 0u64 {
         push_pcm_to_session(mut ctrl, handle, replay.view_of(), sid)
     }
+    start_following(mut ctrl, lang, replay.view_of())
     true
+}
+
+priv fn shift_words(mut words: Vec<core_protocol.WordTimestamp>, by_ms: u64) {
+    for i in 0..words.len() {
+        words[i].start_ms += by_ms
+        words[i].end_ms += by_ms
+    }
+}
+
+/// Every settled word of the dictation, also of the languages before.
+priv fn all_words(ctrl: LedeController) -> Vec<core_protocol.WordTimestamp> {
+    let out: Vec<core_protocol.WordTimestamp> = []
+    for p in ctrl.following.written { for w in p.words { out.push(w.clone()) } }
+    for w in ctrl.committed_words { out.push(w.clone()) }
+    out
 }
 
 priv fn append_word_to_text(mut out: str, w: core_protocol.WordTimestamp) {
@@ -1521,6 +1550,12 @@ priv fn push_pcm_to_session(mut ctrl: LedeController, handle: u64, pcm: [f32], s
             return
         }
     }
+    let base_ms = ctrl.following.base_ms
+    if base_ms > 0u64 {
+        shift_words(mut step.words, base_ms)
+        shift_words(mut step.open_words, base_ms)
+    }
+    if step.has_partial || step.words.len() > 0u64 || step.replaced { ctrl.following.open_words = step.open_words.clone() }
     if step.vad_prob is .Some(p) {
         ctrl.has_asr_vad = true
         ctrl.last_asr_vad_prob = std.num.clamp(p.to_f64(), 0.0, 1.0).to_f32()
@@ -1540,10 +1575,14 @@ priv fn push_pcm_to_session(mut ctrl: LedeController, handle: u64, pcm: [f32], s
     } else if ctrl.committed_words.len() == 0u64 && step.stable_text != "" {
         ctrl.stable_text_cache = step.stable_text.clone()
     }
-    let stable = if ctrl.stable_text_cache != "" {
+    let stable = if ctrl.stable_text_cache == "" {
+        ctrl.dictation.final_text.clone()
+    } else if ctrl.following.written_text == "" {
         ctrl.stable_text_cache.clone()
     } else {
-        ctrl.dictation.final_text.clone()
+        let all = ctrl.following.written_text.clone()
+        append_text(mut all, ctrl.stable_text_cache)
+        all
     }
     let has_new_partial = step.has_partial
         || step.open_text != ""
@@ -1576,6 +1615,7 @@ priv fn push_pcm_to_session(mut ctrl: LedeController, handle: u64, pcm: [f32], s
     ctrl.dictation.tail_text = next_tail.clone()
     ctrl.dictation.interim_text = interim.clone()
     ctrl.dictation.final_text = stable.clone()
+    if changed { ctrl.dictation.parts = parts_so_far(ctrl, ctrl.stable_text_cache) }
     if changed || step.eou_prob is .Some(_) || step.words.len() > 0u64 || step.replaced {
         emit_notif<DictationPartialEvent>("dictation.partial", DictationPartialEvent {
             session_id: sid.clone()
@@ -1584,9 +1624,10 @@ priv fn push_pcm_to_session(mut ctrl: LedeController, handle: u64, pcm: [f32], s
             open_text: next_open
             tail_text: next_tail
             eou_prob: step.eou_prob
-            words: step.words.clone()
+            words: if step.replaced { all_words(ctrl) } else { step.words.clone() }
             replaced: step.replaced
             rtl: ctrl.dictation.detected_lang_rtl
+            parts: ctrl.dictation.parts.clone()
         })
     }
 }
@@ -1826,6 +1867,8 @@ priv fn start_dictation_internal(
     ctrl.committed_words.clear()
     ctrl.stable_text_cache = ""
     ctrl.lid_buffer.clear()
+    stop_following(mut ctrl)
+    ctrl.dictation.parts.clear()
     ctrl.has_asr_vad = false
     ctrl.last_asr_vad_prob = 0.0f32
     ctrl.eou_commit_pending = false
@@ -1977,6 +2020,7 @@ priv struct CommitPayload {
     rtl: bool
     prof: core_protocol.ContextProfile
     final_words: Vec<core_protocol.WordTimestamp>
+    parts: Vec<core_protocol.TextPart>
     elapsed: u64
     commit_started_ns: u64
     send_return: bool
@@ -2216,6 +2260,7 @@ priv fn finalize_dictation_commit(
         injected: inject_res.injected
         segments: segments_from_words(payload.final_words.view_of(), payload.cleaned, payload.elapsed)
         words: payload.final_words.clone()
+        parts: payload.parts.clone()
     }
     // A dictation without a word is not an entry of History
     let saved = silent || try {
@@ -2242,6 +2287,7 @@ priv fn finalize_dictation_commit(
     ctrl.dictation.open_text = ""
     ctrl.dictation.tail_text = ""
     ctrl.dictation.final_text = payload.cleaned.clone()
+    ctrl.dictation.parts = payload.parts.clone()
     ctrl.dictation.detected_lang = .Some(payload.lang.clone())
     ctrl.dictation.detected_lang_rtl = payload.rtl
     ctrl.dictation.elapsed_ms = payload.elapsed
@@ -2280,7 +2326,7 @@ priv fn finalize_dictation_commit(
     }
     maybe_play_earcon(ctrl, EARCON_COMMIT)
     if ctrl.hud_visible && ctrl.hud_auto_shown {
-        ctrl.hud_hide_at_ms = now_ms + if ctrl.clipboard_only_notice is .Some(_) {
+        ctrl.hud_hide_at_ms = now_ms + if ctrl.clipboard_only_notice is .Some(_) || names_missing_language(ctrl) {
             HUD_NOTICE_HIDE_DELAY_MS
         } else {
             HUD_COMMIT_HIDE_DELAY_MS
@@ -2299,6 +2345,7 @@ priv fn finalize_dictation_commit(
         duration_ms: payload.elapsed
         commit_latency_ms
         words: move payload.final_words
+        parts: move payload.parts
         notice: ctrl.clipboard_only_notice.clone()
     })
     saved_id
@@ -2343,8 +2390,8 @@ priv fn stop_dictation_internal(
                 let room = LID_MAX_BUFFER_SAMPLES - std.num.min(ctrl.lid_buffer.len(), LID_MAX_BUFFER_SAMPLES)
                 let take = std.num.min(room, tail.len())
                 for i in 0..take { ctrl.lid_buffer.push(tail[i]) }
-            } else if ctrl.active_asr_handle is .Some(h) {
-                push_pcm_to_session(mut ctrl, h, tail.view_of(), sid)
+            } else {
+                hear_pcm(mut ctrl, tail.view_of(), sid)
             }
         }
     }
@@ -2359,6 +2406,7 @@ priv fn stop_dictation_internal(
             ctrl.lid_buffer.clear()
         }
     }
+    if commit { finish_following(mut ctrl, sid) }
     let handle_opt = ctrl.active_asr_handle
     ctrl.active_asr_handle = .None
 
@@ -2368,6 +2416,8 @@ priv fn stop_dictation_internal(
         }
         ctrl.committed_words.clear()
         ctrl.stable_text_cache = ""
+        stop_following(mut ctrl)
+        ctrl.dictation.parts.clear()
         ctrl.rewrite_next_utterance = false
         ctrl.dictation.phase = core_protocol.DictationPhase.Cancelled
         ctrl.dictation.interim_text = ""
@@ -2420,6 +2470,14 @@ priv fn stop_dictation_internal(
         }
     }
 
+    let spoken = std.mem.replace(mut ctrl.following, Following {})
+    if spoken.explained {
+        ctrl.store.settings.told_of_following = true
+        // Not written, for example on a full disk: then it is explained once more
+        if (try ctrl.store.save_settings()).is_err() { ctrl.store.settings.told_of_following = false }
+    }
+    if spoken.base_ms > 0u64 { shift_words(mut fin.words, spoken.base_ms) }
+
     // Merge final delta words into committed_words when `!fin.replaced`, or replace wholesale on TinyPAR reflow.
     let final_words: Vec<core_protocol.WordTimestamp> = if fin.replaced {
         ctrl.committed_words.clear()
@@ -2450,6 +2508,17 @@ priv fn stop_dictation_internal(
         ctrl.store.settings.dictionary.view_of(),
         ctrl.store.settings.snippets.view_of(),
     )
+    let parts: Vec<core_protocol.TextPart> = []
+    if spoken.written.len() > 0u64 {
+        let all = spoken.written
+        push_part(mut all, spoken.lang, move final_words)
+        let text = finish_parts(move all, prof, ctrl.store.settings.dictionary.view_of(), ctrl.store.settings.snippets.view_of())
+        raw_text = text.raw
+        cleaned = text.cleaned
+        final_words = text.words
+        parts = text.parts
+        if text.lang != "" { ctrl.dictation.detected_lang = .Some(text.lang) }
+    }
     let lang = match ctrl.dictation.detected_lang {
         .Some(l) => l.clone()
         .None => if ctrl.dictation.active_lang_setting != "auto" {
@@ -2475,6 +2544,7 @@ priv fn stop_dictation_internal(
                     rtl
                     profile: prof
                     final_words
+                    parts
                     elapsed_ms: elapsed
                     commit_started_ns
                     send_return
@@ -2502,6 +2572,7 @@ priv fn stop_dictation_internal(
             rtl
             prof
             final_words
+            parts
             elapsed
             commit_started_ns
             send_return
@@ -3013,12 +3084,14 @@ priv fn dispatch_rpc(
             if lang != "auto" {
                 ctrl.dictation.detected_lang = .Some(lang.clone())
                 ctrl.dictation.detected_lang_rtl = core_models.is_rtl_language(lang)
+                // Who chooses a language wants no other
+                ctrl.following.on = false
             }
             ctrl.store.set_active_lang(lang.clone()) catch {
                 e => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, store_error_text(e))
             }
             tell_language(ctrl)
-            warm_load_lang_pack(ctrl, lang)
+            warm_load_lang_pack(mut ctrl, lang)
             clear_stale_error_if_idle(mut ctrl)
             core_protocol.RpcResponse.ok(move id, j_ok_val())
         }
@@ -3050,6 +3123,7 @@ priv fn dispatch_rpc(
             if j_u64(params, "threads") is .Some(t) { next.threads = std.num.min(t, 64u64).to_u32() }
             if j_bool(params, "enableTinypar") is .Some(v) { next.enable_tinypar = v }
             if j_bool(params, "enableTinylid") is .Some(v) { next.enable_tinylid = v }
+            if j_bool(params, "followLanguage") is .Some(v) { next.follow_language = v }
             if j_str_vec(params, "lidCandidates") is .Some(c) {
                 let canon: Vec<str> = []
                 for code in c { canon.push(core_models.canonical_tinyasr_lang(code)) }
@@ -3869,7 +3943,7 @@ priv fn flip_language_internal(
             rtl
         })
     }
-    warm_load_lang_pack(ctrl, next_active)
+    warm_load_lang_pack(mut ctrl, next_active)
     clear_stale_error_if_idle(mut ctrl)
     (next_active, next_secondary, rtl)
 }
@@ -3981,6 +4055,7 @@ priv fn commit_pending_rewrite(
     move cleaned: str,
     now_ms: u64,
 ) needs { std.sys.Fs, std.sys.Clock, DesktopHost } {
+    let rewritten = cleaned != pending.cleaned_fallback
     let cur_fg = DesktopHost.active_app(true)
     let focus_drifted = (pending.origin_app_id != "" || cur_fg.app_id != "")
         && cur_fg.app_id != pending.origin_app_id
@@ -3994,6 +4069,8 @@ priv fn commit_pending_rewrite(
             rtl: pending.rtl
             prof: pending.profile.clone()
             final_words: pending.final_words.clone()
+            // The rewriting model returns one text, and nobody knows its stretches
+            parts: if rewritten { [] } else { pending.parts.clone() }
             elapsed: pending.elapsed_ms
             commit_started_ns: pending.commit_started_ns
             send_return: pending.send_return
@@ -4314,9 +4391,7 @@ priv fn tick_audio_and_asr(
             pcm
         }
         if rest.len() > 0u64 {
-            if ctrl.active_asr_handle is .Some(handle) {
-                push_pcm_to_session(mut ctrl, handle, rest.view_of(), sid)
-            }
+            hear_pcm(mut ctrl, rest.view_of(), sid)
         }
     }
 
@@ -4585,7 +4660,7 @@ priv fn tick_file_jobs(
                 DesktopHost.cleanup_upload(j.path)
                 continue
             }
-            let _ = ensure_pack_loaded(ctrl, pack_id)
+            let _ = ensure_pack_loaded(mut ctrl, pack_id)
             let phrases = core_context.build_tinyasr_context_phrases(
                 ctrl.store.settings.dictionary.view_of(),
                 prof.id,

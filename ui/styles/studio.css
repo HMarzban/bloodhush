@@ -203,18 +203,6 @@
   }
   .notice-long { flex-wrap: nowrap; align-items: flex-start; }
   .notice-long > span { min-inline-size: 0; overflow-wrap: anywhere; }
-  .lid-banner {
-    flex-wrap: nowrap;
-    gap: 10px;
-  }
-  .lid-banner > span {
-    flex: 1 1 auto;
-    min-inline-size: 0;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .lid-banner > span > svg { flex-shrink: 0; }
   .file-job-text {
     display: -webkit-box;
     -webkit-box-orient: vertical;
@@ -268,6 +256,9 @@
     white-space: pre-wrap;
   }
   .transcript-tail { color: var(--ink-interim); }
+  /* One for each stretch of a text that runs in one direction */
+  .lang-line { white-space: pre-wrap; }
+  .lang-line + .lang-line { margin-block-start: 0.35em; }
   /* The timestamps line and the footer keep their height while empty, so the first words never move the layout */
   [data-live-timestamps] { min-block-size: 26px; }
   .transcript-footer {

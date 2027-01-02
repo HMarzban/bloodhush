@@ -2,6 +2,23 @@
 
 This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Changes to one part are also in its own file: [`packages`](packages/CHANGELOG.md), [`native/host`](native/host/CHANGELOG.md), [`ui`](ui/CHANGELOG.md), [`website`](website/CHANGELOG.md).
 
+## [1.2.0] - in work
+
+### Added
+
+- The text follows the language. Go on in another of your languages and the newest words are written again in it; what was written before stays. Before, a dictation kept the language it began with. In our measurement with 40 recordings that change language twice, in five pairs of languages, the word error rate fell from 34.5 to 11.4 %. Recordings in one language came out as before, or better where the first guess had been wrong. The change is heard after about 2 seconds of speech. **Follow Language Changes** in Languages turns it off.
+- A text in several languages shows each part in its own direction, and a screen reader reads it in the right voice. History names and finds all of its languages.
+- The app says when a language is spoken that is not installed, and offers it afterwards. Nothing is downloaded by itself.
+
+### Changed
+
+- No more than two language models stay in memory, apart from the pinned ones. Before, every language used once stayed, each about 50 MB.
+- The display says **Auto** until a language was heard. It used to name the one of last time.
+
+### Fixed
+
+- Captions show the newest two lines while you speak. In a long dictation they kept showing the first two.
+
 ## [Unreleased]
 
 ### Added

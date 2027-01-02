@@ -33,6 +33,8 @@ pub struct PersistedSettings {
     pub key_defaults: u32 = 0u32
     /// Somebody used 1.0.1 on Linux or Windows, where no key worked, and has not been told yet that one works now.
     pub tell_of_key: bool = false
+    /// The display has said once what it means when the newest words change because the language did
+    pub told_of_following: bool = false
 }
 
 pub fn PersistedSettings.defaults(platform: core_protocol.Platform) -> PersistedSettings {
@@ -858,7 +860,8 @@ priv fn score_record(
     for tok in tokens {
         let in_clean = clean_l.contains(tok)
         let in_raw = raw_l.contains(tok)
-        let in_meta = lang_l == tok || prof_l == tok || file_l.contains(tok)
+        let in_parts = for p in rec.parts { if std.text.ascii_lower_str(p.lang) == tok { break true } } else { false }
+        let in_meta = lang_l == tok || in_parts || prof_l == tok || file_l.contains(tok)
         if !in_clean && !in_raw && !in_meta {
             return .None
         }
@@ -914,7 +917,8 @@ pub fn search_records(
         // Both names stand for a spoken text
         let source = if rec.source == "mic" { "dictation" } else { rec.source }
         if !filter_matches_opt(query.source, rec.source) && !filter_matches_opt(query.source, source) { continue }
-        if !filter_matches_opt(query.lang, rec.lang) { continue }
+        let in_parts = for p in rec.parts { if filter_matches_opt(query.lang, p.lang) { break true } } else { false }
+        if !in_parts && !filter_matches_opt(query.lang, rec.lang) { continue }
         if !filter_matches_opt(query.profile_id, rec.profile_id) { continue }
 
         if score_record(rec, phrase_lower, tokens.view_of()) is .Some(sc) {

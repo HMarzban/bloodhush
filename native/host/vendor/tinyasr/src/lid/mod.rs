@@ -612,6 +612,11 @@ impl Model {
     }
 
     /// Whisper log-mel: (frames x n_mels), frames = audio.len() / HOP.
+    /// [`Self::detect`] for probabilities that `predict` has already given: one prediction answers for several lists.
+    pub fn pick(&self, probs: &[f32], candidates: &[&str]) -> Option<(String, f32)> {
+        pick(&self.langs, &self.sisters, probs, candidates)
+    }
+
     fn log_mel(&self, audio: &[f32]) -> Vec<f32> {
         let frames = audio.len() / HOP;
         let last = audio.len() as isize - 1;

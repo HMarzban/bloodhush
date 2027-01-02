@@ -1,0 +1,281 @@
+/// A dictation in more than one language. The rule is in `core_models/src/follow.blood`; here its questions are put to the
+/// model, and when the language has turned, the last seconds are written again by a recognizer for the new one. What was
+/// written before the turn never changes again.
+namespace lede_core
+
+/// Words that begin this close to a turn belong to what comes after it
+const TURN_TOLERANCE_MS: u64 = 50u64
+
+/// Words in one language, with their time in the dictation.
+pub struct SpokenPart {
+    pub lang: str
+    pub words: Vec<core_protocol.WordTimestamp>
+}
+
+pub struct Following {
+    priv on: bool = false
+    priv follower: core_models.LanguageFollower = core_models.LanguageFollower.new()
+    /// The languages to choose from
+    priv csv: str = ""
+    /// The language the recognizer writes now
+    priv lang: str = ""
+    /// What the recognizers before this one wrote, and the same as one text
+    priv written: Vec<SpokenPart> = []
+    priv written_text: str = ""
+    /// Where in the dictation the recognizer began: it counts from zero
+    priv base_ms: u64 = 0u64
+    /// Words that may still change
+    priv open_words: Vec<core_protocol.WordTimestamp> = []
+    priv missing: str = ""
+    priv missing_votes: u64 = 0u64
+    /// What a change looks like was explained in this dictation
+    priv explained: bool = false
+}
+
+/// The chosen languages whose models are here.
+priv fn languages_to_follow(ctrl: LedeController) -> Vec<str> {
+    let out: Vec<str> = []
+    for code in lid_candidates_csv(ctrl).split(",") {
+        if code != "" && is_lang_installed(ctrl, code) { out.push(code.clone()) }
+    }
+    out
+}
+
+priv fn is_lang_installed(ctrl: LedeController, lang: str) -> bool {
+    let id = pack_id_for_lang(lang)
+    for p in ctrl.models.packs {
+        if p.id == id { return p.status is core_protocol.ModelStatus.Installed }
+    }
+    false
+}
+
+/// From here on the language may turn. `heard` is the sound that `lang` was found in.
+priv fn start_following(mut ctrl: LedeController, lang: str, heard: [f32]) {
+    ctrl.following = Following { lang: core_models.canonical_tinyasr_lang(lang) }
+    if !ctrl.store.settings.asr.follow_language { return }
+    let langs = languages_to_follow(ctrl)
+    if langs.len() < 2u64 { return }
+    ctrl.following.on = true
+    ctrl.following.csv = std.text.join(langs, ",")
+    let _ = ctrl.following.follower.push(heard, words_on_screen(ctrl), false)
+}
+
+priv fn stop_following(mut ctrl: LedeController) {
+    ctrl.following = Following {}
+}
+
+priv fn words_on_screen(ctrl: LedeController) -> u64 {
+    let n = ctrl.committed_words.len() + ctrl.following.open_words.len()
+    for p in ctrl.following.written { n += p.words.len() }
+    n
+}
+
+/// Gives sound to the recognizer, and turns when the language did.
+priv fn hear_pcm(mut ctrl: LedeController, pcm: [f32], sid: str) needs { DesktopHost, AsrEngine } {
+    let .Some(handle) = ctrl.active_asr_handle else { return }
+    push_pcm_to_session(mut ctrl, handle, pcm, sid)
+    if !ctrl.following.on { return }
+    if ctrl.following.follower.push(pcm, words_on_screen(ctrl), true) is .Some(q) { ask_language(mut ctrl, q, sid) }
+}
+
+/// The end of a dictation may be a short answer in another language, too short to have been asked about.
+priv fn finish_following(mut ctrl: LedeController, sid: str) needs { DesktopHost, AsrEngine } {
+    if !ctrl.following.on { return }
+    if ctrl.following.follower.finish() is .Some(q) { ask_language(mut ctrl, q, sid) }
+}
+
+priv fn ask_language(mut ctrl: LedeController, q: core_models.LanguageQuestion, sid: str) needs { DesktopHost, AsrEngine } {
+    let window = ctrl.following.follower.window(q)
+    let current = ctrl.following.lang.clone()
+    let heard = AsrEngine.hear_language(window.view_of(), q.min_voiced, ctrl.following.csv, current)
+    if heard.lang is .Some(l) { heard.lang = .Some(core_models.canonical_tinyasr_lang(l)) }
+    notice_missing_language(mut ctrl, heard, current)
+    if ctrl.following.follower.answer(q, heard, current) is .Some(turn) { turn_to(mut ctrl, turn, sid) }
+}
+
+/// A language that is spoken but not installed is named after two answers in a row, and once in a dictation.
+priv fn notice_missing_language(mut ctrl: LedeController, heard: core_models.HeardLanguage, current: str) needs { DesktopHost } {
+    let any = core_models.canonical_tinyasr_lang(heard.any_lang ?? "")
+    if any == "" || any == current || heard.any_prob < LID_CONFIDENCE_THRESHOLD || is_lang_installed(ctrl, any) {
+        ctrl.following.missing_votes = 0u64
+        return
+    }
+    ctrl.following.missing_votes = if any == ctrl.following.missing { ctrl.following.missing_votes + 1u64 } else { 1u64 }
+    ctrl.following.missing = any.clone()
+    if ctrl.following.missing_votes == 2u64 && ctrl.dictation.lid_suggestion is .None {
+        suggest_language(mut ctrl, any, heard.any_prob)
+    }
+}
+
+priv fn turn_to(mut ctrl: LedeController, turn: core_models.LanguageTurn, sid: str) needs { DesktopHost, AsrEngine } {
+    let cfg = build_session_cfg(ctrl, turn.lang)
+    let opened: Option<u64> = if ensure_pack_loaded(mut ctrl, cfg.pack_id) is .Some(_) {
+        .None
+    } else {
+        (try AsrEngine.session_start(cfg)).ok()
+    }
+    let .Some(handle) = opened else {
+        // The text goes on in the language it has, and this one is not tried again
+        let rest: Vec<str> = []
+        for code in ctrl.following.csv.split(",") {
+            if core_models.canonical_tinyasr_lang(code) != turn.lang { rest.push(code.clone()) }
+        }
+        ctrl.following.on = rest.len() >= 2u64
+        ctrl.following.csv = std.text.join(rest, ",")
+        tell_heard_language(ctrl, turn.lang, turn.prob, LanguageNews { unopened: true })
+        return
+    }
+    let again = ctrl.following.follower.since(turn)
+    if ctrl.active_asr_handle is .Some(old) { AsrEngine.session_cancel(old) }
+    ctrl.active_asr_handle = .Some(handle)
+
+    let at_ms = turn.at_sample / 16u64
+    let kept = std.mem.replace(mut ctrl.committed_words, [])
+    let open = std.mem.replace(mut ctrl.following.open_words, [])
+    for w in open { kept.push(w.clone()) }
+    let (before, after) = cut_words(move kept, at_ms)
+    // Nothing of it may be lost while the new words are not there yet
+    ctrl.dictation.open_text = ""
+    ctrl.dictation.tail_text = join_word_timestamps(after.view_of())
+    ctrl.dictation.interim_text = ctrl.dictation.tail_text.clone()
+
+    let lang = ctrl.following.lang.clone()
+    if before.len() > 0u64 { push_part(mut ctrl.following.written, lang, move before) }
+    ctrl.following.written_text = spoken_text(ctrl.following.written)
+    ctrl.following.lang = turn.lang.clone()
+    ctrl.following.base_ms = at_ms
+    ctrl.stable_text_cache = ""
+    ctrl.dictation.final_text = ctrl.following.written_text.clone()
+    ctrl.dictation.detected_lang = .Some(turn.lang.clone())
+    ctrl.dictation.detected_lang_rtl = core_models.is_rtl_language(turn.lang)
+    push_pcm_to_session(mut ctrl, handle, again.view_of(), sid)
+    let first = ctrl.following.written.len() > 0u64 && !ctrl.following.explained && !ctrl.store.settings.told_of_following
+    if first { ctrl.following.explained = true }
+    tell_heard_language(ctrl, turn.lang, turn.prob, LanguageNews { turned: true, first })
+}
+
+/// Words before and from `at_ms` on.
+priv fn cut_words(move words: Vec<core_protocol.WordTimestamp>, at_ms: u64) -> (Vec<core_protocol.WordTimestamp>, Vec<core_protocol.WordTimestamp>) {
+    let n = words.len()
+    let at = for i in 0..n { if words[i].start_ms + TURN_TOLERANCE_MS >= at_ms { break i } } else { n }
+    (words.slice(0u64, at), words.slice(at, n))
+}
+
+/// Two stretches of one language in a row are one.
+priv fn push_part(mut parts: Vec<SpokenPart>, lang: str, move words: Vec<core_protocol.WordTimestamp>) {
+    let n = parts.len()
+    if n > 0u64 && parts[n - 1u64].lang == lang {
+        for w in words { parts[n - 1u64].words.push(w.clone()) }
+        return
+    }
+    parts.push(SpokenPart { lang: lang.clone(), words })
+}
+
+priv fn spoken_text(parts: Vec<SpokenPart>) -> str {
+    let out = ""
+    for p in parts { append_text(mut out, join_word_timestamps(p.words.view_of())) }
+    out
+}
+
+priv fn append_text(mut out: str, text: str) {
+    append_word_to_text(mut out, core_protocol.WordTimestamp { text: text.clone() })
+}
+
+/// The text so far, cut where the language changes. Empty for one language. `now` is what the recognizer has settled.
+priv fn parts_so_far(ctrl: LedeController, now: str) -> Vec<core_protocol.TextPart> {
+    let out: Vec<core_protocol.TextPart> = []
+    if ctrl.following.written.len() == 0u64 { return out }
+    for p in ctrl.following.written { out.push(text_part(p.lang, join_word_timestamps(p.words.view_of()))) }
+    let n = out.len()
+    if out[n - 1u64].lang == ctrl.following.lang {
+        append_text(mut out[n - 1u64].text, now)
+    } else {
+        out.push(text_part(ctrl.following.lang, now))
+    }
+    out
+}
+
+priv fn text_part(lang: str, text: str) -> core_protocol.TextPart {
+    core_protocol.TextPart { lang: lang.clone(), rtl: core_models.is_rtl_language(lang), text: text.clone() }
+}
+
+/// A finished text in several languages.
+pub struct SpokenText {
+    pub raw: str
+    pub cleaned: str
+    /// The language that most of it is in
+    pub lang: str
+    pub parts: Vec<core_protocol.TextPart>
+    pub words: Vec<core_protocol.WordTimestamp>
+}
+
+/// Puts the stretches together, each cleaned by itself, so that the stretches stay what they are.
+priv fn finish_parts(
+    move parts: Vec<SpokenPart>,
+    prof: core_protocol.ContextProfile,
+    terms: [core_protocol.DictionaryTerm],
+    snippets: [core_protocol.VoiceSnippet],
+) -> SpokenText {
+    let out = SpokenText { raw: "", cleaned: "", lang: "", parts: [], words: [] }
+    // A full stop is only left out at the very end
+    let inner = prof.clone()
+    inner.cleanup.no_trailing_period = false
+    let n = parts.len()
+    for i in 0..n {
+        let raw = join_word_timestamps(parts[i].words.view_of()).trim()
+        for w in parts[i].words { out.words.push(w.clone()) }
+        if raw == "" { continue }
+        append_text(mut out.raw, raw)
+        let cleaned = core_context.post_process(raw, if i + 1u64 == n { prof } else { inner }, terms, snippets)
+        if cleaned != "" { append_text(mut out.cleaned, cleaned) }
+        let part = text_part(parts[i].lang, cleaned)
+        part.raw = raw
+        out.parts.push(part)
+    }
+    let most = 0u64
+    for p in out.parts {
+        if p.text.len() > most {
+            most = p.text.len()
+            out.lang = p.lang.clone()
+        }
+    }
+    if out.parts.len() < 2u64 { out.parts.clear() }
+    out
+}
+
+priv fn suggest_language(mut ctrl: LedeController, lang: str, prob: f32) needs { DesktopHost } {
+    let sug = core_protocol.LidSuggestion {
+        lang: lang.clone()
+        name_native: native_name_for_lang(ctrl, lang)
+        prob
+        pack_id: pack_id_for_lang(lang)
+    }
+    if ctrl.dictation.lid_suggestion == .Some(sug.clone()) { return }
+    ctrl.dictation.lid_suggestion = .Some(sug.clone())
+    emit_notif<core_protocol.LidSuggestion>("dictation.lid_suggestion", sug)
+}
+
+/// True when the display says that a language was spoken whose model is not here.
+priv fn names_missing_language(ctrl: LedeController) -> bool {
+    if ctrl.dictation.lid_suggestion is .Some(s) { !is_lang_installed(ctrl, s.lang) } else { false }
+}
+
+/// What is new about a language that was heard.
+@derive(Copy)
+priv struct LanguageNews {
+    turned: bool = false
+    first: bool = false
+    unopened: bool = false
+}
+
+priv fn tell_heard_language(ctrl: LedeController, lang: str, prob: f32, news: LanguageNews) needs { DesktopHost } {
+    emit_notif<LanguageDetectedEvent>("dictation.language_detected", LanguageDetectedEvent {
+        lang: lang.clone()
+        name_native: native_name_for_lang(ctrl, lang)
+        confidence: prob
+        rtl: core_models.is_rtl_language(lang)
+        turned: news.turned
+        first: news.first
+        unopened: news.unopened
+    })
+}

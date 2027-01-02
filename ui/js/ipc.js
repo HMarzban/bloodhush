@@ -121,7 +121,14 @@ export function dispatchNotification(method, params) {
           s.dictation.tailText = "";
           s.dictation.interimText = "";
           s.dictation.finalText = "";
+          s.dictation.parts = [];
           s.dictation.eouProb = null;
+          s.dictation.lidSuggestion = null;
+          s.dictation.turnedTo = null;
+          s.dictation.explainedLang = null;
+          s.dictation.unopenedLang = null;
+          // Nothing was heard yet, so the language of last time would be a guess
+          if (s.dictation.activeLangSetting === "auto") s.dictation.detectedLang = null;
         }
         if (params.phase) {
           s.dictation.phase = params.phase;
@@ -168,6 +175,7 @@ export function dispatchNotification(method, params) {
           s.dictation.words = params.replaced === false ? [...s.dictation.words, ...params.words] : params.words;
         }
         if (typeof params.rtl === "boolean") s.dictation.detectedLangRtl = params.rtl;
+        s.dictation.parts = params.parts || [];
       });
       break;
 
@@ -185,6 +193,7 @@ export function dispatchNotification(method, params) {
         s.dictation.elapsedMs = durationMs;
         if (params.injected) s.hasPasted = true;
         s.dictation.finalText = text;
+        s.dictation.parts = params.parts || [];
         if (Array.isArray(params.words)) s.dictation.words = params.words;
         if (params.lang) s.dictation.detectedLang = params.lang;
         if (typeof params.rtl === "boolean") s.dictation.detectedLangRtl = params.rtl;
@@ -205,6 +214,7 @@ export function dispatchNotification(method, params) {
               starred: false,
               rawText: params.rawText || text,
               cleanedText: text,
+              parts: params.parts || [],
               segments: [{ startMs: 0, endMs: durationMs, text }],
               words: Array.isArray(params.words) ? params.words : [],
             });
@@ -229,22 +239,21 @@ export function dispatchNotification(method, params) {
 
     case "dictation.language_detected":
       store.update((s) => {
+        if (params.unopened) {
+          s.dictation.unopenedLang = params.lang;
+          return;
+        }
         if (params.lang) s.dictation.detectedLang = params.lang;
-        if (typeof params.confidence === "number") s.dictation.detectedLangConfidence = params.confidence;
         if (typeof params.rtl === "boolean") s.dictation.detectedLangRtl = params.rtl;
+        if (params.turned) s.dictation.turnedTo = params.lang;
+        if (params.first) s.dictation.explainedLang = params.lang;
       });
+      if (params.first) setTimeout(() => store.update((s) => { s.dictation.explainedLang = null; }), 4000);
       break;
 
     case "dictation.lid_suggestion":
       store.update((s) => {
-        if (!params || params.cleared || (!params.suggestedLang && !params.lang)) {
-          s.dictation.lidSuggestion = null;
-        } else {
-          s.dictation.lidSuggestion = {
-            ...params,
-            lang: params.suggestedLang || params.lang,
-          };
-        }
+        s.dictation.lidSuggestion = params.lang ? params : null;
       });
       break;
 

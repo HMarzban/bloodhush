@@ -9,7 +9,8 @@ import { icon } from "./icons.js";
 import { SpectrumRenderer } from "./spectrum.js";
 import { store, formatTimer, getActiveProfile, profileLabel, resolveCustomHudAccent, CUSTOM_BASE_TO_PRESET, trayName, holdWhilePressed } from "./store.js";
 import { rpc, mutate, dismissClipboardNotice, isNotSaved, OFFLINE_MESSAGE } from "./ipc.js";
-import { renderLanguagePanel, wireLanguagePickers, escapeHtml, liveText, setDictationLanguage } from "./asr-controls.js";
+import { renderLanguagePanel, wireLanguagePickers, escapeHtml, liveParts, liveText, setDictationLanguage, shownLangs } from "./asr-controls.js";
+import { langMark, langNames, languageNews, missingLang, nameOfLang, oneLine, partsHtml } from "./language-parts.js";
 import { startKeyLabel } from "./shortcuts.js";
 
 /** Phases with no live audio: the Style preview shows a sample "listening" HUD for all of them. */
@@ -22,6 +23,7 @@ export function mountHud(container, { isPreview = false } = {}) {
   // Structure of the DOM on screen. While it is unchanged, live partials are patched in place.
   let prevHudRenderKey = null;
   let prevTranscript = null;
+  let widest = { sessionId: null, px: 0 };
   // Last overlay geometry the backend was told about; null forces the next sync to send
   let lastGeomKey = null;
   let geomEpoch = null;
@@ -140,6 +142,16 @@ export function mountHud(container, { isPreview = false } = {}) {
   if (!isPreview) for (const type of ["pointerover", "pointermove", "pointerleave"]) document.documentElement.addEventListener(type, onNotchPointer);
 
   /** Repaint only what a streaming partial can change. The canvas and every control keep their identity. */
+  /** A line that begins anew in the other direction is short. The display keeps the width it had in this dictation. */
+  function keepWidth({ sessionId, phase }) {
+    const el = container.querySelector(".hud-preset-pill, .hud-orb-drawer");
+    if (!el) return;
+    if (!isActiveDictationPhase(phase)) { widest = { sessionId: null, px: 0 }; return; }
+    if (widest.sessionId !== sessionId) widest = { sessionId, px: 0 };
+    el.style.minInlineSize = `${widest.px}px`;
+    widest.px = Math.max(widest.px, el.offsetWidth);
+  }
+
   function patchLive(root, { transcript, transcriptDir, wordCount, eouProb, timerStr, announcement, langCode, langTitle, micConnecting }) {
     const textEl = root.querySelector(".hud-preview-line, .hud-caption-body, .hud-dock-transcript");
     if (textEl) {
@@ -159,7 +171,7 @@ export function mountHud(container, { isPreview = false } = {}) {
     if (langCode) {
       root.querySelectorAll(".hud-chip-lang").forEach((el) => {
         setText(el.querySelector("span") || el, langCode);
-        const nextTitle = isPreview ? langTitle : `${langTitle} — click to change`;
+        const nextTitle = isPreview ? langTitle : `${langTitle}. Click to change.`;
         if (el.title !== nextTitle) el.title = nextTitle;
       });
       root.querySelectorAll(".hud-orb-lang").forEach((el) => {
@@ -233,10 +245,9 @@ export function mountHud(container, { isPreview = false } = {}) {
     // The Style preview shows the design, never the real session's error or clipboard notice
     const visibleError = isPreview ? null : offline ? OFFLINE_MESSAGE : dictation.lastError;
     let visibleNotice = isPreview ? null : dictation.clipboardOnlyNotice;
-    const langCode = (dictation.detectedLang || "en").toUpperCase();
-    const langTitle = typeof dictation.detectedLangConfidence === "number"
-      ? `Language: ${langCode} (${Math.round(dictation.detectedLangConfidence * 100)}%)`
-      : `Language: ${langCode}`;
+    const langs = shownLangs(dictation);
+    const langCode = langMark(langs) || "Auto";
+    const langTitle = langs.length ? `Language: ${langNames(langs)}` : "Language: Auto-Detect";
 
     // Two-pass TinyASR streaming display: crisp beam-refined openText + volatile tailText
     const live = profileNotice && !isListeningPhase(dictation.phase) ? { full: "", body: "", tail: "" } : liveText(dictation);
@@ -308,11 +319,21 @@ export function mountHud(container, { isPreview = false } = {}) {
     const notchAbsorbsNotice = isNotch && notchState === "committed" && hasText && isSecureInputNotice && notchDrawerOpen;
     const micConnecting = !isPreview && Boolean(dictation.micConnecting);
     const uiDir = ui.uiDirection === "rtl" ? "rtl" : "ltr";
-    const transcriptDir = hasText ? textDir : uiDir;
+    let transcriptDir = hasText ? textDir : uiDir;
     // A committed transcript is final, so the last partial's end-of-turn value must not add a trailing "…"
-    const transcript = hasText
-      ? renderTwoPassText(openText, tailText, phase === "committed" ? null : eouProb)
+    const eouShown = phase === "committed" ? null : eouProb;
+    let transcript = hasText
+      ? renderTwoPassText(openText, tailText, eouShown)
       : `<span class="hud-placeholder ltr-isolate">${placeholderText(phase, micConnecting)}</span>`;
+    const parts = isSample || !hasText ? [] : liveParts(dictation, (settled, newest) => renderTwoPassText(settled, newest, eouShown));
+    if (parts.length && (preset === "caption-bar" || preset === "studio-dock")) {
+      transcriptDir = parts[0].rtl ? "rtl" : "ltr";
+      transcript = partsHtml(parts);
+    } else if (parts.length) {
+      // One line cannot run in two directions. The finished text shows its beginning, as in one language
+      ({ dir: transcriptDir, html: transcript } = oneLine(parts, phase === "committed"));
+    }
+    const news = isPreview || profileNotice ? "" : languageNews(state);
     const announcement = isPreview ? "" : statusAnnouncement(phase, dictation, visibleError, notSaved);
     const customWaveform = customCfg?.waveform || "bars";
 
@@ -327,7 +348,7 @@ export function mountHud(container, { isPreview = false } = {}) {
       langMenuOpen ? state.languageOptions.length : "",
       orbExpanded, isCustom, customStyleAttr, customAttrs, customWaveform, mods,
       Boolean(ui.earconsEnabled), shortcutLabel,
-      visibleError ? resolveHudError(visibleError) : "", visibleNotice || "", profileNotice?.text || "",
+      visibleError ? resolveHudError(visibleError) : "", visibleNotice || "", profileNotice?.text || "", news,
       uiDir,
       Boolean(mods.eou && typeof eouProb === "number" && (!isNotch || notchState === "listening")),
       Boolean(isNotch && notchState === "committed" && hasText), clipboardOnly, notCopied, notSaved, isSecureInputNotice,
@@ -360,13 +381,14 @@ export function mountHud(container, { isPreview = false } = {}) {
     const isAccessibilityNotice = Boolean(visibleNotice && /accessibility|settings/i.test(visibleNotice));
     const geometry = {
       preset,
-      resting: isNotch && notchState === "dormant" && !visibleError && !visibleNotice && !profileNotice,
+      resting: isNotch && notchState === "dormant" && !visibleError && !visibleNotice && !profileNotice && !news,
       interactive: phase !== "idle" || preset === "studio-dock" || preset === "kinetic-orb" || isNotch || profileMenuOpen || Boolean(langUi.langOpen) || Boolean(visibleError) || Boolean(visibleNotice),
     };
 
     const existingRoot = container.querySelector(".hud-root");
     if (existingRoot && hudRenderKey === prevHudRenderKey) {
       patchLive(existingRoot, { transcript, transcriptDir, wordCount, eouProb, timerStr, announcement, langCode, langTitle, micConnecting });
+      keepWidth(dictation);
       spectrum?.setReducedMotion(store.isReducedMotion());
       if (!isNotch || lastGeomKey === null) syncGeometry(geometry);
       return;
@@ -402,7 +424,12 @@ export function mountHud(container, { isPreview = false } = {}) {
           search: state.platform === "macos",
         })}</div>` : ""}
         ${!isNotch && visibleError ? renderHudErrorBanner(visibleError) : ""}
-        ${profileNotice && !popoverOpen ? `
+        ${news && !visibleNotice && !visibleError && !popoverOpen ? `
+          <div class="hud-notice-banner" role="status" aria-live="polite" data-language-news>
+            ${icon("globe", { size: 14 })}<span class="ui-prose">${escapeHtml(news)}</span>
+            ${phase === "committed" && missingLang(state) ? renderErrorCta("open_models") : ""}
+          </div>
+        ` : profileNotice && !popoverOpen ? `
           <div class="hud-notice-banner" role="status" aria-live="polite" data-profile-notice>${icon(profileNotice.icon, { size: 14 })}<span class="ui-prose">${escapeHtml(profileNotice.text)}</span></div>
         ` : visibleNotice && !notchAbsorbsNotice && !(isNotch && popoverOpen) ? `
           <div class="hud-notice-banner" role="status" aria-live="polite">
@@ -436,7 +463,8 @@ export function mountHud(container, { isPreview = false } = {}) {
       spectrum.restoreLevels(levels);
       spectrum.setPhase(phase);
     }
-    scrollToNewest(container.querySelector(".hud-dock-transcript, .hud-preview-line"), phase);
+    scrollToNewest(container.querySelector(".hud-dock-transcript, .hud-caption-body, .hud-preview-line"), phase);
+    keepWidth(dictation);
     if (isPreview) moveSample();
 
     wireLanguagePickers(container, langUi, {
@@ -656,11 +684,14 @@ function setText(el, text) {
   if (el && el.textContent !== text) el.textContent = text;
 }
 
-/** Keep the newest words in view: at the bottom of the dock's transcript, at the end of a single line. A finished text
-    shows its beginning. */
+/** Keep the newest words in view: at the bottom of the lines of the dock and the captions, at the end of a single line.
+    A finished text shows its beginning. */
 function scrollToNewest(el, phase) {
   if (!el) return;
-  if (el.classList.contains("hud-dock-transcript")) { el.scrollTop = el.scrollHeight; return; }
+  if (el.classList.contains("hud-dock-transcript") || (el.classList.contains("hud-caption-body") && isActiveDictationPhase(phase))) {
+    el.scrollTop = el.scrollHeight;
+    return;
+  }
   if (!el.classList.contains("hud-preview-line")) return;
   const over = isActiveDictationPhase(phase) ? el.scrollWidth - el.clientWidth : 0;
   el.scrollLeft = el.dir === "rtl" ? -over : over;
@@ -742,7 +773,7 @@ function renderPresetMarkup({
 
   const langChip = mods.lang ? (isPreview
     ? `<span class="hud-chip hud-chip-lang" title="${escapeHtml(langTitle)}"><span>${escapeHtml(langCode)}</span></span>`
-    : `<button type="button" class="hud-chip hud-chip-lang" data-lang-toggle="hud" aria-haspopup="listbox" title="${escapeHtml(langTitle)} — click to change"><span>${escapeHtml(langCode)}</span></button>`) : "";
+    : `<button type="button" class="hud-chip hud-chip-lang" ${langCode.includes(",") ? "data-many " : ""}data-lang-toggle="hud" aria-haspopup="listbox" title="${escapeHtml(langTitle)}. Click to change."><span>${escapeHtml(langCode)}</span></button>`) : "";
 
   const eouArc = mods.eou ? renderEouArc(eouProb, preset === "notch-island" ? "hud-notch-eou-arc" : "") : "";
   const timerChip = mods.timer ? `<span class="hud-timer" data-live-timer>${timerStr}</span>` : "";
@@ -835,7 +866,7 @@ function renderPresetMarkup({
       const orbOpen = orbExpanded || isPreview || isActiveDictationPhase(phase);
       const orbLangBadge = mods.lang ? (isPreview
         ? `<span class="hud-orb-lang" title="${escapeHtml(langTitle)}">${escapeHtml(langCode)}</span>`
-        : `<button type="button" class="hud-orb-lang" data-lang-toggle="hud" aria-haspopup="listbox" title="${escapeHtml(langTitle)} — click to change">${escapeHtml(langCode)}</button>`) : "";
+        : `<button type="button" class="hud-orb-lang" data-lang-toggle="hud" aria-haspopup="listbox" title="${escapeHtml(langTitle)}. Click to change.">${escapeHtml(langCode)}</button>`) : "";
       return `
         <div class="hud-preset-orb-wrap${orbOpen ? " is-expanded" : ""}">
           <div class="hud-orb-shell">
@@ -1049,6 +1080,8 @@ function phaseLabel(phase, micConnecting = false) {
 
 function statusAnnouncement(phase, dictation, error, notSaved) {
   if (dictation?.micConnecting) return "Connecting mic…";
+  // It stays until the next change, so that it is said once
+  if (isListeningPhase(phase) && dictation.turnedTo) return `Now ${nameOfLang(dictation.turnedTo)}`;
   if (phase === "listening_silence" || phase === "arming") return "Listening";
   if (phase === "processing") return "Transcribing";
   if (phase === "committed" && notSaved) return "Not saved to History";

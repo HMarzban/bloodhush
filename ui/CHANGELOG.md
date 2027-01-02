@@ -1,5 +1,24 @@
 # Changelog: ui
 
+## [1.2.0] - in work
+
+### Added
+
+- `language-parts.js`: a text in several languages, for the window and the display. A new line only where the direction changes, and only on the screen: what is copied or pasted has a space there.
+- The language chip: **Auto**, then the language that is written, then all of them, such as `EN, ES +2`. A screen reader hears "Now Spanish" once.
+- Notices for a language that is not installed, not chosen or cannot be opened. They replace "Detected French · Switch", which ended in an error.
+- The switch **Follow Language Changes**.
+- `tests/ui/languages.mjs`.
+
+### Changed
+
+- The live text in the window changes only where its words do, so a screen reader does not read finished words again and a selection in them stays.
+- The Glass Pill and the Orb do not become narrower during a dictation.
+
+### Fixed
+
+- Captions show the newest two lines while someone speaks.
+
 ## [Unreleased]
 
 ### Added

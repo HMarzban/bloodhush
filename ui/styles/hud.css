@@ -315,7 +315,9 @@
     direction: ltr;
     unicode-bidi: isolate;
   }
-  button.hud-chip-lang { cursor: pointer; }
+  button.hud-chip-lang { min-block-size: 24px; cursor: pointer; }
+  /* As wide as "Auto" from the start, so that the display does not become narrower when the language is found */
+  .hud-chip-lang > span { min-inline-size: 4ch; text-align: center; }
   button.hud-chip-lang:hover { color: var(--ink-primary); }
 
   /* End-of-turn arc (Custom UI Builder module) */
@@ -414,7 +416,7 @@
     font-style: italic;
   }
   /* Arabic script has no italic, and a synthesised slant distorts it */
-  .bidi-text[dir="rtl"] .hud-tail-text { font-style: normal; }
+  :is(.bidi-text, .lang-line)[dir="rtl"] .hud-tail-text { font-style: normal; }
   .hud-placeholder {
     color: var(--ink-secondary);
   }
@@ -685,6 +687,8 @@
   /* The end-of-turn arc needs the space the profile icon would take */
   .hud-notch-wing-right:has(.hud-eou-arc) [data-hud-action="toggle-profiles"] { max-inline-size: 52px; }
   .hud-notch-wing-right:has(.hud-eou-arc) .hud-chip > svg { display: none; }
+  /* Several languages need the space where the name of the profile stands; its icon stays */
+  .hud-notch-wing-right:has([data-many]) [data-hud-action="toggle-profiles"] > span { display: none; }
   .hud-preset-notch .hud-chip > span {
     min-inline-size: 0;
     overflow: hidden;
@@ -995,9 +999,11 @@
   .hud-caption-body {
     font-size: 1.02rem;
     line-height: 1.56;
-    min-block-size: 48px;
-    max-block-size: 76px;
+    block-size: calc(2 * 1.56em);
     overflow: hidden;
+  }
+  /* Two lines: the newest while someone speaks, the first ones of a finished text */
+  .hud-root[data-phase="committed"] .hud-caption-body {
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
@@ -1122,7 +1128,7 @@
     min-inline-size: 0;
     overflow-wrap: anywhere;
   }
-  .hud-root .hud-notice-banner[data-profile-notice] { padding-inline-end: 14px; }
+  .hud-root .hud-notice-banner:is([data-profile-notice], [data-language-news]:not(:has(button))) { padding-inline-end: 14px; }
   .hud-notice-banner > svg { color: var(--color-warning-ink); flex-shrink: 0; }
   .hud-error-banner > svg { color: var(--color-danger-ink); flex-shrink: 0; }
   .hud-root[data-preset="notch-island"] .hud-notice-banner {

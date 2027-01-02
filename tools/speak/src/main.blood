@@ -1,0 +1,60 @@
+/// For measurements, not part of the app: speaks a recording to the real dictation, with the real models and without a
+/// window or a microphone, as fast as the computer can.
+///
+///     blood build speak.main -o out/speak
+///     out/speak <folder with models/> <recording.wav> <language or auto> <languages to detect, or -> <follow: 1 or 0>
+///
+/// Prints the text, its parts, and how long the slowest tenth of a second took.
+namespace speak
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host,
+        std.tasks.PoolTasks,
+        host_ffi.HostRaw,
+        host_ffi.AsrEngine.Live,
+        lede_core.DesktopHost.Fake,
+    } {
+        let args = std.os.args()
+        if args.len() < 5u64 { return 2u8 }
+        lede_core.FakeHostCtrl.set_data_dir(args[0u64])
+        let pcm = host_ffi.load_wav_16k(args[1u64]) catch { e => { std.sys.Stdio.eprintln("${args[1u64]}: $e"); return 1u8 } }
+        let ctrl = lede_core.LedeController.init() catch { e => { std.sys.Stdio.eprintln("${args[0u64]}: $e"); return 1u8 } }
+        let langs = if args[3u64] == "-" { "" } else { "\"${args[3u64].replace(",", "\",\"")}\"" }
+        let follow = if args[4u64] == "1" { "true" } else { "false" }
+        let _ = speak_rpc(mut ctrl, "asr.setConfig", "{\"followLanguage\":$follow,\"lidCandidates\":[$langs]}")
+        let _ = speak_rpc(mut ctrl, "dictation.setLanguage", "{\"lang\":\"${args[2u64]}\"}")
+        let _ = speak_rpc(mut ctrl, "dictation.start", "{\"source\":\"mic\"}")
+        if !(ctrl.dictation.phase is core_protocol.DictationPhase.ListeningSpeech) {
+            std.sys.Stdio.eprintln("not started: ${ctrl.dictation.last_error}")
+            return 1u8
+        }
+        let started = std.sys.Clock.now()
+        let now_ms = 0u64
+        let worst: Vec<u64> = []
+        let at = 0u64
+        while at < pcm.len() {
+            let end = std.num.min(at + 1_600u64, pcm.len())
+            lede_core.FakeHostCtrl.push_pcm_samples(pcm.view_of()[at..end])
+            at = end
+            now_ms += 100u64
+            let before = std.sys.Clock.now()
+            ctrl.tick(now_ms)
+            worst.push((std.sys.Clock.now() - before) / 1_000u64)
+            lede_core.FakeHostCtrl.clear_outbound_messages()
+        }
+        let stop = std.sys.Clock.now()
+        let _ = speak_rpc(mut ctrl, "dictation.stop", "{\"commit\":true}")
+        let end_ns = std.sys.Clock.now()
+        worst.sort()
+        let n = worst.len()
+        std.sys.Stdio.eprintln(ctrl.dictation.final_text)
+        for p in ctrl.dictation.parts { std.sys.Stdio.eprintln("PART ${p.lang} ${p.text}") }
+        std.sys.Stdio.eprintln("TIME all_ms=${(end_ns - started) / 1_000_000u64} stop_ms=${(end_ns - stop) / 1_000_000u64} tick_us_median=${worst[n / 2u64]} p99=${worst[n * 99u64 / 100u64]} max=${worst[n - 1u64]} models=${lede_core.AsrEngine.inspect_loaded_models().len()}")
+        0u8
+    }
+}
+
+priv fn speak_rpc(mut ctrl: lede_core.LedeController, method: str, params: str) -> str needs { std.sys.Fs, std.sys.Clock, lede_core.DesktopHost, lede_core.AsrEngine } {
+    ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":$params}")
+}

@@ -1443,11 +1443,11 @@ test "W2-B1.2: tail PCM drain, 64 ctx_phrases, vad_prob, LID suggestion, EOU aut
         let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"asr.setConfig\",\"params\":{\"eouAutoCommit\":true,\"eouThreshold\":0.85,\"lidCandidates\":[\"en\"]}}")
         let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"dictation.setLanguage\",\"params\":{\"lang\":\"auto\"}}")
         FakeAsrCtrl.set_voiced_samples_override(.Some(20_000u64))
-        FakeAsrCtrl.set_next_lid_detailed(.Some(LidDetailedResult {
-            restricted_lang: .Some("en")
-            restricted_prob: 0.78f32
-            unrestricted_lang: .Some("fr")
-            unrestricted_prob: 0.94f32
+        FakeAsrCtrl.set_next_heard(.Some(core_models.HeardLanguage {
+            lang: .Some("en")
+            prob: 0.78f32
+            any_lang: .Some("fr")
+            any_prob: 0.94f32
         }))
         FakeAsrCtrl.set_next_step(AsrStepResult {
             words: [core_protocol.WordTimestamp { text: "Done.", start_ms: 0u64, end_ms: 300u64 }]
