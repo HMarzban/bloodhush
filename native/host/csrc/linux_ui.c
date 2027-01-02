@@ -203,7 +203,7 @@ int32_t lede_linux_gtk_ready(void) {
        card that path takes twice the memory (361 against 176 MB) and a third longer to the first picture */
     setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "1", 0);
     /* JavaScript's collector soon looks only at what is new. The display makes its page anew many times in a dictation, and the
-       old elements stayed: 100 MB became 240 in 300 dictations. So it always looks at everything, which is little: 10 ms at most */
+       old elements stayed: 100 MB became 240 in 300 dictations. So it always looks at everything, which is little: 20 ms at most */
     setenv("JSC_useGenerationalGC", "0", 0);
     /* Also in a Wayland session: only an X11 window can choose its place, stay on top and let clicks through */
     if (!lede_has_env("GDK_BACKEND")) G.gdk_set_allowed_backends("x11,wayland,*");
