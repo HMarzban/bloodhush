@@ -4,7 +4,7 @@
 ///     blood build speak.main -o out/speak
 ///     out/speak <folder with models/> <recording.wav> <language or auto> <languages to detect, or -> <follow: 1 or 0>
 ///
-/// Prints the text, its parts, and how long the slowest tenth of a second took.
+/// Prints the text, its language and parts, and how long the slowest tenth of a second took.
 namespace speak
 
 pub fn main() -> u8 {
@@ -49,6 +49,7 @@ pub fn main() -> u8 {
         worst.sort()
         let n = worst.len()
         std.sys.Stdio.eprintln(ctrl.dictation.final_text)
+        std.sys.Stdio.eprintln("LANG ${ctrl.dictation.detected_lang ?? "-"}")
         for p in ctrl.dictation.parts { std.sys.Stdio.eprintln("PART ${p.lang} ${p.text}") }
         std.sys.Stdio.eprintln("TIME all_ms=${(end_ns - started) / 1_000_000u64} stop_ms=${(end_ns - stop) / 1_000_000u64} tick_us_median=${worst[n / 2u64]} p99=${worst[n * 99u64 / 100u64]} max=${worst[n - 1u64]} models=${lede_core.AsrEngine.inspect_loaded_models().len()}")
         0u8
