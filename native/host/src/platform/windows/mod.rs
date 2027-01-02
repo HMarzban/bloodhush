@@ -26,6 +26,8 @@ use windows::core::HSTRING;
 
 mod console;
 mod control;
+#[cfg(test)]
+mod desktop_test;
 mod keys;
 mod paste;
 mod shell;

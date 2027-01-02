@@ -1,0 +1,51 @@
+name: The native library
+description: Builds liblede_host and puts it where Blood links it, or takes the one of an earlier run that was made of exactly the same
+inputs:
+  fresh:
+    description: "true: build it from nothing. Every full run does, so a release never gets a kept one"
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: What it is made of
+      id: number
+      shell: bash
+      run: |
+        git config --global --add safe.directory "$GITHUB_WORKSPACE" # in a container the folder belongs to somebody else
+        key="$(scripts/native-key.sh)"
+        echo "key=$key" | tee -a "$GITHUB_OUTPUT"
+
+    - name: Take the one of an earlier run
+      id: kept
+      if: inputs.fresh == 'false'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: packages/host_ffi/native
+        key: ${{ steps.number.outputs.key }}
+
+    - name: Build it
+      if: steps.kept.outputs.cache-hit != 'true' && runner.os != 'Windows'
+      shell: bash
+      env:
+        LEDE_BUILT_FROM: ${{ steps.number.outputs.key }}
+      run: scripts/stage-native.sh
+
+    - name: Build it on Windows
+      if: steps.kept.outputs.cache-hit != 'true' && runner.os == 'Windows'
+      shell: pwsh
+      env:
+        LEDE_BUILT_FROM: ${{ steps.number.outputs.key }}
+      run: pwsh -File scripts/stage-native.ps1
+
+    # Asked again: building may have changed a source, Cargo.lock for example
+    - name: It says itself what it was built from
+      shell: bash
+      run: scripts/native-key.sh --check
+
+    - name: Keep it
+      if: steps.kept.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: packages/host_ffi/native
+        key: ${{ steps.number.outputs.key }}
