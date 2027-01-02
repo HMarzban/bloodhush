@@ -64,7 +64,7 @@ pactl load-module module-null-sink sink_name=voice > /dev/null
 # What a speaker plays is not a microphone, and the app knows the difference: this one is a microphone that hears it
 within 5 pactl load-module module-remap-source master=voice.monitor source_name=mic > /dev/null 2>&1
 within 5 pactl set-default-source mic 2>/dev/null
-python3 "$here/watcher.py" > "$dir/items" 2>"$dir/watcher.log" & helpers+=($!)
+touch "$dir/notes"; python3 "$here/watcher.py" "$dir/notes" > "$dir/items" 2>"$dir/watcher.log" & helpers+=($!)
 if [ -n "$models" ]; then mkdir -p "$data/models"; cp "$models"/* "$data/models/"; fi
 
 # ---- the window ----
@@ -112,6 +112,9 @@ check "the window is back" within 5 window
 echo "     after $(ms "$began") ms"
 check "and drawn" within 5 drawn
 check "one process, not two" test "$(pgrep -c -P $$ -x bloodhush)" = 1
+xdotool windowfocus --sync "$wid" key ctrl+w
+check "Ctrl+W closes the window" within 5 no_window && check "and the app goes on" alive
+"$app" > /dev/null; within 5 window
 
 # ---- another user of the computer ----
 sock=$(echo "$XDG_RUNTIME_DIR"/bloodhush-*.sock)
@@ -141,6 +144,17 @@ if [ -n "$models" ]; then
   gdbus emit --session --object-path /org/gnome/ScreenSaver --signal org.gnome.ScreenSaver.ActiveChanged true
   check "a locked screen ends the dictation, and its text is kept" within 10 saved
   check "and the microphone is off" within 5 eval '! listening'
+
+  # The style without a display: a text that was only copied, here because the window of the app is in front
+  "$app" --quit > /dev/null; within 10 gone; wait "$pid"
+  echo '{"schemaVersion":"1.0.0","onboardingCompleted":true,"ui":{"preset":"stealth"}}' > "$data/settings.json"
+  items=$(wc -l < "$dir/items"); start; within 20 window; within 5 eval '[ "$(wc -l < "$dir/items")" -gt "$items" ]'; item=$(tail -n 1 "$dir/items")
+  xdotool windowfocus --sync "$wid"
+  "$app" --toggle; within 5 listening; paplay --device=voice "$here/clip.wav"; sleep 0.3; "$app" --toggle
+  check "style Tray: a notification says that the text was only copied" within 20 grep -q "Ctrl+V" "$dir/notes" || cat "$dir/notes"
+  sleep 1.2; "$app" --toggle
+  check "it is there once, and goes with the next dictation" within 5 eval '[ "$(cut -c1 "$dir/notes" | tr -d "\n")" = "+-" ]' || cat "$dir/notes"
+  "$app" --toggle; within 5 eval '! listening'
 else
   echo "skip the dictation: no folder with languages given"
 fi
@@ -158,11 +172,31 @@ menu Event 5 clicked "<0>" 0 > /dev/null
 check "Quit in the tray ends it" within 10 gone; wait "$pid" 2>/dev/null
 start
 within 20 window
+at() { xdotool getwindowgeometry "$wid" | tr -d '\n' | sed 's/.*Position/Position/'; }
+xdotool windowsize --sync "$wid" 900 640 windowmove --sync "$wid" 137 91; sleep 0.3; was=$(at)
+xdotool windowfocus --sync "$wid" key ctrl+q
+check "Ctrl+Q ends it" within 10 gone; wait "$pid" 2>/dev/null
+start
+within 20 window
+check "the window is where it was, and as large" within 5 eval '[ "$(at)" = "$was" ]' || echo "     was $was, is $(at)"
 "$app" --quit > /dev/null
 check "--quit ends it" within 10 gone; wait "$pid"; rc=$?
 check "without an error" test "$rc" = 0
 check "and leaves only the icons in the runtime folder" test "$(ls -d "$XDG_RUNTIME_DIR"/bloodhush*)" = "$XDG_RUNTIME_DIR/bloodhush-tray"
 check "no browser was asked at any time" test ! -e "$dir/browser" || cat "$dir/browser"
+
+# ---- a start by the log-in, when GNOME Shell is still on its way: the window must not be drawn as for a desktop without shadows
+Xvfb -displayfd 4 -screen 0 1280x900x24 -nolisten tcp 4> "$dir/display2" 2>/dev/null & helpers+=($!)
+within 10 test -s "$dir/display2"
+(
+  DISPLAY=":$(cat "$dir/display2")"; export DISPLAY XDG_CURRENT_DESKTOP=ubuntu:GNOME
+  python3 "$here/late_shell.py" 1 > "$dir/shell" & shell=$!
+  "$app" >> "$dir/log" 2>&1 & pid=$!
+  framed() { window && xprop -id "$wid" _GTK_FRAME_EXTENTS | grep -q "= [1-9]"; }
+  check "a window made while GNOME Shell starts gets its shadow and round corners" within 10 framed || xprop -id "${wid:-0}" _GTK_FRAME_EXTENTS
+  "$app" --quit > /dev/null; within 10 gone; kill "$shell"
+  exit "$failed"
+) || failed=1
 
 # ---- a log-out on Wayland: the screen goes away before anybody tells the app ----
 items=$(wc -l < "$dir/items")

@@ -258,11 +258,78 @@ static void emit(const char *signal, GVariant *args) {
     T.g_dbus_connection_emit_signal(g_bus, NULL, ITEM_PATH, ITEM_IFACE, signal, args, NULL);
 }
 
+/* ---- A notification of the desktop, one at a time. A click on it opens the window ---- */
+#define NOTES "org.freedesktop.Notifications"
+#define NOTES_PATH "/org/freedesktop/Notifications"
+
+static void on_noted(GObject *bus, GAsyncResult *res, gpointer data) {
+    (void)data;
+    GVariant *ok = T.g_dbus_connection_call_finish((GDBusConnection *)bus, res, NULL);
+    if (!ok) return;
+    T.g_variant_get(ok, "(u)", &g_note);
+    T.g_variant_unref(ok);
+}
+
+static void on_note_signal(GDBusConnection *bus, const gchar *sender, const gchar *path, const gchar *iface, const gchar *signal,
+                           GVariant *args, gpointer data) {
+    (void)bus, (void)sender, (void)path, (void)iface, (void)data;
+    uint32_t id = 0;
+    const char *text = NULL;
+    T.g_variant_get(args, "(u&s)", &id, &text);
+    if (!g_note || id != g_note) return;
+    if (!strcmp(signal, "ActivationToken")) lede_linux_tray_token(text);
+    else lede_linux_tray_clicked(LEDE_TRAY_CMD_OPEN_STUDIO);
+}
+
+static void note(const char *title, const char *text) {
+    static bool listening;
+    if (!listening) {
+        T.g_dbus_connection_signal_subscribe(g_bus, NOTES, NOTES, "ActivationToken", NOTES_PATH, NULL, G_DBUS_SIGNAL_FLAGS_NONE, on_note_signal, NULL, NULL);
+        T.g_dbus_connection_signal_subscribe(g_bus, NOTES, NOTES, "ActionInvoked", NOTES_PATH, NULL, G_DBUS_SIGNAL_FLAGS_NONE, on_note_signal, NULL, NULL);
+    }
+    listening = true;
+    GVariantBuilder actions, hints;
+    T.g_variant_builder_init(&actions, VT("as"));
+    T.g_variant_builder_add(&actions, "s", "default");
+    T.g_variant_builder_add(&actions, "s", "Show Studio");
+    T.g_variant_builder_init(&hints, VT("a{sv}"));
+    T.g_variant_builder_add(&hints, "{sv}", "desktop-entry", T.g_variant_new("s", LEDE_LINUX_APP_ID));
+    T.g_dbus_connection_call(g_bus, NOTES, NOTES_PATH, NOTES, "Notify",
+        T.g_variant_new("(susssasa{sv}i)", "Bloodhush", g_note, LEDE_LINUX_APP_ID, title, text, &actions, &hints, -1),
+        NULL, G_DBUS_CALL_FLAGS_NONE, 5000, NULL, on_noted, NULL);
+}
+
+/* For a desktop that shows no item */
+static gboolean note_hidden(gpointer data) {
+    (void)data;
+    if (g_bus && !atomic_load(&g_shown)) note("Bloodhush is still running", "Open it again to see its window. Quit is in Settings.");
+    return FALSE;
+}
+
+/* With the style "Tray" there is no display, and GNOME shows the "!" beside the item but not its tooltip. So what the tooltip
+   says about a text that was only copied comes as a notification, and goes when the next dictation begins. The tooltip of any
+   other error only points to the window. */
+static void note_state(int32_t state, const char *tip) {
+    static const char lead[] = "Bloodhush — ", elsewhere[] = "The Dictate page says what is wrong";
+    static char told[256]; /* what the notification says; the same state can be told twice */
+    const char *words = strncmp(tip, lead, sizeof(lead) - 1) ? tip : tip + sizeof(lead) - 1;
+    if (state == LEDE_TRAY_ERROR && *words && strcmp(words, elsewhere)) {
+        if (!strcmp(words, told)) return;
+        snprintf(told, sizeof(told), "%s", words);
+        note("Dictation", words);
+    } else if (*told && state != LEDE_TRAY_IDLE) {
+        *told = 0;
+        T.g_dbus_connection_call(g_bus, NOTES, NOTES_PATH, NOTES, "CloseNotification", T.g_variant_new("(u)", g_note), NULL,
+                                 G_DBUS_CALL_FLAGS_NONE, 5000, NULL, NULL, NULL);
+    }
+}
+
 static gboolean tell_state(gpointer data) {
     (void)data;
     char tip[256];
     int32_t state = state_now(tip);
     if (!g_bus) return FALSE;
+    note_state(state, tip);
     if (state != g_last_state) {
         emit("NewIcon", NULL);
         if (strcmp(STATES[state].label, STATES[g_last_state].label))
@@ -302,45 +369,6 @@ static void on_watcher(GDBusConnection *bus, const gchar *name, const gchar *own
 static void on_no_watcher(GDBusConnection *bus, const gchar *name, gpointer data) {
     (void)bus, (void)name, (void)data;
     atomic_store(&g_shown, false);
-}
-
-/* ---- "It is still running", for a desktop that shows no item ---- */
-static void on_noted(GObject *bus, GAsyncResult *res, gpointer data) {
-    (void)data;
-    GVariant *ok = T.g_dbus_connection_call_finish((GDBusConnection *)bus, res, NULL);
-    if (!ok) return;
-    T.g_variant_get(ok, "(u)", &g_note);
-    T.g_variant_unref(ok);
-}
-
-static void on_note_signal(GDBusConnection *bus, const gchar *sender, const gchar *path, const gchar *iface, const gchar *signal,
-                           GVariant *args, gpointer data) {
-    (void)bus, (void)sender, (void)path, (void)iface, (void)data;
-    uint32_t id = 0;
-    const char *text = NULL;
-    T.g_variant_get(args, "(u&s)", &id, &text);
-    if (!g_note || id != g_note) return;
-    if (!strcmp(signal, "ActivationToken")) lede_linux_tray_token(text);
-    else lede_linux_tray_clicked(LEDE_TRAY_CMD_OPEN_STUDIO);
-}
-
-static gboolean note_hidden(gpointer data) {
-    (void)data;
-    if (!g_bus || atomic_load(&g_shown)) return FALSE;
-    static const char *path = "/org/freedesktop/Notifications", *name = "org.freedesktop.Notifications";
-    T.g_dbus_connection_signal_subscribe(g_bus, name, name, "ActivationToken", path, NULL, G_DBUS_SIGNAL_FLAGS_NONE, on_note_signal, NULL, NULL);
-    T.g_dbus_connection_signal_subscribe(g_bus, name, name, "ActionInvoked", path, NULL, G_DBUS_SIGNAL_FLAGS_NONE, on_note_signal, NULL, NULL);
-    GVariantBuilder actions, hints;
-    T.g_variant_builder_init(&actions, VT("as"));
-    T.g_variant_builder_add(&actions, "s", "default");
-    T.g_variant_builder_add(&actions, "s", "Show Studio");
-    T.g_variant_builder_init(&hints, VT("a{sv}"));
-    T.g_variant_builder_add(&hints, "{sv}", "desktop-entry", T.g_variant_new("s", LEDE_LINUX_APP_ID));
-    T.g_dbus_connection_call(g_bus, name, path, name, "Notify",
-        T.g_variant_new("(susssasa{sv}i)", "Bloodhush", 0u, LEDE_LINUX_APP_ID, "Bloodhush is still running",
-                        "Open it again to see its window. Quit is in Settings.", &actions, &hints, -1),
-        NULL, G_DBUS_CALL_FLAGS_NONE, 5000, NULL, on_noted, NULL);
-    return FALSE;
 }
 
 /* ---- The thread ---- */
