@@ -11,11 +11,11 @@ if [[ -n "${GITHUB_ACTIONS:-}" && -z "${ImageVersion:-}" ]] && ! command -v dpkg
   echo "native-key: nobody says which C compiler this is" >&2; exit 1
 fi
 files="$(git ls-files -co --exclude-standard -- native/host packaging/icons scripts/native-key.sh 'scripts/stage-native.*' .cargo 'Cargo.*' 'rust-toolchain*')"
-number="$({
+number="$(set -e; { # $( ) forgets -e: without it a file or a compiler that cannot be read only makes another number
   echo "$files"
   git hash-object --stdin-paths <<< "$files"
   rustc -vV
-  env | grep -E '^(CARGO|RUST|MACOSX_|SDKROOT|DEVELOPER_DIR|PKG_CONFIG|ImageVersion|(CC|CXX|AR|CFLAGS|CPPFLAGS|CL)[_=])' | sort
+  env | { grep -E '^(CARGO|RUST|MACOSX_|SDKROOT|DEVELOPER_DIR|PKG_CONFIG|ImageVersion|(CC|CXX|AR|CFLAGS|CPPFLAGS|CL)[_=])' || true; } | sort
   if command -v dpkg-query > /dev/null; then dpkg-query -W; fi # the C compiler and the headers of GTK
 } | git hash-object --stdin)"
 key="bloodhush-native-$number"
@@ -30,7 +30,7 @@ grep -aqF "$key" "$lib" || {
 # Only after a build: cargo wrote down which files it read
 list="$(ls native/host/target/release/*lede_host.d 2> /dev/null || true)"
 if [[ -n "$list" ]]; then
-  root="$(git rev-parse --show-toplevel)/"
+  root="$(sed -e 'y|\\|/|' -e 's|native/host/target/release/.*||' -e q "$list")" # as cargo writes it, also through a link
   sed -E 's/^.*\.(a|lib): //' "$list" | tr ' \134' '\n/' | sed -E -e "s|^$root||" -e ':a' -e 's|[^/]+/\.\./||' -e 'ta' | sort -u | while read -r f; do
     grep -qE "^$f(/|\$)" <<< "$files" || { echo "native-key: the library is also made of $f, and the number does not know it" >&2; exit 1; }
   done
