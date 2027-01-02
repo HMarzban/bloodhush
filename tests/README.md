@@ -37,7 +37,7 @@ On this computer: `make lint test-rust test-blood`, and the page suites in `test
 | `lab/macos/case_send.sh` | letters instead of a paste, rare: Safari 27 does it when the same text comes twice and the page emptied its field at once. Two sentences now take turns |
 | `ui/native.mjs`, two modifiers saved; the sample moves | red without a fault in the app, three suites at once on a busy computer: one waited 300 ms, one wanted 10 pictures. Now they wait for the state |
 | `lab/macos/case_update.sh` | an ad hoc update over an ad hoc version: the key and the microphone are gone, 3 of 3 on macOS 15.7.7 and on 27.3 |
-| `scripts/check-requirement.sh` | ad hoc over a certificate, another certificate, and a requirement with the name only: each ends with 1 |
+| `scripts/check-requirement.sh` | ad hoc over a certificate (also in the release where the certificate changes), another certificate, a requirement with the name only or with the name of a certificate only, a changed file in the app: each ends with 1 |
 | All others | not written down yet. Add a line when you touch one |
 
 Known gap: no check in CI reads a pasted text in another app. Only the lab does.

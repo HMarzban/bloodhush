@@ -112,20 +112,12 @@ jobs:
         env:
           CERTIFICATE_CHANGES_IN: "" # a version, for example 1.4.0: only when the certificate has to change (scripts/make-signing-cert.sh)
         run: |
-          VERSION="$(defaults read "$PWD/out/Bloodhush.app/Contents/Info" CFBundleShortVersionString)"
           LAST="${RUNNER_TEMP}/last-release"
           mkdir -p "$LAST"
-          CODE="$(curl -sSL --retry 3 -o "$LAST/app.tar.gz" -w '%{http_code}' "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/Bloodhush-macos-arm64.tar.gz")"
-          case "$CODE" in
-            200) tar -xzf "$LAST/app.tar.gz" -C "$LAST" ;;
-            404) echo "No release before this one" ;;
-            *) echo "The last release could not be fetched: $CODE" >&2; exit 1 ;;
-          esac
-          if [ "$VERSION" = "$CERTIFICATE_CHANGES_IN" ] || [ "$CODE" = 404 ]; then
-            ./scripts/check-requirement.sh out/Bloodhush.app
-          else
-            ./scripts/check-requirement.sh out/Bloodhush.app "$LAST/Bloodhush.app"
-          fi
+          # A 404 stops it too: "no release yet" and "a release without this file" look the same from here
+          curl -fsSL --retry 3 -o "$LAST/app.tar.gz" "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/Bloodhush-macos-arm64.tar.gz"
+          tar -xzf "$LAST/app.tar.gz" -C "$LAST"
+          ./scripts/check-requirement.sh out/Bloodhush.app "$LAST/Bloodhush.app" "$CERTIFICATE_CHANGES_IN"
 
       - name: Clean up temporary macOS signing keychain
         if: always()
