@@ -394,7 +394,8 @@ pub fn save_history_fs(
 
 /// Takes a record out of `history.ndjson` without a byte of new room: its line becomes spaces, which the reader skips and
 /// the next whole writing drops. The line is marked first and overwritten after that. So when the power fails in between,
-/// the next start knows what was to go, and no other line was touched. Without an `id` it finishes what was left.
+/// the next start knows what was to go, and no other line was touched. Without an `id` it finishes what was left. So also
+/// after an error of the disk in between: the person hears "not deleted", and the next start deletes it after all.
 /// Where a file shares its blocks with a snapshot, writing over them needs room after all. So the same bytes are written
 /// first: when that fails, nothing has changed.
 priv fn erase_record_fs(data_dir: str, id: Option<str>) needs { std.sys.Fs } fails { StoreError } {
