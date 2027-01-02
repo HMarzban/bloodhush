@@ -17,10 +17,11 @@ export PATH="${HOME}/.blood/bin:${PATH}"
 
 fail() { echo "[package-linux] ERROR: $*" >&2; exit 1; }
 
-if [[ ! -x "${BIN}" || "${REBUILD:-0}" == "1" ]]; then
-  mkdir -p "${OUT}"
-  (cd "${ROOT}" && BLOOD_CPU=generic blood build lede_app.main -o "${BIN}")
-fi
+# Always built, never taken as it lies there: an old out/bloodhush would be packed beside new pages. Costs a second when
+# nothing has changed
+"${ROOT}/scripts/stage-native.sh"
+mkdir -p "${OUT}"
+(cd "${ROOT}" && BLOOD_CPU=generic blood build lede_app.main -o "${BIN}")
 [[ -f "${ROOT}/ui/index.html" && -f "${ROOT}/ui/hud.html" ]] || fail "the pages are missing in ${ROOT}/ui"
 
 # The program knows best what it was built for
