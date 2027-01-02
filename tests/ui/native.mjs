@@ -41,6 +41,7 @@ async function app(name, os, more) {
     if (method === "permissions.refresh") return state.permissions;
     if (method === "permissions.request") return { status: state.permissions[params.kind] };
     if (method === "file.pickAndEnqueue" || method === "history.export") return { cancelled: true };
+    if (method === "rewrite.test") return { ok: false, error: state.rewriteAnswer };
     if (method === "dictation.start") return { sessionId: "s1" };
     if (method === "data.noticeRead") state.dataNotice = "";
     if (method === "shortcut.newsRead") state.keyNews = false;
@@ -1075,6 +1076,91 @@ async function way() {
   a.kill();
 }
 
+/** Small words, lists that obey the keyboard, and Ctrl+A. */
+async function small() {
+  const a = await app("small", "linux", { platform: "linux_x11", keyMode: "raw", rewriteConfig: { enabled: true, endpoint: "http://127.0.0.1:11434/v1", model: "m" } });
+  const page = await a.open();
+  const shot = (name) => process.env.SHOTS && page.screenshot({ path: `${process.env.SHOTS}/${name}.png` });
+
+  await page.locator('[data-lang-toggle="capture"]').click();
+  const at = () => page.evaluate(() => document.activeElement.dataset.langPick || document.activeElement.dataset.langSearch);
+  await page.keyboard.press("ArrowDown");
+  const first = await at();
+  await page.keyboard.press("ArrowDown");
+  const second = await at();
+  check("arrow keys walk through the list of languages", first === "auto" && second && second !== "auto", `${first} ${second}`);
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowUp");
+  check("and back into the search", await at() === "capture", await at());
+  const marked = await page.evaluate(async () => {
+    const { store } = await import("./js/store.js");
+    const s = store.getState();
+    const here = new Set(s.models.packs.filter((p) => p.status === "installed").map((p) => p.id));
+    return [...document.querySelectorAll("[data-lang-pick]")].filter((b) => b.dataset.langPick !== "auto")
+      .every((b) => here.has(s.languageOptions.find((o) => o.code === b.dataset.langPick).packId) !== /Not installed/.test(b.innerText)) && here.size > 0;
+  });
+  check("languages that are not installed say so", marked);
+  await shot("langs");
+  await page.keyboard.press("Escape");
+
+  const marks = () => page.evaluate(() => getSelection().toString());
+  await page.keyboard.press("ControlOrMeta+a");
+  check("Ctrl+A outside a text does not mark the window", await marks() === "", await marks());
+  await go(page, "history");
+  await page.locator(".history-detail .transcript-surface").click();
+  await page.keyboard.press("ControlOrMeta+a");
+  check("in a text it marks that text", (await marks()).trim() === spoken.cleanedText, await marks());
+  await page.locator("#history-search").fill("harbor");
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Backspace");
+  check("and in a field what is in the field", await page.locator("#history-search").inputValue() === "");
+
+  await go(page, "style");
+  await page.locator("#style-customize > summary").click();
+  await page.locator('[data-action="toggle-custom-import"]').first().click();
+  await page.locator("#custom-hud-import-text").fill("hello");
+  await page.locator('[data-action="apply-custom-import"]').click();
+  const toast = await page.locator(".toast").last().innerText();
+  check("a wrong text in Import is answered in words", /Copy JSON/.test(toast) && !/Unexpected|parse|Invalid/i.test(toast), toast);
+  await shot("import");
+
+  await go(page, "settings/profiles");
+  check("no program of another system among the apps", !/Xcode|iTerm|Apple Mail|FaceTime/.test(await text(page)), await text(page));
+  a.state.rewriteAnswer = "No answer from the rewrite program. Check that it runs, and that the address and the port are right.";
+  await page.locator('[data-action="test-rewrite"]').click();
+  const answer = page.locator("[data-rewrite-error]");
+  await answer.waitFor();
+  check("the answer of the rewrite test is there in full", await answer.innerText() === a.state.rewriteAnswer && await answer.evaluate((e) => e.scrollWidth <= e.clientWidth), await answer.innerText());
+  await shot("rewrite");
+
+  for (const section of SECTIONS) {
+    await go(page, section);
+    await page.evaluate(() => document.querySelectorAll("details").forEach((d) => { d.open = true; }));
+    await page.waitForTimeout(60);
+    const hints = await page.evaluate(() => [...document.querySelectorAll("[title], [aria-label]")].map((e) => `${e.title} ${e.ariaLabel || ""}`).join(" "));
+    const odd = `${await text(page)} ${hints}`.match(/\bPTT\b|\bHID\b|Arm test|\bEOU\b|\bMENA\b|\bBeam\b|TinyLID|TinyPAR|\bVAD\b|× RT|Language-ID/gi);
+    check(`${section}: no word that only its makers know`, !odd, String(odd));
+    if (section === "guide" || section === "languages") await shot(`small-${section}`);
+  }
+  await page.evaluate(async () => { const { store } = await import("./js/store.js"); store.update((s) => { s.showOnboarding = true; }); });
+  while (await page.locator("[data-onboard-prev]:not([disabled])").count()) await page.locator("[data-onboard-prev]").click();
+  check("the guide says that there are more languages", /many more under Languages/.test(await text(page)), await text(page));
+  await shot("small-guide1");
+
+  // The display has no keyboard here: the app hears Esc for it
+  const hud = await a.open("/hud.html", { width: 560, height: 420 });
+  await hud.tell("dictation.state", { phase: "listening_speech", sessionId: "s1", elapsedMs: 900 });
+  await hud.locator('[data-lang-toggle="hud"]').click();
+  await hud.waitForTimeout(60);
+  check("the display tells the app that its list is open", a.called("ui.hudMenu").at(-1)?.params.open === true);
+  if (process.env.SHOTS) await hud.screenshot({ path: `${process.env.SHOTS}/hud-langs.png` });
+  await hud.tell("ui.hud_menu", { open: false });
+  await hud.waitForTimeout(60);
+  check("and closes it when the app says so", await hud.locator(".hud-lang-popover").count() === 0 && a.called("ui.hudMenu").at(-1).params.open === false);
+  check("small things: no error in the page", a.problems.length === 0, a.problems.join(" | "));
+  await a.kill();
+}
+
 const parts = {
   words: () => WHO.map(words),
   rest: () => [rest()],
@@ -1083,6 +1169,7 @@ const parts = {
   kept: () => [kept(), keyTest()],
   keys: () => [recording(), news()],
   way: () => [way()],
+  small: () => [small()],
   layout: () => [
     layout(hold, ["light", "dark"]), layout(hold, ["oled", "blood"]), layout(hold, ["cyberpunk"]),
     layout(permission, ["light", "cyberpunk"]), layout(byName("linux setup"), ["dark"]), layout(byName("linux none"), ["blood"]),

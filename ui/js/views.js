@@ -68,7 +68,7 @@ const PRESET_LABELS = {
 };
 
 const REGION_LABELS = {
-  mena: "MENA",
+  mena: "Middle East",
   east_se_asia: "East Asia",
   south_africa: "South Asia",
   central_asia: "Central Asia",
@@ -99,7 +99,12 @@ const FRIENDLY_APP_NAMES = {
   winword: "Word",
 };
 
-function friendlyAppList(matchApps) {
+/** Programs that other systems do not have. */
+const ONLY_ON = { macos: /^com\.apple\.|^com\.googlecode\.iterm2$|^(xcode|iterm2|facetime)$/i, windows: /^(windowsterminal|winword|powershell)/i, linux: /^gnome-/i };
+
+function friendlyAppList(matchApps, platform) {
+  const here = platform.startsWith("linux") ? "linux" : platform;
+  matchApps = matchApps?.filter((raw) => !Object.entries(ONLY_ON).some(([os, apps]) => os !== here && apps.test(raw)));
   if (!Array.isArray(matchApps) || !matchApps.length) return ["Manual"];
   const seen = new Set();
   const out = [];
@@ -591,6 +596,15 @@ export function mountStudio(root) {
     localUi.langQuery = "";
     store.update(() => {});
   }
+  /** Ctrl+A belongs to a text field or to the text it is pressed in, never to the whole window. */
+  function selectAllHere(ev) {
+    if (!(ev.ctrlKey || ev.metaKey) || ev.altKey || ev.shiftKey || (ev.code !== "KeyA" && ev.key.toLowerCase() !== "a")) return;
+    const at = document.activeElement;
+    if (at?.matches("textarea, input:not([type=range], [type=checkbox], [type=radio])")) return;
+    ev.preventDefault();
+    const text = at?.closest(".transcript-surface")?.querySelector(".transcript-body");
+    if (text) getSelection().selectAllChildren(text);
+  }
   function onNativeFileDrop(ev) {
     const paths = Array.isArray(ev.detail?.paths) ? ev.detail.paths.filter(Boolean) : [];
     if (!paths.length) return;
@@ -603,6 +617,7 @@ export function mountStudio(root) {
   }
   document.addEventListener("pointerdown", onOutsideLangPointerDown, true);
   document.addEventListener("keydown", onGlobalEscape);
+  document.addEventListener("keydown", selectAllHere);
   window.addEventListener("bloodhush-native-file-drop", onNativeFileDrop);
 
   function runCleanups() {
@@ -786,6 +801,7 @@ export function mountStudio(root) {
     window.removeEventListener("blur", onPointerEnd);
     document.removeEventListener("pointerdown", onOutsideLangPointerDown, true);
     document.removeEventListener("keydown", onGlobalEscape);
+    document.removeEventListener("keydown", selectAllHere);
     window.removeEventListener("bloodhush-native-file-drop", onNativeFileDrop);
     clearTimeout(customHudSyncTimer);
     runCleanups();
@@ -1596,7 +1612,7 @@ function renderCoreModelCard(state, cm) {
       ? renderDownloadProgressControl(cm.id, status, state.models.coreProgress?.[cm.id])
       : renderDownloadButton(cm.id, status);
   return `
-    <div class="card-subtle col" title="${escapeHtml(`${cm.purpose} · ${cm.filename}`)}">
+    <div class="card-subtle col" title="${escapeHtml(cm.purpose)}">
       <div class="row-between"><span class="ui-prose">${escapeHtml(plainName(cm.name))}</span>${note}</div>
       ${renderDownloadError(cm.id, status)}
       ${action ? `<div class="row">${action}</div>` : ""}
@@ -1791,7 +1807,7 @@ function renderStyleView(state, localUi) {
 const CUSTOM_BASES = [["pill", "Pill"], ["island", "Notch"], ["orb", "Orb"], ["bar", "Bar"], ["dock", "Dock"]];
 const CUSTOM_BORDERS = [["hairline", "Hairline"], ["acoustic-glow", "Glow"], ["double", "Double"], ["none", "None"]];
 const CUSTOM_WAVES = [["bars", "Bars"], ["mirror", "Mirror"], ["orb", "Orb"], ["stepped-vu", "VU"], ["minimal-dot", "Dot"]];
-const CUSTOM_MODULES = [["preview", "Preview"], ["eou", "EOU"], ["profile", "Profile"], ["lang", "Language"], ["timer", "Timer"], ["actions", "Actions"]];
+const CUSTOM_MODULES = [["preview", "Preview"], ["eou", "End of Speech"], ["profile", "Profile"], ["lang", "Language"], ["timer", "Timer"], ["actions", "Actions"]];
 
 function renderCustomHudControls({ enabled, config: cfg }, localUi) {
   return `
@@ -1811,7 +1827,7 @@ function renderCustomHudControls({ enabled, config: cfg }, localUi) {
 
     <div class="custom-hud-modules" role="group" aria-label="Modules">
       ${CUSTOM_MODULES.map(([key, label]) => `
-        <button type="button" class="custom-mod-toggle" role="switch" aria-checked="${Boolean(cfg.modules[key])}" data-custom-module="${key}" ${key === "eou" ? `title="End-of-utterance indicator"` : ""}>
+        <button type="button" class="custom-mod-toggle" role="switch" aria-checked="${Boolean(cfg.modules[key])}" data-custom-module="${key}" ${key === "eou" ? `title="Shows when you have finished speaking"` : ""}>
           <span class="ui-prose">${label}</span>
           <span class="switch switch-face" aria-hidden="true"></span>
         </button>
@@ -2029,8 +2045,13 @@ function renderRewriteTestStatus(rt) {
     const tip = rt.reply ? `Reply: ${rt.reply}` : label;
     return `<span class="badge badge-success rewrite-status-pill ltr-isolate" role="status" title="${escapeHtml(tip)}">${icon("check", { size: 12 })} ${escapeHtml(label)}</span>`;
   }
-  const msg = String(rt.error || "Failed").trim() || "Failed";
-  return `<span class="badge badge-danger rewrite-status-pill ui-prose" role="status" title="${escapeHtml(msg)}">${icon("alert", { size: 12 })} <span class="truncate">${escapeHtml(msg)}</span></span>`;
+  return `<span class="badge badge-danger ui-prose" aria-hidden="true">${icon("alert", { size: 12 })} Failed</span>`;
+}
+
+/** What went wrong, in full: it says what to do. */
+function renderRewriteTestError(rt) {
+  const msg = rt?.status === "error" ? String(rt.error || "").trim() : "";
+  return msg && msg !== "Failed" ? `<div class="inset-row-col ui-prose" role="status" data-rewrite-error>${escapeHtml(msg)}</div>` : "";
 }
 
 function renderProfileSettings(state, localUi) {
@@ -2046,7 +2067,7 @@ function renderProfileSettings(state, localUi) {
     </div>
 
     <div class="inset-group">
-      ${settingRow("Apps", `<div class="app-chips">${friendlyAppList(profile.matchApps).map((app) => `<span class="badge ltr-isolate">${escapeHtml(app)}</span>`).join("")}</div>`, "Used automatically in these apps")}
+      ${settingRow("Apps", `<div class="app-chips">${friendlyAppList(profile.matchApps, state.platform).map((app) => `<span class="badge ltr-isolate">${escapeHtml(app)}</span>`).join("")}</div>`, "Used automatically in these apps")}
       ${settingRow("Paste Mode", `<select class="select" data-profile-injection="${pid}" aria-label="Paste Mode">${selectOptions(PASTE_MODES, profile.injectionMode)}</select>`)}
     </div>
 
@@ -2068,6 +2089,7 @@ function renderProfileSettings(state, localUi) {
             </button>
           </div>
         `)}
+        ${renderRewriteTestError(localUi.rewriteTest)}
       ` : ""}
     `)}
   `;
@@ -2216,6 +2238,7 @@ function renderOnboardLanguage(state) {
         </div>
       `).join("")}
     </div>
+    <p class="text-xs muted ui-prose">Yours is not here? There are many more under Languages, when this guide is done.</p>
   `;
 }
 
@@ -2936,8 +2959,8 @@ function wireStyleEvents(root, state, localUi, cleanups) {
       syncCustomPreset(res.config);
       localUi.customImportOpen = false;
       store.pushToast("HUD imported", "success");
-    } catch (err) {
-      store.pushToast(`Invalid JSON: ${err.message}`, "error");
+    } catch {
+      store.pushToast("This is not a display that was copied here. Use Copy JSON on the other one, and paste all of it.", "error");
     }
   });
 }

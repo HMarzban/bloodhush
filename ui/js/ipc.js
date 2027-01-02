@@ -287,6 +287,10 @@ export function dispatchNotification(method, params) {
       });
       break;
 
+    case "ui.hud_menu":
+      if (!params.open) window.dispatchEvent(new CustomEvent("bloodhush-close-menu"));
+      break;
+
     case "profile.switched":
       store.tellProfile(params);
       // That style has no display that could say it
@@ -1062,7 +1066,7 @@ function handleDemoRpc(method, params) {
         store.update((st) => {
           st.fileJobs.unshift({
             id: jobId, filename: fname, status: "processing", progress: 0.1, positionSec: 1.2,
-            rtfSpeed: "52× RT", detectedLang: params.lang === "auto" ? "en" : params.lang, words: [],
+            rtfSpeed: "52× playback speed", detectedLang: params.lang === "auto" ? "en" : params.lang, words: [],
           });
         });
         let prog = 0.1;
@@ -1091,7 +1095,7 @@ function handleDemoRpc(method, params) {
               });
             });
           } else {
-            broadcastLocal("file.job_progress", { jobId, status: "processing", progress: prog, positionSec: +(prog * 12.4).toFixed(1), rtfSpeed: "54× RT" });
+            broadcastLocal("file.job_progress", { jobId, status: "processing", progress: prog, positionSec: +(prog * 12.4).toFixed(1), rtfSpeed: "54× playback speed" });
           }
         }, 250);
       }

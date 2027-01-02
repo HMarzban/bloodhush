@@ -446,8 +446,8 @@ test "segments_from_words and rtf_label are deterministic" {
     let empty: Vec<core_protocol.WordTimestamp> = []
     let fb = segments_from_words(empty.view_of(), "fallback", 750u64)
     assert fb == [core_protocol.TranscriptSegment { start_ms: 0u64, end_ms: 750u64, text: "fallback" }]
-    assert rtf_label(8.0f32, 200u64) == "40.0× RT"
-    assert rtf_label(0.0f32, 200u64) == "0× RT"
+    assert rtf_label(8.0f32, 200u64) == "40.0× playback speed"
+    assert rtf_label(0.0f32, 200u64) == ""
 }
 
 test "Reopened store seeds transcript and dictionary ids past existing ones (no id reuse)" {
@@ -1629,6 +1629,21 @@ test "W2-B1.5: history.export rejects external destPath and writes only via save
         assert r_ok.contains("\"cancelled\":false")
         assert r_ok.contains("\"/exports/note.md\"")
         assert std.sys.Fs.exists("/exports/note.md")?
+    }
+}
+
+test "Esc closes an open list of the display first, and cancels the dictation only after that" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ui.hudMenu\",\"params\":{\"open\":true}}")
+        for (at, still_on) in [(100u64, true), (200u64, false)] {
+            FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "Escape", timestamp_ms: at })
+            FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: false, key_code: "Escape", timestamp_ms: at + 10u64 })
+            ctrl.tick(at + 20u64)
+            assert ctrl.dictating == still_on
+        }
     }
 }
 

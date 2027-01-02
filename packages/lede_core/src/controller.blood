@@ -98,6 +98,11 @@ pub struct ActiveAppChangedEvent {
     pub pinned_profile_id: Option<str>
 }
 
+@derive(std.Json, Copy, Eq, Show)
+pub struct HudMenuEvent {
+    @std.Json(rename_all: "camelCase") pub open: bool
+}
+
 @derive(std.Json, Eq, Show)
 pub struct ProfileSwitchedEvent {
     @std.Json(rename_all: "camelCase") pub profile_id: str
@@ -522,6 +527,8 @@ pub struct LedeController {
     priv last_perm_poll_ms: u64 = 0u64
     priv hud_hide_at_ms: u64 = 0u64
     priv hud_auto_shown: bool = false
+    /// A list of the display is open. It never has the keyboard on Linux and Windows, so Esc for it comes from here.
+    priv hud_menu_open: bool = false
     priv hud_hidden_by_stealth: bool = false
     /// The display is up only because the style is Notch, which always shows it; nobody asked for it with "Show HUD"
     priv hud_up_for_notch: bool = false
@@ -1592,6 +1599,7 @@ priv fn sync_hud_preset_layout(preset: core_protocol.HudPreset) needs { DesktopH
 
 priv fn set_hud_visible_internal(mut ctrl: LedeController, visible: bool) needs { DesktopHost } {
     ctrl.hud_visible = visible
+    if !visible { ctrl.hud_menu_open = false }
     DesktopHost.set_hud_visible(visible)
     emit_notif<HudVisibilityEvent>("ui.hud_visibility_changed", HudVisibilityEvent {
         visible
@@ -3080,6 +3088,11 @@ priv fn dispatch_rpc(
             core_protocol.RpcResponse.ok(move id, ob.finish())
         }
 
+        "ui.hudMenu" => {
+            ctrl.hud_menu_open = j_bool(params, "open") ?? false
+            core_protocol.RpcResponse.ok(move id, j_ok_val())
+        }
+
         "profile.pin" => {
             let scope = j_str(params, "scope") ?? "manual"
             let pid = j_str(params, "profileId")
@@ -4069,6 +4082,11 @@ priv fn tick_key_events(
     let events = DesktopHost.poll_key_events()
     for i in 0u64..events.len() {
         let ev = events[i].clone()
+        if ctrl.hud_menu_open && ev.is_down && ev.key_code == "Escape" && !ctrl.fsm.capturing {
+            ctrl.hud_menu_open = false
+            emit_notif<HudMenuEvent>("ui.hud_menu", HudMenuEvent { open: false })
+            continue
+        }
         ctrl.press_follows = for j in (i + 1u64)..events.len() { if events[j].is_down { break true } } else { false }
         defer ctrl.press_follows = false
         if ctrl.pending_rewrite is .Some(_) && !ctrl.fsm.capturing && ctrl.fsm.pressed(ev, "dictate.cancel") {
@@ -4490,11 +4508,11 @@ priv fn tick_downloads(mut ctrl: LedeController, now_ms: u64) needs { std.sys.Fs
     }
 }
 
-/// Real-time factor label (`"12.5× RT"`) from audio position vs wall-clock time.
+/// How fast a file is read, compared with playing it. Nothing while that is not known.
 pub fn rtf_label(position_sec: f32, wall_ms: u64) -> str {
-    if wall_ms == 0u64 || position_sec <= 0.0f32 { return "0× RT" }
+    if wall_ms == 0u64 || position_sec <= 0.0f32 { return "" }
     let x10 = (position_sec.to_f64() * 10_000.0 / wall_ms.to_f64()).to_u64()
-    "${x10 / 10u64}.${x10 % 10u64}× RT"
+    "${x10 / 10u64}.${x10 % 10u64}× playback speed"
 }
 
 /// File steps per poll tick: keeps the main thread responsive while streaming

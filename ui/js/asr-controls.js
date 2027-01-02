@@ -109,9 +109,9 @@ function langName(o) {
 /** Searchable list panel shared by Studio pickers and the HUD language chip. */
 export function renderLanguagePanel(state, { scope, query, value, includeAuto = true, search = true }) {
   const matches = state.languageOptions.filter((o) => matchLanguage(o, query));
+  const here = new Set(state.models.packs.filter((p) => p.status === "installed").map((p) => p.id));
   if (!search) {
     // A long list without a search begins with what can be used now
-    const here = new Set(state.models.packs.filter((p) => p.status === "installed").map((p) => p.id));
     matches.sort((a, b) => here.has(b.packId) - here.has(a.packId));
   }
   const showAuto = includeAuto && matchLanguage({ code: "auto", labelEn: "auto detect", labelNative: "", packId: "", rtl: false }, query);
@@ -130,6 +130,7 @@ export function renderLanguagePanel(state, { scope, query, value, includeAuto = 
                   <span class="truncate muted bidi-text" dir="auto">${escapeHtml(o.labelNative)}</span>
                 </span>
                 <span class="row" style="gap:4px;flex-shrink:0">
+                  ${here.has(o.packId) ? "" : `<span class="muted ui-prose">Not installed</span>`}
                   ${o.rtl ? `<span class="badge">RTL</span>` : ""}
                   <span class="mono muted ltr-isolate">${escapeHtml(o.code)}</span>
                 </span>
@@ -172,6 +173,14 @@ export function wireLanguagePickers(root, ui, { onPick, rerender }) {
       if (ev.key === "Escape") { ui.langOpen = null; rerender(); }
     });
   });
+  root.querySelectorAll(".lang-picker-panel").forEach((panel) => panel.addEventListener("keydown", (ev) => {
+    const step = { ArrowDown: 1, ArrowUp: -1 }[ev.key];
+    if (!step) return;
+    ev.preventDefault();
+    const rows = [...panel.querySelectorAll("[data-lang-pick]")];
+    const next = rows.indexOf(document.activeElement) + step;
+    (next < 0 ? panel.querySelector("[data-lang-search]") : rows[Math.min(next, rows.length - 1)])?.focus();
+  }));
   root.querySelectorAll("[data-lang-pick]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const code = btn.dataset.langPick;
@@ -304,28 +313,28 @@ export function renderAsrControls(state) {
     <div class="col">
       <div class="asr-grid">
         ${rangeField({
-          id: "asr-beam", label: "Beam width", value: a.beam, min: 1, max: 4, data: { "asr-range": "beam" },
+          id: "asr-beam", label: "Accuracy", value: a.beam, min: 1, max: 4, data: { "asr-range": "beam" },
           hint: "1 is fastest, 4 is most accurate",
         })}
         ${rangeField({
-          id: "asr-threads", label: "CPU threads", value: a.threads, min: 0, max: 16, format: "threads", data: { "asr-range": "threads" },
+          id: "asr-threads", label: "Processor Threads", value: a.threads, min: 0, max: 16, format: "threads", data: { "asr-range": "threads" },
           hint: "Auto uses the performance cores",
         })}
       </div>
 
       <div class="inset-group">
-        ${asrSwitch("asr-lowcpu", a.lowCpu, "Low-CPU", "Smaller chunks and a lower duty cycle, for battery and long meetings")}
-        ${asrSwitch("asr-tinylid", a.enableTinylid, "Auto Language-ID", "Detects the spoken language")}
-        ${asrSwitch("asr-tinypar", a.enableTinypar, "Auto Punctuation", "Adds punctuation, casing and paragraphs")}
-        <div class="inset-row" title="Detects speech before transcribing">
-          <span class="ui-prose">Silero VAD</span>
+        ${asrSwitch("asr-lowcpu", a.lowCpu, "Save Power", "Uses less of the processor, for battery and long meetings")}
+        ${asrSwitch("asr-tinylid", a.enableTinylid, "Detect the Language", "Detects the spoken language")}
+        ${asrSwitch("asr-tinypar", a.enableTinypar, "Add Punctuation", "Adds punctuation, casing and paragraphs")}
+        <div class="inset-row" title="Hears where speech begins and ends">
+          <span class="ui-prose">Speech Detection</span>
           <span class="badge ${vadReady ? "badge-success" : "badge-warning"}">${vadReady ? "Ready" : "Missing"}</span>
         </div>
       </div>
 
       ${packs.length ? `
         <div>
-          <h3 class="group-label ui-prose" title="Limits detection to these languages. With none selected, every installed language counts.">Language-ID Candidates</h3>
+          <h3 class="group-label ui-prose" title="Limits detection to these languages. With none selected, every installed language counts.">Languages to Detect</h3>
           <div class="region-pills">
             ${packs.map((p) => `
               <button type="button" aria-pressed="${p.languages.some((l) => cand.has(l))}" data-lid-pack="${escapeHtml(p.id)}" ${a.enableTinylid ? "" : "disabled"} title="${escapeHtml(p.languages.join(", "))}">${escapeHtml(p.nameEn.split(/[,(]/)[0].trim())}</button>

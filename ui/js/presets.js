@@ -38,6 +38,7 @@ export function mountHud(container, { isPreview = false } = {}) {
   let orbExpanded = false;
   let notchTrayExpanded = true;
   let prevNotchState = null;
+  let toldMenuOpen = false;
   let notchDoneAt = 0;
   let notchFoldTimer = 0;
   let foldedTimer = 0;
@@ -275,6 +276,10 @@ export function mountHud(container, { isPreview = false } = {}) {
     }
     const langMenuOpen = !isPreview && langUi.langOpen === "hud";
     const popoverOpen = profileMenuOpen || langMenuOpen;
+    if (!isPreview && popoverOpen !== toldMenuOpen) {
+      toldMenuOpen = popoverOpen;
+      rpc("ui.hudMenu", { open: popoverOpen }).catch(() => {});
+    }
     // The notch window has a fixed height, so an open menu takes the drawer's place
     const notchDrawerOpen = isNotch && !popoverOpen && notchState !== "dormant"
       && (notchState !== "listening" || (showPreview && notchTrayExpanded));
@@ -569,13 +574,16 @@ export function mountHud(container, { isPreview = false } = {}) {
       render(store.getState());
     }
   }
+  function closeMenus() {
+    profileMenuOpen = false;
+    langUi.langOpen = null;
+    langUi.langQuery = "";
+    render(store.getState());
+  }
   function onEscapeKey(ev) {
     if (ev.key !== "Escape") return;
     if (profileMenuOpen || langUi.langOpen) {
-      profileMenuOpen = false;
-      langUi.langOpen = null;
-      langUi.langQuery = "";
-      render(store.getState());
+      closeMenus();
       return;
     }
     if (!isPreview) {
@@ -592,6 +600,7 @@ export function mountHud(container, { isPreview = false } = {}) {
   }
   document.addEventListener("pointerdown", onOutsidePointerDown, true);
   document.addEventListener("keydown", onEscapeKey);
+  if (!isPreview) window.addEventListener("bloodhush-close-menu", closeMenus);
 
   if (!isPreview) window.addEventListener("resize", onWindowResize);
 
@@ -628,6 +637,7 @@ export function mountHud(container, { isPreview = false } = {}) {
     press.stop();
     document.removeEventListener("pointerdown", onOutsidePointerDown, true);
     document.removeEventListener("keydown", onEscapeKey);
+    window.removeEventListener("bloodhush-close-menu", closeMenus);
     clearInterval(previewTimer);
     container.removeEventListener("pointerenter", moveSample);
     window.removeEventListener("resize", onWindowResize);
@@ -693,7 +703,7 @@ function eouArcState(eouProb) {
   const pct = Math.max(0, Math.min(100, Math.round(eouProb * 100)));
   return {
     state: eouProb > 0.5 ? "ready" : "mid",
-    label: `End-of-turn (${pct}%)`,
+    label: `End of speech (${pct}%)`,
     offset: +(EOU_CIRC * (1 - pct / 100)).toFixed(2),
   };
 }
