@@ -10,8 +10,16 @@ open(os.path.expanduser("~/fin/k.html"), "w").write(
 )
 noff()
 sh("bash ~/open.sh ff firefox --new-window file:///home/admin/fin/k.html")
-time.sleep(4.5)
-W = sh("xdotool getactivewindow")
+for _ in range(100):  # the first start of Firefox takes its time
+    W = sh("xdotool search --onlyvisible --name '^none ' 2>/dev/null").split()[:1]
+    if W:
+        break
+    time.sleep(0.2)
+else:
+    sys.exit("BAD the page did not open")
+W = W[0]
+sh(f"xdotool windowactivate --sync {W}")
+time.sleep(1)
 S = States()
 seen = []
 
@@ -22,6 +30,10 @@ def got():
     t = sh(f"xdotool getwindowname {W}").split(" — ")[0].split()[1:]
     d = t[len(seen) :]
     seen = t
+    if len(t) > 25:  # Firefox cuts a long title, and the keys are in there
+        key("ctrl+r")
+        time.sleep(1.5)
+        seen = []
     return d
 
 
