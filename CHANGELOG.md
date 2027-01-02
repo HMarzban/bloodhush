@@ -4,12 +4,29 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Chan
 
 ## [Unreleased]
 
+### Added
+
+- History shows the date, the time and the name of the file, written the way your system writes them. Exports are named after them.
+- A deleted text can be brought back for ten seconds. Deleting a language asks first.
+- Linux with Wayland: Dictate says when there is no key yet, and sets it up with one button.
+
 ### Changed
 
 - The text comes sooner after you let go of the key. The engine's last step is 15 to 20 ms shorter, in our measurements on two machines. The words stay the same.
 - While you speak, Bloodhush uses about 30 % less processor time on computers with more than four fast cores.
+- The Style page no longer uses the processor while nothing moves.
+- Plainer words in Settings. Errors from Import and from the test of Local Rewrite are shown in full.
 - The downloads are built with a compiler whose checksum is part of this repository, and with build steps fixed to one version.
 - [What has been done so far](docs/history.md), and why: a page for people and AI agents who continue the work.
+
+### Fixed
+
+- Switch Profile switches. Each press goes to the next profile, then back to Automatic, and the display names it.
+- Shortcuts made only of keys such as Ctrl and Win can be recorded.
+- Cancel and Commit & Return obey the key you choose: Esc, Enter or a function key.
+- A key that is refused no longer stays in the field as if it were saved.
+- Vocabulary: a term is spelled as you typed it, also when it was recognized without help.
+- The arrow keys work in the list of languages, and Ctrl+A stays in its text.
 
 ## [1.1.0] - 2027-01-02
 

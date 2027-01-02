@@ -1,5 +1,18 @@
 # Changelog: packages
 
+## [Unreleased]
+
+### Added
+
+- `core_store`: a text made from a file keeps the name of the file. Exports are named after date and source.
+- `lede_core`: the last four deleted texts stay in memory for Undo.
+
+### Fixed
+
+- `lede_core`: `profile.switcher` goes through the profiles and back to the automatic choice, which lasts until the app closes.
+- `core_shortcuts`: Cancel and Commit & Return take Esc, Enter and function keys, and end a recording with the key that was chosen. A stored key that does not fit goes back to the default.
+- `lede_core`: a term of the vocabulary is spelled as typed, also when the recognizer wrote it by itself.
+
 ## [1.1.0] - 2027-01-02
 
 ### Added

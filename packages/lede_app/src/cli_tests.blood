@@ -157,7 +157,7 @@ test "On Windows the pages are looked for beside the program too" {
 }
 
 test "CLI --doctor parser handles plain/json/invalid flags and exit codes 0/1/2" {
-    assert LEDE_VERSION == "1.1.0"
+    assert LEDE_VERSION == "1.1.1"
 
     assert parse_args(["--doctor"]) == CliMode.Doctor { format: DoctorFormat.Plain }
     assert parse_args(["--doctor", "--plain"]) == CliMode.Doctor { format: DoctorFormat.Plain }
@@ -351,7 +351,7 @@ test "CLI --doctor is strictly zero-write, zero-PII, home-redacted, and 7-bit AS
 
         // Verify --json round-trips cleanly
         let decoded = std.json.decode<DoctorReport>(json) catch { _ => { assert false; rep } }
-        assert decoded.version == "1.1.0"
+        assert decoded.version == "1.1.1"
         assert decoded.status == "ok"
         assert decoded.store.history_count == 1u64
     }

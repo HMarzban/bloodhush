@@ -1,5 +1,24 @@
 # Changelog: ui
 
+## [Unreleased]
+
+### Added
+
+- History: date, time and file name in the person's own way of writing, Undo for a deleted text, a question before a language is deleted.
+- Dictate: a notice with a button when the desktop has no key for the app yet.
+- "Automatic" among the profiles in Dictate and in the menu of the display.
+
+### Changed
+
+- The sample display on the Style page moves for four seconds after a change or when the pointer comes, then it rests: 0.2 instead of 18.5 % of a processor on Ubuntu.
+- Plainer words in Settings, answers in full from Import and from the test of Local Rewrite.
+
+### Fixed
+
+- Keys made only of modifiers are saved when all of them are up.
+- A refused key does not stay in the field.
+- The arrow keys work in the lists of languages. Ctrl+A marks only the text it is in.
+
 ## [1.1.0] - 2027-01-02
 
 ### Added
