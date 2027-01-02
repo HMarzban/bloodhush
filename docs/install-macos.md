@@ -61,7 +61,7 @@ Bloodhush does not look for updates. To hear about them, choose **Watch**, **Cus
 2. Replace it in Applications with the new version. Your texts, settings and languages stay.
 3. Repeat the steps of [the first start](#open-it-the-first-time). macOS treats the new copy as a new app.
 4. If the **Dictate** page says that the key or the pasting does not work, press **Show How** there, or [give the permission again](#the-key-or-the-pasting-stopped-after-an-update).
-5. Press the key once. When macOS asks for the microphone, press **Allow** and say it again, because that one dictation is lost. A note about a microphone without sound can appear then. It is wrong, go on.
+5. Press the key once. When macOS asks for the microphone, press **Allow**. If you held the key and let it go before that, say it again.
 
 ## Remove
 
