@@ -52,6 +52,7 @@ None of them is new in 1.1.1.
 
 - Two dictations less than a second apart: one of the two texts can be missing in your document. Both are in History. Seen on Windows, in a virtual machine.
 - Another key pressed while you hold the dictation key throws that recording away, also the key for Commit & Return. Let go first, or start with a tap.
+- Commit & Return ends the text with a new line, but it does not press Return. A message in a chat is not sent by it. On Linux with X11 and the key Enter, the app in front also gets that key, before the text arrives.
 - "New line" said alone writes a full stop. In the middle of a dictation it starts a new line.
 - Auto-Detect needs Language Detection, a download of 3.7 MiB on the Languages page. Without it, a second language comes out as wrong words, and the app does not say why.
 - macOS: the first shortcuts for Switch Profile and Hands-Free also write "µ" or "Î" into the text. Other keys can be chosen under Shortcuts.
