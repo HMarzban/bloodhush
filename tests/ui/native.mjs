@@ -1172,7 +1172,7 @@ async function small() {
   await a.kill();
 }
 
-/** What the floating display asks of its window. */
+/** What the floating display asks of its window, and says. */
 async function display() {
   const said = (n) => ({ sessionId: "s1", openText: "harbor ".repeat(n).trim(), tailText: "was", interimText: "", stableText: "", words: [], lang: "en" });
   const speak = (phase = "listening_speech") => ["dictation.state", { phase, sessionId: "s1", elapsedMs: 900 }];
@@ -1213,6 +1213,28 @@ async function display() {
     await d.kill();
     check(`${os} ${preset}: the window keeps its size while the text grows`, bad.length === 0, bad.join(" | "));
   })));
+
+  /* "New line" said alone */
+  await Promise.all([...PRESETS, "notch-island"].map(async (preset) => {
+    const d = await show("linux", preset);
+    const hud = await d.open("/hud.html", { width: 560, height: 180 });
+    await hud.tell(...speak());
+    const line = hud.locator(".hud-preview-line, .hud-caption-body, .hud-dock-transcript");
+    const seen = [];
+    for (const [now, words] of [["\n", "New line"], ["\n\n", "New paragraph"]]) {
+      await hud.tell("dictation.partial", { ...said(0), tailText: "", stableText: now });
+      seen.push((await line.innerText()).trim() === words);
+      // The orb folds when a dictation ends
+      await hud.tell("dictation.final", { sessionId: "s1", transcriptId: "", rawText: "New line.", cleanedText: now, lang: "en", rtl: false, injected: true });
+      if (preset !== "kinetic-orb") seen.push((await line.innerText()).trim() === words);
+      if (preset === "notch-island") seen.push((await hud.locator(".hud-notch-pasted-badge").innerText()).trim() === "Pasted");
+      if (process.env.SHOTS) await hud.screenshot({ path: `${process.env.SHOTS}/new-line-${preset}.png` });
+      await hud.tell(...speak());
+    }
+    await hud.tell("dictation.partial", { ...said(0), tailText: "", stableText: "\nHello" });
+    check(`${preset}: a line break said alone is named, and only then`, seen.every(Boolean) && (await line.innerText()).trim() === "Hello", JSON.stringify(seen));
+    await d.kill();
+  }));
 }
 
 const parts = {

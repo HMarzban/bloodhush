@@ -346,6 +346,11 @@ export function mountHud(container, { isPreview = false } = {}) {
     let transcript = hasText
       ? renderTwoPassText(openText, tailText, eouShown)
       : `<span class="hud-placeholder ltr-isolate">${placeholderText(phase, micConnecting)}</span>`;
+    // "New line" said alone: the text is there, but nothing of it can be seen
+    if (live.body && !live.full && !isSample) {
+      transcriptDir = uiDir;
+      transcript = `<span class="hud-placeholder ltr-isolate">${/\n\s*\n/.test(live.body) ? "New paragraph" : "New line"}</span>`;
+    }
     const parts = isSample || !hasText ? [] : liveParts(dictation, (settled, newest) => renderTwoPassText(settled, newest, eouShown));
     if (parts.length && (preset === "caption-bar" || preset === "studio-dock")) {
       transcriptDir = parts[0].rtl ? "rtl" : "ltr";
