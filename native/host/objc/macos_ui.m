@@ -624,7 +624,8 @@ static void lede_give_back_option_escape(void *unused);
    the word", and TextEdit writes one. A listener that may swallow keys would have every key of the Mac wait for this process.
    So macOS is asked for this one shortcut instead (our listener still hears it), from the moment the microphone goes on with
    Option down until Option is let go. All other keys, and Option+Escape at any other time, are left alone.
-   macOS 15.0 and 15.1 refuse a shortcut with Option alone. There the keeper below takes it, if it has its permission. */
+   Before the microphone is open, and on macOS 15.0 and 15.1, which refuse a shortcut with Option alone, the keeper below takes
+   it, if it has its permission. */
 #define LEDE_MODS_SHIFT ((1u << 0) | (1u << 1))
 #define LEDE_MODS_OPTION ((1u << 4) | (1u << 5))
 static EventHotKeyRef g_option_escape = NULL; /* main thread */
@@ -898,6 +899,11 @@ void lede_macos_keep_chords(void *ptr, bool speaking, const uint32_t *chords, si
     LedeEventTapState *tap_st = &st->key_tap;
     if (n > LEDE_MAX_CHORDS) n = LEDE_MAX_CHORDS;
     pthread_mutex_lock(&tap_st->mu);
+    /* A dictation begins. Its microphone can take half a second to open, the first time above all */
+    if (speaking && n && !tap_st->n_speaking && lede_option_is_down()) {
+        atomic_store(&g_option_escape_held, 1);
+        if (!lede_option_is_down()) atomic_store(&g_option_escape_held, 0); /* let go in the meantime, as above */
+    }
     if (n) memcpy(speaking ? tap_st->speaking : tap_st->chords, chords, n * sizeof *chords);
     *(speaking ? &tap_st->n_speaking : &tap_st->n_chords) = n;
     if (tap_st->runloop && !tap_st->stop_requested) {
