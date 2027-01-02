@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Does the web process keep its size over many dictations? On a desktop of its own, as smoke.sh. 60 dictations, 3.5 minutes.
+# Many dictations: does the web process keep its size, and does the floating display go on? On a desktop of its own, as smoke.sh.
+# 60 dictations, 3.5 minutes.
 #   bash tests/linux/memory.sh bloodhush folder-with-the-unpacked-languages [dictations]
 # Needs: what smoke.sh needs, with its sound. To see it fail: JSC_useGenerationalGC=1 in front.
 set -u
@@ -31,21 +32,26 @@ pactl load-module module-null-sink sink_name=voice > /dev/null
 within 5 pactl load-module module-remap-source master=voice.monitor source_name=mic > "$dir/sound"
 within 5 pactl set-default-source mic
 data="$HOME/.local/share/app.bloodhush.desktop"; mkdir -p "$data"; ln -s "$models" "$data/models"
-echo '{"schemaVersion":"1.0.0","onboardingCompleted":true,"activeLangSetting":"en","ui":{"earconsEnabled":false}}' > "$data/settings.json"
+echo '{"schemaVersion":"1.0.0","onboardingCompleted":true,"activeLangSetting":"en","ui":{"preset":"glass-pill"}}' > "$data/settings.json"
 
 "$app" > "$dir/log" & pid=$!
 window() { wid=$(xdotool search --onlyvisible --name '^Bloodhush$' | head -n 1); [ -n "$wid" ]; }
 within 20 window; sleep 2; wmctrl -ic "$wid" # closed, as most of the time
 web() { for p in $(pgrep -f '[W]ebKitWebProcess'); do tr '\0' '\n' < "/proc/$p/environ" | grep -qx "MEMORY_DIR=$dir" && echo "$p"; done | head -n 1; }
+# The app opens the display with 560x140, then the page measures itself. Until 1.1.0 a sound could stop the pages for good
+unmeasured() { for w in $(xdotool search --onlyvisible --name HUD); do xdotool getwindowgeometry "$w"; done | grep -q "Geometry: 560x140"; }
+stood=0
 mb() { awk '/^Anonymous:/ { print int($2 / 1024) }' "/proc/$(web)/smaps_rollup"; }
 for i in $(seq "$count"); do
   "$app" --toggle > /dev/null; sleep 0.15; paplay --device=voice "$here/clip.wav" & play=$!; sleep 1.5
+  unmeasured && stood=$((stood + 1))
   "$app" --toggle > /dev/null; sleep 1.25; wait "$play"
   [ "$i" = 10 ] && first=$(mb)
   [ $((i % 10)) = 0 ] && echo "     $i dictations: $(mb) MB"
 done
 last=$(mb); texts=$(wc -l < "$data/history.ndjson"); rc=0
 [ "$texts" = "$count" ] && echo "ok   each of them was written down" || { echo "FAIL $texts of $count were written down"; rc=1; }
+[ "$stood" = 0 ] && echo "ok   the floating display measured itself each time" || { echo "FAIL the floating display stood still in $stood of $count"; rc=1; }
 [ $((last - first)) -le 15 ] && echo "ok   the pages keep their size" || { echo "FAIL the pages grew by $((last - first)) MB after the 10th"; rc=1; }
 "$app" --quit > /dev/null; wait "$pid"
 exit "$rc"

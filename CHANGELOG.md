@@ -17,10 +17,18 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Chan
 - The Style page no longer uses the processor while nothing moves.
 - Plainer words in Settings. Errors from Import and from the test of Local Rewrite are shown in full.
 - The downloads are built with a compiler whose checksum is part of this repository, and with build steps fixed to one version.
+- For builders: `scripts/package-linux.sh` always builds, so it cannot pack an old program.
 - [What has been done so far](docs/history.md), and why: a page for people and AI agents who continue the work.
 
 ### Fixed
 
+- **Linux: the floating display no longer stands still.** When the sound server did not answer, it kept the old text until the app was started again. Bloodhush now plays its sounds outside the pages, as on the Mac.
+- Linux: Bloodhush no longer takes more memory with each dictation. After 300 of them its pages hold about 130 MB instead of 240.
+- Linux: started at log-in, the window has its shadow and round corners.
+- Linux: the window comes back where it was and as large as it was. Ctrl+W closes it, Ctrl+Q quits.
+- Linux: with the display style Tray, a notification says when a text was only copied.
+- Linux: when the screen goes away right after the start, the app ends instead of running on with a full processor core.
+- The icon in the menu bar or tray says in words what went wrong, also with the style Tray.
 - Switch Profile switches. Each press goes to the next profile, then back to Automatic, and the display names it.
 - Shortcuts made only of keys such as Ctrl and Win can be recorded.
 - Cancel and Commit & Return obey the key you choose: Esc, Enter or a function key.

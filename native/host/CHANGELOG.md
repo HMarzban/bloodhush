@@ -13,6 +13,11 @@
 - macOS: every page of the window accepts a dropped file.
 - macOS: Option+Escape is reserved while Option is held and the microphone is on. The listener itself still only listens.
 - macOS: no paste into Finder unless a name is being edited there.
+- Linux: `lede_shim_play_earcon` plays the sounds of the app, on a thread of its own through PulseAudio's library, or ALSA without a sound server (`src/audio/cue.rs`). WebKit woke its sound device on the thread that draws, and waited there for ever when the server did not answer.
+- Linux: WebKit starts with `JSC_useGenerationalGC=0`, so that its collector looks at old elements too. It is a setting for developers of WebKit; `tests/linux/memory.sh` shows if a later version drops it.
+- Linux: the window waits for GNOME Shell before it is first drawn, keeps its place and size, and knows Ctrl+W and Ctrl+Q.
+- Linux: a notification for a text that was only copied, when there is no floating display.
+- Linux: no endless loop when the display server goes away during the start.
 
 ## [1.1.0] - 2027-01-02
 

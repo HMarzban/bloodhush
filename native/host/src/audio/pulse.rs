@@ -71,6 +71,7 @@ const _: () = assert!(
 );
 
 const FLOAT32: c_int = if cfg!(target_endian = "little") { 5 } else { 6 };
+const INT16: c_int = if cfg!(target_endian = "little") { 3 } else { 4 };
 const ADJUST_LATENCY: c_int = 0x2000;
 const READY: c_int = 4; // of a context
 const STREAM_READY: c_int = 2;
@@ -127,6 +128,9 @@ library! {
     proplist_gets(Ptr, *const c_char) -> *const c_char;
     stream_new(Ptr, *const c_char, *const SampleSpec, *const c_void) -> Ptr;
     stream_connect_record(Ptr, *const c_char, *const BufferAttr, c_int) -> c_int;
+    stream_connect_playback(Ptr, *const c_char, *const BufferAttr, c_int, *const c_void, Ptr) -> c_int;
+    stream_write(Ptr, *const c_void, usize, Ptr, i64, c_int) -> c_int;
+    stream_drain(Ptr, unsafe extern "C" fn(Ptr, c_int, Ptr), Ptr) -> Ptr;
     stream_set_read_callback(Ptr, unsafe extern "C" fn(Ptr, usize, Ptr), Ptr);
     stream_peek(Ptr, *mut *const c_void, *mut usize) -> c_int;
     stream_drop(Ptr) -> c_int;
@@ -299,6 +303,41 @@ impl Server {
             recording.thread.is_some().then_some(recording)
         }
     }
+
+    /// Plays one short sound to its end.
+    pub fn play(&self, pcm: &[i16], rate: u32) -> bool {
+        let api = self.api;
+        let spec = SampleSpec { format: INT16, rate, channels: 1 };
+        // 20 ms ahead: with the server's own choice, up to two seconds, the sound could come too late
+        let attr = BufferAttr { maxlength: INVALID, tlength: rate / 50 * 2, prebuf: INVALID, minreq: INVALID, fragsize: INVALID };
+        // Static, so that an answer that comes too late finds it. Only the one thread for sounds comes here
+        static PLAYED: AtomicBool = AtomicBool::new(false);
+        unsafe extern "C" fn on_played(_s: Ptr, _ok: c_int, _: Ptr) {
+            PLAYED.store(true, Ordering::Release);
+        }
+        PLAYED.store(false, Ordering::Release);
+        unsafe {
+            let stream = (api.stream_new)(self.context, c"Sound Effects".as_ptr(), &spec, core::ptr::null());
+            if stream.is_null() {
+                return false;
+            }
+            let none = core::ptr::null_mut();
+            let played = (api.stream_connect_playback)(stream, core::ptr::null(), &attr, ADJUST_LATENCY, none, none) >= 0
+                && self.until(|| (api.stream_get_state)(stream) >= STREAM_READY)
+                && (api.stream_get_state)(stream) == STREAM_READY
+                && (api.stream_write)(stream, pcm.as_ptr().cast(), size_of_val(pcm), none, 0, 0) >= 0
+                && {
+                    let asked = (api.stream_drain)(stream, on_played, none);
+                    if !asked.is_null() {
+                        (api.operation_unref)(asked);
+                    }
+                    !asked.is_null() && self.until(|| PLAYED.load(Ordering::Acquire))
+                };
+            (api.stream_disconnect)(stream);
+            (api.stream_unref)(stream);
+            played
+        }
+    }
 }
 
 fn microphones_of(sources: Vec<(AudioDeviceInfo, bool)>, default: &str) -> Vec<AudioDeviceInfo> {
@@ -469,6 +508,32 @@ mod tests {
         // And it is still the chosen one at the next start
         assert_eq!(start(&mut a, Some("headset"), LEDE_MIC_POLICY_EXPLICIT), "desk");
         assert_eq!(heard(&a), 1500);
+
+        // The sounds of the app itself, from a speaker that plays nothing else
+        pactl("load-module module-null-sink sink_name=quiet");
+        pactl("load-module module-remap-source master=quiet.monitor source_name=ear");
+        pactl("set-default-sink quiet");
+        sleep(Duration::from_millis(500));
+        assert_eq!(start(&mut a, Some("ear"), LEDE_MIC_POLICY_EXPLICIT), "ear");
+        assert_eq!(heard(&a), 0);
+        for cue in 1..=4 {
+            a.ring.clear();
+            let began = Instant::now();
+            assert_eq!(AudioCapture::play_earcon(cue, 1.0), crate::LEDE_OK);
+            let asked = began.elapsed();
+            let (mut sound, mut first, mut loudest) = (vec![0.0f32; 16_000], None, 0.0f32);
+            while began.elapsed() < Duration::from_millis(600) {
+                sleep(Duration::from_millis(2));
+                let n = a.ring.pop_slice(&mut sound);
+                loudest = sound[..n].iter().fold(loudest, |m, s| m.max(s.abs()));
+                if loudest > 0.02 && first.is_none() {
+                    first = Some(began.elapsed());
+                }
+            }
+            println!("sound {cue}: asked in {asked:?}, heard after {first:?}, loudest {loudest}");
+            assert!(first.is_some() && loudest < 0.2, "sound {cue}: {loudest}");
+            assert!(asked < Duration::from_millis(20), "the app waited {asked:?} for the speaker");
+        }
         a.stop();
     }
 

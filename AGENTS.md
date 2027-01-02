@@ -8,7 +8,7 @@ Authoritative instructions for AI coding agents working in this repository. Keep
 
 - **Core:** Written primarily in **Blood `0.0.28`** (`packages/` — 8 packages, zero `std.Unsafe`).
 - **Engine & Native Host:** Single unified Rust 2024 staticlib (`native/host/` -> `liblede_host.a`, `cpal` excluded on macOS) wrapping sparse-vendored `dkaraush/tinyasr@c2e03f26442ab2e4b9e14c3919a85eede2f86d84` (API v10, Apache-2.0): 38 quantized `.tzf.gz` packs (75 languages / 94 script & dialect variants), Silero VAD, TinyLID (78-language spoken LID), TinyPAR automatic paragraphing, macOS `AudioToolbox` `AudioQueueNewInput` zero-leak mic capture + streaming `lede_asr_media_{open,read,close}` non-WAV decode (`MP3`/`M4A`/`FLAC`/`AAC`/`MP4`), and a strictly localhost-fenced OpenAI/Ollama rewrite client.
-- **UI & Site:** Zero-build vanilla ES module desktop frontend (`ui/`: calm 5-section native macOS Studio, 6 live HUD presets incl. MacBook Dynamic Notch, Custom HUD JSON builder, 6 themes `System | Light | Dark | OLED | Blood | Cyberpunk`, synthesized Web Audio earcons), and a one-file website (`website/index.html`) generated from `design/instruments/`.
+- **UI & Site:** Zero-build vanilla ES module desktop frontend (`ui/`: calm 5-section native macOS Studio, 6 live HUD presets incl. MacBook Dynamic Notch, Custom HUD JSON builder, 6 themes `System | Light | Dark | OLED | Blood | Cyberpunk`, synthesized sounds), and a one-file website (`website/index.html`) generated from `design/instruments/`.
 - **Brand (final):** Bloodhush, lower case `bloodhush` in commands and file names. App name, mark and tagline live in [`ui/js/brand.js`](ui/js/brand.js), app icon sizes in `packaging/icons/`, design rules and website source in [`design/instruments/`](design/instruments/README.md). Code symbols and packages keep the `lede_` / `Lede*` / `LEDE_*` prefix on purpose: nobody outside the code sees them.
 
 ## 2. Hard Architectural Invariants
@@ -51,6 +51,7 @@ PLAYWRIGHT=<path to playwright-core> node tests/ui/check.mjs    # the page: lost
 PLAYWRIGHT=<path to playwright-core> node tests/ui/native.mjs   # every control as on Linux and Windows
 bash tests/linux/smoke.sh <program> <folder of models>          # also in CI: window, tray, dictation, crash, Quit, no browser
 bash tests/linux/install.sh <archive> [archive of 1.0.1]        # also in CI: update, data, removal
+bash tests/linux/memory.sh <program> <folder of models> [count] # also in CI with 30 dictations: memory of the pages, floating display alive
 python3 tests/linux/desktop.py                                  # only on a real GNOME desktop, before a release: flash, title bar, rest, scale
 powershell -File tests\windows\smoke.ps1 [-Installer]           # also in CI
 
@@ -114,7 +115,7 @@ For UI/website edits, always verify balanced CSS braces, LF line endings (no CRL
 - **Linux:** GTK and WebKitGTK come through `dlopen`, never `ldd`. GDK runs on X11 also in a Wayland session: only there can the display be placed, stay on top and leave the focus. Typed letters never leave the key thread.
 - **Windows:** never `std.path` without `host_flavor()`. The two C runtime DLLs travel beside the program. COM stays open as long as the process lives (`audio.rs`).
 - **HTTP Bridge & Cross-Window Sync:** `POST /rpc` replies synchronously with `HTTP/1.1 200 OK` (falls back to `202 Accepted` + SSE `/events` only on timeout). Both macOS `WKWebView`s share `defaultDataStore`; `state.getSnapshot` is authoritative for `hudVisible`, `customHud`, and `rewriteConfig` (`ui.hud_visibility_changed`, `ui.custom_hud_changed`). In `ui/js/ipc.js`, per-window IDs prevent collisions and `msg.error` carries `noFallback = true`.
-- **UI Safety & Zero-Glitch Streaming:** Escape all dynamic HTML via shared `escapeHtml` (`ui/js/asr-controls.js`). Patch live partials in-place (`patchDictateLive`/`patchLive`) without replacing `<canvas>`. Always destroy prior `SpectrumRenderer` before rebuilding HUD DOM (0 leaked RAF loops, 0% idle CPU). Apply `set_hud_anchor` before `set_hud_geometry`, keep macOS HUD frame changes synchronous, and never restart audio capture on preset switch. `ui/js/earcons.js` runs in Studio only, returns early when `store.getState().nativeEarcons` is true, and awaits `ctx.resume()` before scheduling tones.
+- **UI Safety & Zero-Glitch Streaming:** Escape all dynamic HTML via shared `escapeHtml` (`ui/js/asr-controls.js`). Patch live partials in-place (`patchDictateLive`/`patchLive`) without replacing `<canvas>`. Always destroy prior `SpectrumRenderer` before rebuilding HUD DOM (0 leaked RAF loops, 0% idle CPU). Apply `set_hud_anchor` before `set_hud_geometry`, keep macOS HUD frame changes synchronous, and never restart audio capture on preset switch. `ui/js/earcons.js` plays on Windows only, in Studio only: it returns early when `store.getState().nativeEarcons` is true, because on Linux WebKit's `ctx.resume()` can stop all pages for good (the host plays there: `native/host/src/audio/cue.rs`).
 
 ## 6. Agent Maintenance Protocol (Mandatory)
 

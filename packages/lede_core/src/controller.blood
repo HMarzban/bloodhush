@@ -1166,7 +1166,7 @@ pub fn LedeController.snapshot(ctrl: LedeController) -> core_protocol.AppStateSn
         language_options: ctrl.language_options.clone()
         audio: ctrl.audio.clone()
         supported_media_extensions: core_protocol.supported_media_extensions_for_platform(ctrl.platform)
-        native_earcons: ctrl.platform is core_protocol.Platform.Macos
+        native_earcons: !(ctrl.platform is core_protocol.Platform.Windows)
         global_shortcuts: core_protocol.has_global_shortcuts(ctrl.key_mode)
         key_mode: ctrl.key_mode
         key_label: ctrl.key_label.clone()
@@ -1335,7 +1335,7 @@ priv fn emit_dictation_error(
         action: action.clone()
         lang: lang.clone()
     })
-    DesktopHost.set_tray_status(TrayStatus.Error)
+    DesktopHost.set_tray_state(TrayStatus.Error, "Bloodhush — $message")
     maybe_play_earcon(ctrl, EARCON_ERROR)
     emit_notif<DictationStateEvent>("dictation.state", DictationStateEvent {
         phase: ctrl.dictation.phase
@@ -2713,6 +2713,7 @@ priv fn dispatch_rpc(
         "ui.setPreferences" => {
             // Live-switches HUD presets, theme, accent, density, motion, RTL without touching audio!
             let prev_preset = ctrl.store.settings.ui.preset
+            let had_sounds = ctrl.store.settings.ui.earcons_enabled
             let next_ui = ctrl.store.settings.ui.clone()
             apply_partial_ui_prefs(mut next_ui, params)
             ctrl.audio.mic_policy = next_ui.mic_policy
@@ -2722,6 +2723,7 @@ priv fn dispatch_rpc(
             if next_ui.preset != prev_preset {
                 apply_hud_preset_transition(mut ctrl, next_ui.preset)
             }
+            if !had_sounds { maybe_play_earcon(ctrl, EARCON_START) } // so sounds the switch that was just turned on
             emit_notif<UiPrefsChangedEvent>("ui.preferences_changed", UiPrefsChangedEvent { ui: next_ui.clone() })
             let ev_val = core_protocol.to_json_value<UiPrefsChangedEvent>(UiPrefsChangedEvent { ui: move next_ui }) catch {
                 std.json.Bad { .. } => return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INTERNAL_ERROR, "ui encode failed")
