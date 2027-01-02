@@ -2102,7 +2102,7 @@ static bool toggle_command(char *out, size_t size) {
 
 static bool is_our_command(const char *c) {
     size_t n = strlen(c);
-    if (n < 19 || strcmp(c + n - 9, " --toggle")) return false;
+    if (n < 18 || strcmp(c + n - 9, " --toggle")) return false;
     const char *end = c + n - 9;
     if (end[-1] == '\'' || end[-1] == '"') end--;
     return end - c >= 9 && !strncmp(end - 9, "bloodhush", 9);

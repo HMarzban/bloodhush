@@ -145,6 +145,11 @@ if [ -n "$has_gnome" ]; then
   check "and no other" test "$(gsettings get $keys custom-keybindings)" = "['$at/custom0/']"
   remove_key env XDG_CURRENT_DESKTOP=GNOME dbus-run-session --
   check "a second time there is none" eval 'says "found no key" "$said" && [ "$rc" = 0 ]'
+  set_key
+  gsettings set $keys custom-keybindings "['$at/custom0/', '$at/custom1/', '$at/bloodhush/']"
+  gsettings set $keys.custom-keybinding:$at/custom1/ command "bloodhush --toggle" # by hand, as the guide says
+  remove_key env XDG_CURRENT_DESKTOP=GNOME dbus-run-session --
+  check "a key made by hand goes too" test "$(gsettings get $keys custom-keybindings)" = "['$at/custom0/']"
   # Who could not look must not say that there is none: the person removes the app, and the dead key stays
   set_key
   remove_key env
