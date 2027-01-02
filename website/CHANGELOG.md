@@ -1,5 +1,10 @@
 # Changelog: website
 
+## [Unreleased]
+
+### Changed
+- The speech engine in the page is the one of the app again: a word said alone is written.
+
 ## [1.1.0] - 2027-01-02
 
 ### Added
