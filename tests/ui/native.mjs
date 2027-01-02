@@ -1173,7 +1173,128 @@ async function small() {
   await a.kill();
 }
 
+/** What the floating display asks of its window, says and closes by itself. */
+async function display() {
+  const said = (n) => ({ sessionId: "s1", openText: "harbor ".repeat(n).trim(), tailText: "was", interimText: "", stableText: "", words: [], lang: "en" });
+  const speak = (phase = "listening_speech") => ["dictation.state", { phase, sessionId: "s1", elapsedMs: 900 }];
+  const PRESETS = ["glass-pill", "kinetic-orb", "caption-bar", "studio-dock"];
+  const show = (os, preset, more = {}) => app(`display ${os} ${preset}`, os, { platform: os === "linux" ? "linux_x11" : os, keyMode: "raw", hudVisible: true, ...more, ui: { preset, theme: "dark", uiDirection: "ltr", hudShowLivePreview: true, ...more.ui } });
+
+  /* A window that changes its size while somebody speaks shows the display beside its place for a frame */
+  await Promise.all(["macos", "linux", "windows"].flatMap((os) => PRESETS.map(async (preset) => {
+    const bad = [];
+    const d = await show(os, preset);
+    const hud = await d.open("/hud.html", { width: 560, height: 140 });
+    for (const theme of ["dark", "blood", "cyberpunk"]) {
+      await hud.tell("ui.preferences_changed", { ui: { theme } });
+      const asked = [];
+      const look = async () => {
+        // The display measures itself in the next frame
+        const [w, h] = await hud.evaluate(async () => {
+          for (let i = 0; i < 3; i += 1) await new Promise(requestAnimationFrame);
+          const r = document.querySelector(".hud-root").getBoundingClientRect();
+          return [r.width, r.height];
+        });
+        const last = d.called("ui.setHudGeometry").at(-1).params;
+        asked.push({ size: `${last.width}x${last.height}`, w, h });
+      };
+      await hud.tell(...speak("arming"));
+      await look();
+      for (const n of [1, 5, 8, 10, 14, 30, 90]) { await hud.tell("dictation.partial", said(n)); await look(); }
+      await hud.tell(...speak("processing"));
+      await look();
+      await hud.tell("dictation.state", { phase: "idle", sessionId: null, elapsedMs: 0 });
+      const words = asked.slice(1), [w, h] = words[0].size.split("x").map(Number);
+      const same = new Set((os === "macos" ? asked : words).map((a) => a.size)).size === 1;
+      // Where clicks do not go through, the window is no larger than the display and its shadow
+      const fits = words.every((a) => w >= a.w && h >= a.h && (os === "macos" || preset === "caption-bar" || w - a.w <= 32));
+      if (!same || !fits) bad.push(`${theme}: ${JSON.stringify(asked)}`);
+    }
+    bad.push(...d.problems);
+    await d.kill();
+    check(`${os} ${preset}: the window keeps its size while the text grows`, bad.length === 0, bad.join(" | "));
+  })));
+
+  /* "New line" said alone */
+  await Promise.all([...PRESETS, "notch-island"].map(async (preset) => {
+    const d = await show("linux", preset);
+    const hud = await d.open("/hud.html", { width: 560, height: 180 });
+    await hud.tell(...speak());
+    const line = hud.locator(".hud-preview-line, .hud-caption-body, .hud-dock-transcript");
+    const seen = [];
+    for (const [now, words] of [["\n", "New line"], ["\n\n", "New paragraph"]]) {
+      await hud.tell("dictation.partial", { ...said(0), tailText: "", stableText: now });
+      seen.push((await line.innerText()).trim() === words);
+      // The orb folds when a dictation ends
+      await hud.tell("dictation.final", { sessionId: "s1", transcriptId: "", rawText: "New line.", cleanedText: now, lang: "en", rtl: false, injected: true });
+      if (preset !== "kinetic-orb") seen.push((await line.innerText()).trim() === words);
+      if (preset === "notch-island") seen.push((await hud.locator(".hud-notch-pasted-badge").innerText()).trim() === "Pasted");
+      if (process.env.SHOTS) await hud.screenshot({ path: `${process.env.SHOTS}/new-line-${preset}.png` });
+      await hud.tell(...speak());
+    }
+    await hud.tell("dictation.partial", { ...said(0), tailText: "", stableText: "\nHello" });
+    check(`${preset}: a line break said alone is named, and only then`, seen.every(Boolean) && (await line.innerText()).trim() === "Hello", JSON.stringify(seen));
+    await d.kill();
+  }));
+
+  /* An open menu: the end of the dictation closes it, and where the desktop has the key, a pointer that stays away */
+  await Promise.all([["desktop_hold", true], ["desktop_toggle", true], ["raw", false]].map(async ([keyMode, closes]) => {
+    const d = await show("linux", "glass-pill", { platform: keyMode === "raw" ? "linux_x11" : "linux_wayland", keyMode });
+    const hud = await d.open("/hud.html", { width: 560, height: 420 });
+    const menus = () => hud.locator(".hud-lang-popover, .hud-profile-popover").count();
+    for (const toggle of ['[data-lang-toggle="hud"]', '[data-hud-action="toggle-profiles"]']) {
+      await hud.tell(...speak());
+      await hud.locator(toggle).click();
+      const opened = await menus();
+      await hud.tell(...speak("listening_silence"));
+      const stays = await menus();
+      await hud.tell(...speak("processing"));
+      check(`${keyMode}: ${/lang/.test(toggle) ? "the languages" : "the profiles"} stay open in a pause and close with the dictation`, opened === 1 && stays === 1 && await menus() === 0 && d.called("ui.hudMenu").at(-1).params.open === false, `${opened} ${stays}`);
+    }
+    await hud.tell(...speak());
+    await hud.locator('[data-lang-toggle="hud"]').click();
+    const pointer = (type) => hud.evaluate((type) => { document.documentElement.dispatchEvent(new PointerEvent(type)); }, type);
+    await pointer("pointerleave");
+    await hud.waitForTimeout(1500);
+    await pointer("pointerenter");
+    await hud.waitForTimeout(2200);
+    const back = await menus();
+    await pointer("pointerleave");
+    await hud.waitForTimeout(2300);
+    const soon = await menus();
+    await hud.waitForTimeout(1200);
+    check(`${keyMode}: a menu ${closes ? "closes 3 seconds after the pointer has left, not when it comes back" : "stays open without the pointer, Esc closes it"}`, back === 1 && soon === 1 && await menus() === (closes ? 0 : 1), `${back} ${soon} ${await menus()}`);
+    await d.kill();
+  }));
+}
+
+/** One way to press for everything but Dictate, and no message over the guide. */
+async function oneWay() {
+  const a = await app("one way", "linux", { platform: "linux_x11", keyMode: "raw", shortcuts: keys(false).map((k) => ({ ...k, mode: "double_tap" })), models: { core: { sileroVad: "installed", tinyLid: "installed", tinyPar: "installed" }, packs: [{ id: "en-ru-uk", status: "downloading" }, { id: "fr-de", status: "downloading" }] } });
+  const page = await a.open();
+  await go(page, "settings/shortcuts");
+  const offers = {};
+  for (const { actionId } of a.state.shortcuts) {
+    const row = page.locator(`[data-select-action="${actionId}"]`);
+    await row.click();
+    offers[actionId] = [await page.locator('[data-role="mode-select"] option').count(), await page.locator(".timing-bar-wrap").count(), /Double-Tap/.test(await row.innerText())];
+  }
+  const { "dictate.primary": dictate, ...others } = offers;
+  check("only Dictate has more than one way to press", JSON.stringify(dictate) === "[5,1,true]" && Object.values(others).length === 4 && Object.values(others).every((o) => JSON.stringify(o) === "[0,0,false]"), JSON.stringify(offers));
+
+  const installed = (packId) => page.tell("model.download_progress", { packId, status: "installed", downloadedBytes: 2, totalBytes: 2 });
+  await go(page, "guide");
+  await installed("en-ru-uk");
+  await page.waitForTimeout(150);
+  const over = /is ready\. It works/.test(await text(page));
+  await go(page, "dictate");
+  await installed("fr-de");
+  check("a language that is ready is news, but not over the guide", !over && await has(page, /is ready\. It works without the internet/), `${over} ${await text(page)}`);
+  await a.kill();
+}
+
 const parts = {
+  display: () => [display(), oneWay()],
   words: () => WHO.map(words),
   rest: () => [rest()],
   person: () => [person()],
