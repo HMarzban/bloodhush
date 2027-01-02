@@ -1672,13 +1672,12 @@ function renderLanguagesView(state, localUi) {
   });
 
   return `
+    ${renderLanguagesToDetect(state, { query: localUi.langQuery, open: localUi.langOpen === "models" })}
+
     <div class="languages-toolbar">
       <input type="search" class="input" id="model-search" placeholder="Search languages" value="${escapeHtml(localUi.modelQuery)}" aria-label="Search languages" />
-      ${renderLanguagePicker(state, { scope: "models", query: localUi.langQuery, open: localUi.langOpen === "models", value: state.dictation.activeLangSetting || "auto" })}
       <span class="text-xs mono muted ltr-isolate" title="Disk usage">${formatBytes(state.models.totalDiskBytes)}</span>
     </div>
-
-    ${renderLanguagesToDetect(state)}
 
     <div class="region-pills" role="group" aria-label="Region">
       ${PACK_REGIONS.map((r) => `

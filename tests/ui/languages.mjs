@@ -17,6 +17,8 @@ async function open(path, more = {}) {
   page.on("pageerror", (e) => check("no error in the page", false, e.message));
   const state = snapshot({ platform: "macos", history: [mixed, old], ui: { preset: "caption-bar", theme: "dark", uiDirection: "ltr", earconsEnabled: false, hudShowLivePreview: true, ...more.ui } });
   if (more.dictation) state.dictation = more.dictation;
+  if (more.asr) state.asr = more.asr;
+  if (more.models) state.models = { ...state.models, ...more.models };
   await page.exposeBinding("toApp", (_, json) => {
     const { id, method, params } = JSON.parse(json);
     calls.push({ method, params });
@@ -155,20 +157,50 @@ check("History: a text of before is what it was", (await page.see(".history-deta
 
 await page.locator('.nav-item[data-nav="languages"]').click();
 const pills = page.locator("[data-lid-lang]");
-check("Languages: every installed language can be chosen by itself", (await pills.allInnerTexts()).join() === "English,Russian,Ukrainian,Persian", (await pills.allInnerTexts()).join());
+const note = (p = page) => p.see("#lid-note");
+check("Languages: every installed language can be chosen by itself", (await pills.allInnerTexts()).join() === "English,Persian,Russian,Ukrainian", (await pills.allInnerTexts()).join());
 check("Languages: what was added is chosen", await page.locator('[data-lid-lang="ru"]').getAttribute("aria-pressed") === "true");
+check("Languages: and the page says what that means", await note() === "Only the chosen languages are detected.", await note());
 await page.locator('[data-lid-lang="en"]').click();
 await page.locator('[data-lid-lang="ru"]').click();
 check("Languages: English without Russian", detect() === "en", detect());
-await page.locator("[data-lid-clear]").click();
+await page.locator("[data-lid-clear]").focus();
+await page.keyboard.press("Enter");
 check("Languages: with none chosen all count", detect() === "" && !(await page.locator('[data-lid-lang][aria-pressed="true"]').count()));
+check("Languages: and the page says so, also to a screen reader", (await note()).startsWith("None chosen: all of them are detected.") && await page.locator(".languages-detect [role=group]").getAttribute("aria-describedby") === "lid-note", await note());
+check("Languages: after Clear the keyboard goes on from the first language", await page.evaluate(() => document.activeElement.dataset.lidLang) === "en");
 await page.evaluate(() => document.querySelectorAll("details").forEach((d) => { d.open = true; }));
 check("Languages: following is on", await page.locator("#asr-follow").getAttribute("aria-checked") === "true");
 await page.locator("#asr-follow").click();
 check("Languages: and can be turned off", page.calls.findLast((c) => c.method === "asr.setConfig")?.params.followLanguage === false);
+const at = () => page.locator("#asr-tinylid").evaluate((el) => el.getBoundingClientRect().top);
+const before = await at();
 await page.locator("#asr-tinylid").click();
 check("Languages: nothing to follow without detection", await page.locator("#asr-follow").isDisabled());
-check("Languages: and nothing to choose", await pills.count() === 0);
+check("Languages: and nothing to choose", await pills.count() === 4 && await pills.first().isDisabled() && /turned off/.test(await note()), await note());
+check("Languages: the switch stays under the pointer", Math.abs(await at() - before) < 1, `${before} ${await at()}`);
+
+const PACKS = await page.evaluate(async () => (await import("/js/store.js")).TINYASR_PACKS);
+const only = (...ids) => ({ packs: PACKS.map((p) => ({ ...p, status: ids.includes(p.id) ? "installed" : "available" })) });
+const languages = async (more) => {
+  const p = await open("/index.html", more);
+  await p.locator('.nav-item[data-nav="languages"]').click();
+  return p;
+};
+const names = async (p) => (await p.locator("[data-lid-lang]").allInnerTexts()).join();
+const many = await languages({ models: only("ar", "bg-sr-hr-bs-sl-mk", "ja", "ku", "zh") });
+check("Languages: a button that stands for all variants has no variant in its name", await names(many) === "Arabic,Bosnian,Bulgarian,Chinese (Simplified),Chinese (Traditional),Croatian,Japanese,Kurdish (Kurmanji),Kurdish (Sorani),Macedonian,Serbian,Slovenian", await names(many));
+const gone = await languages({ models: only("en-ru-uk"), asr: { lidCandidates: ["fa"] } });
+check("Languages: a chosen language whose model was deleted does not count, and the page says so", (await note(gone)).startsWith("None chosen") && !(await gone.locator("[data-lid-clear]").count()), await note(gone));
+const one = await languages({ models: only("fa"), asr: { lidCandidates: ["en"] } });
+check("Languages: one language is left", await note(one) === "Only Persian is installed.", await note(one));
+const fixed = await languages({ models: only("en-ru-uk"), dictation: { activeLangSetting: "ru" } });
+check("Languages: with a fixed language nothing is detected, and the page says so", await fixed.locator('[data-lid-lang="en"]').isDisabled() && await note(fixed) === "Auto-Detect is off: Russian is written.", await note(fixed));
+const bare = await languages({ models: { ...only("en-ru-uk"), core: { sileroVad: "installed", tinyLid: "available", tinyPar: "installed" } } });
+check("Languages: nor without the model for it", await bare.locator('[data-lid-lang="en"]').isDisabled() && /not installed/.test(await note(bare)), await note(bare));
+await bare.locator('[data-lang-toggle="models"]').click();
+const [panel, view] = await bare.evaluate(() => [".lang-picker-panel", ".languages-detect"].map((q) => document.querySelector(q).getBoundingClientRect().toJSON()));
+check("Languages: the list of Auto-Detect opens below its button, inside the page", panel.top > view.top && panel.top < view.top + 60 && panel.left >= view.left && panel.right <= view.right + 1, JSON.stringify([panel, view]));
 
 await files.kill();
 await finish();
