@@ -549,6 +549,37 @@ test "clipboardRestoreMs (default 300) reaches inject_text; profile.upsert keeps
     }
 }
 
+test "The key for Switch Profile goes through the profiles and back to the automatic one, and the display says which" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        let all = ctrl.store.settings.profiles.len()
+        let now = 1_000u64
+        let press = [core_shortcuts.RawKeyEvent { is_down: true, key_code: "AltLeft", timestamp_ms: 0u64 }, core_shortcuts.RawKeyEvent { is_down: true, key_code: "KeyM", timestamp_ms: 0u64 }, core_shortcuts.RawKeyEvent { is_down: false, key_code: "KeyM", timestamp_ms: 0u64 }, core_shortcuts.RawKeyEvent { is_down: false, key_code: "AltLeft", timestamp_ms: 0u64 }]
+        ctrl.tick(now)
+        for i in 0u64..all {
+            for ev in press {
+                now += 20u64
+                FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: ev.is_down, key_code: ev.key_code.clone(), timestamp_ms: now })
+                ctrl.tick(now)
+            }
+            assert ctrl.dictation.pinned_profile_id == .Some(ctrl.store.settings.profiles[i].id.clone())
+            assert ctrl.hud_visible
+        }
+        for ev in press {
+            now += 20u64
+            FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: ev.is_down, key_code: ev.key_code.clone(), timestamp_ms: now })
+            ctrl.tick(now)
+        }
+        assert ctrl.dictation.pinned_profile_id is .None
+        assert !ctrl.dictating
+        ctrl.tick(now + 2_000u64)
+        assert ctrl.hud_visible
+        ctrl.tick(now + 2_600u64)
+        assert !ctrl.hud_visible
+    }
+}
+
 test "UI/tray dictation.start enters HandsFreeListening so Escape cancels and primary hotkey commits in one press" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
         seed_starter_pack()?

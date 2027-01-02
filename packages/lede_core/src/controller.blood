@@ -94,6 +94,14 @@ pub struct ActiveAppChangedEvent {
     pub app_name: str
     pub matched_profile_id: str
     pub effective_profile_id: str
+    /// Chosen by hand: it stays whatever app is in front.
+    pub pinned_profile_id: Option<str>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ProfileSwitchedEvent {
+    @std.Json(rename_all: "camelCase") pub profile_id: str
+    pub automatic: bool
 }
 
 @derive(std.Json, Eq, Show)
@@ -229,6 +237,7 @@ pub const PRELOAD_POLL_MS: u32 = 50u32
 pub const HUD_COMMIT_HIDE_DELAY_MS: u64 = 1_200u64
 /// With a sentence to read below it
 pub const HUD_NOTICE_HIDE_DELAY_MS: u64 = 6_000u64
+pub const HUD_PROFILE_HIDE_DELAY_MS: u64 = 2_500u64
 pub const HUD_ANCHOR_BOTTOM_CENTER: i32 = 0i32
 pub const HUD_ANCHOR_MACBOOK_NOTCH: i32 = 1i32
 pub const HUD_ANCHOR_BOTTOM_END: i32 = 2i32
@@ -1222,13 +1231,52 @@ priv fn refresh_active_app_internal(mut ctrl: LedeController, force_refresh: boo
         name: fg.app_name.clone()
     })
     ctrl.dictation.active_profile_id = matched.id.clone()
+    let _ = tell_profile(ctrl)
+}
+
+/// Tells the windows which profile is on, and why. Returns its id.
+priv fn tell_profile(ctrl: LedeController) -> str needs { DesktopHost } {
     let eff = resolve_effective_profile(ctrl)
     emit_notif<ActiveAppChangedEvent>("context.active_app_changed", ActiveAppChangedEvent {
-        app_id: fg.app_id
-        app_name: fg.app_name
-        matched_profile_id: matched.id
-        effective_profile_id: eff.id
+        app_id: ctrl.last_app_id.clone()
+        app_name: match ctrl.dictation.active_foreground_app {
+            .Some(a) => a.name.clone()
+            .None => ""
+        }
+        matched_profile_id: ctrl.dictation.active_profile_id.clone()
+        effective_profile_id: eff.id.clone()
+        pinned_profile_id: ctrl.dictation.pinned_profile_id.clone()
     })
+    eff.id
+}
+
+/// The key for "Switch Profile": the next one, and after the last one again the one that fits the app in front.
+priv fn switch_profile(mut ctrl: LedeController, now_ms: u64) needs { DesktopHost } {
+    let next: Option<str> = match ctrl.dictation.pinned_profile_id {
+        .None => for p in ctrl.store.settings.profiles { break Option.Some(p.id.clone()) } else { Option.None }
+        .Some(pinned) => {
+            let found = false
+            for p in ctrl.store.settings.profiles {
+                if found { break Option.Some(p.id.clone()) }
+                if p.id == pinned { found = true }
+            } else { Option.None }
+        }
+    }
+    let automatic = next is .None
+    ctrl.dictation.pinned_profile_id = next
+    ctrl.pin_for_utterance_only = false
+    let profile_id = tell_profile(ctrl)
+    emit_notif<ProfileSwitchedEvent>("profile.switched", ProfileSwitchedEvent { profile_id, automatic })
+    // The display says which one it is, as the person is in another app
+    if ctrl.dictating || ctrl.pending_rewrite is .Some(_) || ctrl.store.settings.ui.preset is core_protocol.HudPreset.Stealth { return }
+    if !ctrl.hud_visible {
+        ctrl.hud_auto_shown = true
+        sync_hud_preset_layout(ctrl.store.settings.ui.preset)
+        set_hud_visible_internal(mut ctrl, true)
+    }
+    if ctrl.hud_auto_shown && ctrl.hud_hide_at_ms < now_ms + HUD_PROFILE_HIDE_DELAY_MS {
+        ctrl.hud_hide_at_ms = now_ms + HUD_PROFILE_HIDE_DELAY_MS
+    }
 }
 
 priv fn recheck_permissions_now(mut ctrl: LedeController) needs { DesktopHost } {
@@ -3048,18 +3096,9 @@ priv fn dispatch_rpc(
                     ctrl.pin_for_utterance_only = false
                 }
             }
-            let eff = resolve_effective_profile(ctrl)
-            emit_notif<ActiveAppChangedEvent>("context.active_app_changed", ActiveAppChangedEvent {
-                app_id: ctrl.last_app_id.clone()
-                app_name: match ctrl.dictation.active_foreground_app {
-                    .Some(a) => a.name.clone()
-                    .None => ""
-                }
-                matched_profile_id: ctrl.dictation.active_profile_id.clone()
-                effective_profile_id: eff.id.clone()
-            })
+            let effective = tell_profile(ctrl)
             let ob = new_obj()
-            ob.push("activeProfileId", std.json.Value.Str { value: eff.id })
+            ob.push("activeProfileId", std.json.Value.Str { value: effective })
             core_protocol.RpcResponse.ok(move id, ob.finish())
         }
 
@@ -4129,7 +4168,7 @@ priv fn handle_hotkey_action(
             DesktopHost.open_studio("/capture")
         }
         "profile.switcher" => {
-            DesktopHost.open_studio("/shortcuts")
+            switch_profile(mut ctrl, now_ms)
         }
         _ => {}
     }

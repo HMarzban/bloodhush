@@ -647,6 +647,7 @@ export function createInitialState() {
     fileJobs: [],
     dataNotice: "",
     keyNews: false,
+    profileNotice: null,
     shortcutsTaken: [],
     history: [],
     dictionary: [],
@@ -1023,6 +1024,15 @@ class LedeStore {
     });
   }
 
+  /** The key for "Switch Profile" was pressed: the display says for a moment which one is on. */
+  tellProfile({ profileId, automatic }) {
+    const name = profileLabel(this.state, profileId);
+    const text = automatic ? `Profile: Automatic · ${name}` : `Profile: ${name}`;
+    clearTimeout(this.profileTimer);
+    this.profileTimer = setTimeout(() => this.update((s) => { s.profileNotice = null; }), 2500);
+    this.update((s) => { s.profileNotice = { text, icon: s.profiles.find((p) => p.id === profileId)?.icon || "sliders" }; });
+  }
+
   pushToast(message, kind = "info") {
     const id = `t-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     this.update((s) => { s.toasts = [...s.toasts.slice(-3), { id, message, kind }]; });
@@ -1174,6 +1184,20 @@ export const desktopHasKey = (state) => state.keyMode === "desktop_hold" || stat
 
 /** Where the mark of the app is while no window is open. */
 export const trayName = (state) => (state.platform === "macos" ? "Menu Bar" : "Tray");
+
+const PROFILE_LABELS = {
+  code: "Code",
+  terminal: "Terminal",
+  chat: "Chat",
+  email: "Email",
+  meetings: "Meetings",
+  raw: "Raw",
+};
+
+/** Catalog names carry technical notes in parentheses; tooltips and search keep the full detail. */
+export const plainName = (name) => String(name || "").replace(/\s*\([^)]*\)/g, "").trim();
+
+export const profileLabel = (state, id) => PROFILE_LABELS[id] || plainName(state.profiles.find((p) => p.id === id)?.name) || id;
 
 export function getActiveProfile(state) {
   const id = state.dictation.pinnedProfileId || state.dictation.activeProfileId || "code";

@@ -13,7 +13,7 @@ import {
 } from "./asr-controls.js";
 import {
   store, normalizeRecord, HUD_PRESETS, ACCENT_PRESETS, CORE_MODELS, PACK_REGIONS, CUSTOM_BASE_TO_PRESET,
-  getPackRegion, exportCustomHudJson, formatBytes, formatSpeed, formatTimer, getActiveProfile, isAllowed, keyWorks, desktopHasKey, trayName, STUDIO_HUE_SL,
+  getPackRegion, exportCustomHudJson, formatBytes, formatSpeed, formatTimer, getActiveProfile, plainName, profileLabel, isAllowed, keyWorks, desktopHasKey, trayName, STUDIO_HUE_SL,
   holdWhilePressed,
 } from "./store.js";
 import { rpc, mutate, failText, isLiveBackend, reconnect, quitApp, hasNativeBridge, getTransportMode, dismissClipboardNotice, isNotSaved, OFFLINE_MESSAGE, DOWNLOAD_FAILED } from "./ipc.js";
@@ -74,21 +74,7 @@ const REGION_LABELS = {
   central_asia: "Central Asia",
 };
 
-const PROFILE_LABELS = {
-  code: "Code",
-  terminal: "Terminal",
-  chat: "Chat",
-  email: "Email",
-  meetings: "Meetings",
-  raw: "Raw",
-};
-
-
-/** Catalog names carry technical notes in parentheses; tooltips and search keep the full detail. */
-const plainName = (name) => String(name || "").replace(/\s*\([^)]*\)/g, "").trim();
-
 const presetLabel = (id) => (id === "stealth" ? trayName(store.getState()) : PRESET_LABELS[id] || id);
-const profileLabel = (state, id) => PROFILE_LABELS[id] || plainName(state.profiles.find((p) => p.id === id)?.name) || id;
 
 const FRIENDLY_APP_NAMES = {
   "com.microsoft.VSCode": "VS Code",
@@ -1049,7 +1035,7 @@ function renderDictateView(state, localUi) {
         ${renderLanguagePicker(state, { scope: "capture", query: localUi.langQuery, open: localUi.langOpen === "capture", value: dictation.activeLangSetting || "auto" })}
         ${canFlipLang ? `<button type="button" class="btn btn-sm btn-ghost" data-action="flip-language" title="Flip active language">${icon("rotate-ccw", { size: 13 })} Flip</button>` : ""}
         <select class="select" id="capture-profile-select" aria-label="Profile" title="Profile">
-          ${selectOptions(state.profiles.map((p) => [p.id, profileLabel(state, p.id)]), getActiveProfile(state).id)}
+          ${selectOptions([["", `Automatic · ${profileLabel(state, dictation.activeProfileId || getActiveProfile(state).id)}`], ...state.profiles.map((p) => [p.id, profileLabel(state, p.id)])], dictation.pinnedProfileId || "")}
         </select>
       </div>
       <div class="row">
@@ -1062,6 +1048,7 @@ function renderDictateView(state, localUi) {
 
     ${error ? renderErrorBanner(error, state) : ""}
     ${renderPermissionNotice(state)}
+    ${renderNoKeyNotice(state)}
     ${showInstallNotice ? renderInstallNotice(state) : ""}
     ${dictation.lidSuggestion ? renderLidSuggestionBanner(state) : ""}
     ${dictation.clipboardOnlyNotice ? renderClipboardNotice(dictation.clipboardOnlyNotice) : ""}
@@ -1087,6 +1074,17 @@ function renderPermissionNotice(state) {
     <div class="notice-bar" role="status" data-permission-notice>
       <span class="ui-prose">${what}: macOS needs your permission${state.hasPasted ? " again" : ""}.</span>
       <button type="button" class="btn btn-sm" data-action="fix-permissions">Show How</button>
+    </div>
+  `;
+}
+
+/** The guide was left early, or the desktop has lost the key: nothing else says that there can be one. */
+function renderNoKeyNotice(state) {
+  if (state.keyMode !== "desktop_setup" || state.keyNews || state.showOnboarding || state.connectionMode !== "native") return "";
+  return `
+    <div class="notice-bar" role="status" data-no-key-notice>
+      <span class="ui-prose">No key yet: you can dictate from this window only. With a key it works in any app. If your desktop asks, allow it.</span>
+      ${setupKeyButton}
     </div>
   `;
 }
@@ -2464,7 +2462,7 @@ function wireViewEvents(root, state, localUi, cleanups) {
 
   root.querySelector("#capture-profile-select")?.addEventListener("change", (ev) => {
     const pid = ev.target.value;
-    mutate("profile.pin", { profileId: pid, scope: "manual" }, { optimistic: (s) => { s.dictation.pinnedProfileId = pid; } });
+    mutate("profile.pin", { profileId: pid, scope: "manual" }, { optimistic: (s) => { s.dictation.pinnedProfileId = pid || null; } });
   });
   root.querySelector('[data-action="copy-scratchpad"]')?.addEventListener("click", async () => {
     const said = liveText(store.getState().dictation).full;

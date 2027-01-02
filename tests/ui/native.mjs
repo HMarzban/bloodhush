@@ -955,6 +955,47 @@ const wanted = (part) => !process.argv[2] || process.argv.slice(2).includes(part
 const byName = (name) => WHO.find((w) => w[0] === name);
 const permission = ["windows with a question", "windows", { platform: "windows", keyMode: "raw", permissions: { ...none, microphone: "denied" } }];
 const hold = byName("linux hold");
+/** Without a key Dictate says so and leads to one; the key for Switch Profile says which profile is on. */
+async function way() {
+  const a = await app("no key", "linux", { platform: "linux_wayland", keyMode: "desktop_setup" });
+  const page = await a.open();
+  const notice = page.locator("[data-no-key-notice]");
+  check("no key: Dictate says that there is none and offers it", /No key yet/.test(await notice.innerText()) && await notice.locator('[data-action="setup-key"]').count() === 1, await text(page));
+  await notice.locator('[data-action="setup-key"]').click();
+  check("no key: the button asks the desktop for it", a.called("shortcut.setupKey").length + a.called("shortcut.setup_key").length + a.called("shortcut.requestKey").length === 1, JSON.stringify(a.calls.slice(-2)));
+  await page.tell("shortcut.key_mode_changed", { keyMode: "desktop_hold", keyLabel: "Ctrl+Alt+Space", globalShortcuts: true });
+  await page.waitForTimeout(60);
+  check("no key: the notice goes when there is one", await notice.count() === 0);
+
+  const select = page.locator("#capture-profile-select");
+  check("profile: the one that the app in front chose is called automatic", /^Automatic · /.test(await select.locator("option:checked").innerText()), await select.locator("option:checked").innerText());
+  await page.tell("context.active_app_changed", { appId: "x", appName: "X", matchedProfileId: "chat", effectiveProfileId: "chat", pinnedProfileId: "chat" });
+  await page.waitForTimeout(60);
+  check("profile: one chosen by hand stays chosen, also when the app in front would choose the same", await select.inputValue() === "chat");
+  await select.selectOption("");
+  check("profile: Automatic can be had back", a.called("profile.pin").at(-1).params.profileId === "" && await select.inputValue() === "");
+
+  for (const preset of ["glass-pill", "caption-bar", "notch-island", "kinetic-orb", "studio-dock"]) {
+    a.state.ui.preset = preset;
+    const hud = await a.open("/hud.html", { width: 520, height: 320 });
+    await hud.tell("dictation.final", { sessionId: "s", transcript: spoken });
+    await hud.tell("dictation.state", { phase: "committed", sessionId: null, elapsedMs: 0 });
+    await hud.tell("context.active_app_changed", { appId: "x", appName: "X", matchedProfileId: "code", effectiveProfileId: "chat", pinnedProfileId: "chat" });
+    await hud.tell("profile.switched", { profileId: "chat", automatic: false });
+    await hud.waitForTimeout(100);
+    const said = await hud.locator("[data-profile-notice]").innerText();
+    const box = await hud.locator("[data-profile-notice]").boundingBox();
+    check(`profile: the ${preset} display says which one is on, and not the text before`, said.trim() === "Profile: Chat" && box.width > 60 && !/harbor|Pasted|Copied/.test(await text(hud)), await text(hud));
+    if (process.env.SHOTS) await hud.screenshot({ path: `${process.env.SHOTS}/profile-${preset}.png` });
+    await hud.tell("profile.switched", { profileId: "code", automatic: true });
+    await hud.waitForTimeout(60);
+    check(`profile: the ${preset} display names the automatic one`, (await hud.locator("[data-profile-notice]").innerText()).trim() === "Profile: Automatic · Code");
+    await hud.close();
+  }
+  check("no key and profile: no error in the page", a.problems.length === 0, a.problems.join(" | "));
+  a.kill();
+}
+
 const parts = {
   words: () => WHO.map(words),
   rest: () => [rest()],
@@ -962,6 +1003,7 @@ const parts = {
   faults: () => [faults()],
   kept: () => [kept(), keyTest()],
   keys: () => [recording(), news()],
+  way: () => [way()],
   layout: () => [
     layout(hold, ["light", "dark"]), layout(hold, ["oled", "blood"]), layout(hold, ["cyberpunk"]),
     layout(permission, ["light", "cyberpunk"]), layout(byName("linux setup"), ["dark"]), layout(byName("linux none"), ["blood"]),

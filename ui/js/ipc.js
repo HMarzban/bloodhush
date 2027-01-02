@@ -279,10 +279,18 @@ export function dispatchNotification(method, params) {
         // activeProfileId tracks the foreground-matched profile; a differing effective id means a manual/utterance pin
         const matched = params.matchedProfileId || params.effectiveProfileId;
         if (matched) s.dictation.activeProfileId = matched;
-        if (params.effectiveProfileId) {
+        if ("pinnedProfileId" in params) {
+          s.dictation.pinnedProfileId = params.pinnedProfileId || null;
+        } else if (params.effectiveProfileId) {
           s.dictation.pinnedProfileId = params.effectiveProfileId !== matched ? params.effectiveProfileId : null;
         }
       });
+      break;
+
+    case "profile.switched":
+      store.tellProfile(params);
+      // That style has no display that could say it
+      if (store.getState().ui.preset === "stealth" && !document.body.classList.contains("hud-window")) store.pushToast(store.getState().profileNotice.text);
       break;
 
     case "shortcut.key_mode_changed":

@@ -7,7 +7,7 @@
 import { BRAND } from "./brand.js";
 import { icon } from "./icons.js";
 import { SpectrumRenderer } from "./spectrum.js";
-import { store, formatTimer, getActiveProfile, resolveCustomHudAccent, CUSTOM_BASE_TO_PRESET, trayName, holdWhilePressed } from "./store.js";
+import { store, formatTimer, getActiveProfile, profileLabel, resolveCustomHudAccent, CUSTOM_BASE_TO_PRESET, trayName, holdWhilePressed } from "./store.js";
 import { rpc, mutate, dismissClipboardNotice, isNotSaved, OFFLINE_MESSAGE } from "./ipc.js";
 import { renderLanguagePanel, wireLanguagePickers, escapeHtml, liveText, setDictationLanguage } from "./asr-controls.js";
 import { startKeyLabel } from "./shortcuts.js";
@@ -222,7 +222,10 @@ export function mountHud(container, { isPreview = false } = {}) {
     const effectiveTheme = store.resolveEffectiveTheme();
     const profile = getActiveProfile(state);
     const offline = !isPreview && state.connectionMode === "offline";
+    const profileNotice = isPreview ? null : state.profileNotice;
     const phase = offline ? "error"
+      // The display came up to say which profile is on, not to show the text before once more
+      : profileNotice && dictation.phase === "committed" ? "idle"
       : isPreview && PREVIEW_SAMPLE_PHASES.has(dictation.phase) ? "listening_speech" : dictation.phase;
     // The Style preview shows the design, never the real session's error or clipboard notice
     const visibleError = isPreview ? null : offline ? OFFLINE_MESSAGE : dictation.lastError;
@@ -233,7 +236,7 @@ export function mountHud(container, { isPreview = false } = {}) {
       : `Language: ${langCode}`;
 
     // Two-pass TinyASR streaming display: crisp beam-refined openText + volatile tailText
-    const live = liveText(dictation);
+    const live = profileNotice && !isListeningPhase(dictation.phase) ? { full: "", body: "", tail: "" } : liveText(dictation);
     // Once a dictation has ended it is the sample again: its last words would look like a recording that goes on
     const isSample = isPreview && (PREVIEW_SAMPLE_PHASES.has(dictation.phase) || (!live.full && isListeningPhase(phase)));
     const openText = isSample ? "This is how your words" : live.body;
@@ -312,12 +315,12 @@ export function mountHud(container, { isPreview = false } = {}) {
       preset, phase, isNotch ? notchState : "", effectiveTheme,
       profile.id, profile.name, profile.badgeLabel, profile.icon,
       showPreview, notchDrawerOpen,
-      profileMenuOpen, profileMenuOpen ? profiles.map((p) => `${p.id}:${p.name}:${p.icon}`).join("|") : "",
+      profileMenuOpen, profileMenuOpen ? [dictation.activeProfileId, dictation.pinnedProfileId, ...profiles.map((p) => `${p.id}:${p.name}:${p.icon}`)].join("|") : "",
       langUi.langOpen, langMenuOpen ? (dictation.activeLangSetting || "auto") : "", langUi.langQuery,
       langMenuOpen ? state.languageOptions.length : "",
       orbExpanded, isCustom, customStyleAttr, customAttrs, customWaveform, mods,
       Boolean(ui.earconsEnabled), shortcutLabel,
-      visibleError ? resolveHudError(visibleError) : "", visibleNotice || "",
+      visibleError ? resolveHudError(visibleError) : "", visibleNotice || "", profileNotice?.text || "",
       uiDir,
       Boolean(mods.eou && typeof eouProb === "number" && (!isNotch || notchState === "listening")),
       Boolean(isNotch && notchState === "committed" && hasText), clipboardOnly, notCopied, notSaved, isSecureInputNotice,
@@ -350,7 +353,7 @@ export function mountHud(container, { isPreview = false } = {}) {
     const isAccessibilityNotice = Boolean(visibleNotice && /accessibility|settings/i.test(visibleNotice));
     const geometry = {
       preset,
-      resting: isNotch && notchState === "dormant" && !visibleError && !visibleNotice,
+      resting: isNotch && notchState === "dormant" && !visibleError && !visibleNotice && !profileNotice,
       interactive: phase !== "idle" || preset === "studio-dock" || preset === "kinetic-orb" || isNotch || profileMenuOpen || Boolean(langUi.langOpen) || Boolean(visibleError) || Boolean(visibleNotice),
     };
 
@@ -385,14 +388,16 @@ export function mountHud(container, { isPreview = false } = {}) {
           notchState, notchAnim, notchDrawerOpen, notchDrawerAnim, clipboardOnly, notSaved, notchCommittedLabel,
           micConnecting, lastError: visibleError,
         })}
-        ${profileMenuOpen ? renderProfilePopover(profiles, profile.id) : ""}
+        ${profileMenuOpen ? renderProfilePopover(state) : ""}
         ${langMenuOpen ? `<div class="hud-surface hud-lang-popover">${renderLanguagePanel(state, {
           scope: "hud", query: langUi.langQuery, value: dictation.activeLangSetting || "auto",
           // The display of Linux and Windows never takes the keyboard: letters would go into the document behind it
           search: state.platform === "macos",
         })}</div>` : ""}
         ${!isNotch && visibleError ? renderHudErrorBanner(visibleError) : ""}
-        ${visibleNotice && !notchAbsorbsNotice && !(isNotch && popoverOpen) ? `
+        ${profileNotice && !popoverOpen ? `
+          <div class="hud-notice-banner" role="status" aria-live="polite" data-profile-notice>${icon(profileNotice.icon, { size: 14 })}<span class="ui-prose">${escapeHtml(profileNotice.text)}</span></div>
+        ` : visibleNotice && !notchAbsorbsNotice && !(isNotch && popoverOpen) ? `
           <div class="hud-notice-banner" role="status" aria-live="polite">
             ${icon("clipboard", { size: 14 })}
             <span class="ui-prose">${escapeHtml(visibleNotice)}</span>
@@ -444,7 +449,7 @@ export function mountHud(container, { isPreview = false } = {}) {
       btn.addEventListener("click", () => {
         profileMenuOpen = false;
         mutate("profile.pin", { profileId: btn.dataset.hudProfile, scope: "manual" }, {
-          optimistic: (s) => { s.dictation.pinnedProfileId = btn.dataset.hudProfile; },
+          optimistic: (s) => { s.dictation.pinnedProfileId = btn.dataset.hudProfile || null; },
         });
       });
     });
@@ -984,11 +989,16 @@ function renderHudErrorBanner(lastError) {
   `;
 }
 
-function renderProfilePopover(profiles, activeId) {
+function renderProfilePopover(state) {
+  const { dictation, profiles } = state;
+  const all = [
+    { id: "", icon: "sparkles", name: `Automatic · ${profileLabel(state, dictation.activeProfileId || getActiveProfile(state).id)}` },
+    ...profiles.map((p) => ({ ...p, name: profileLabel(state, p.id) })),
+  ];
   return `
     <div class="hud-surface hud-profile-popover" role="listbox" aria-label="Switch Context Profile">
-      ${profiles.map((p) => `
-        <button type="button" class="hud-profile-option" role="option" aria-selected="${p.id === activeId}" data-hud-profile="${escapeHtml(p.id)}">
+      ${all.map((p) => `
+        <button type="button" class="hud-profile-option" role="option" aria-selected="${p.id === (dictation.pinnedProfileId || "")}" data-hud-profile="${escapeHtml(p.id)}">
           ${icon(p.icon, { size: 13 })}
           <span>${escapeHtml(p.name)}</span>
         </button>
