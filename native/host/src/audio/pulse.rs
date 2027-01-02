@@ -452,8 +452,8 @@ mod tests {
         (module, player)
     }
 
-    /// Which tone the next 0.3 s have, 500 or 1500, by counting how often the wave crosses zero. 0 when nothing came. To the nearest
-    /// 500: a sound server on a busy computer stutters, and each crack adds a few crossings.
+    /// The tone of the next 0.3 s of sound, by counting how often the wave crosses zero. 0 when nothing came. Only to the
+    /// next 500: it says which microphone it is, and a busy computer leaves gaps that count as a few more crossings.
     fn heard(a: &AudioCapture) -> i32 {
         a.ring.clear();
         sleep(Duration::from_millis(300));
@@ -565,11 +565,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bloodhush-sound-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
-        // wireplumber asks for pipewire once and ends when nobody answers. What plays into the default speaker moves along when the
-        // default changes, also when the computer's own card turns up: so the default is a speaker that no tone plays into
-        let script = "within() { for i in $(seq 100); do \"$@\" && break; sleep 0.1; done; }; \
-            pipewire & within test -S \"$XDG_RUNTIME_DIR/pipewire-0\"; wireplumber & pipewire-pulse & within pactl info; \
-            pactl load-module module-null-sink sink_name=room_empty; within pactl set-default-sink room_empty; \
+        // What plays into the default speaker moves along when the default changes, also when the computer's own card turns up:
+        // so the default is a speaker that no tone plays into
+        let script = "pipewire & for i in $(seq 500); do [ -S \"$XDG_RUNTIME_DIR/pipewire-0\" ] && break; sleep 0.02; done; \
+            wireplumber & pipewire-pulse & for i in $(seq 100); do pactl info >/dev/null && break; sleep 0.1; done; \
+            pactl load-module module-null-sink sink_name=room_empty; for i in $(seq 100); do pactl set-default-sink room_empty && break; sleep 0.1; done; \
             \"$0\" --exact audio::pulse::tests::two_microphones_as_child --nocapture >&3 2>&3; rc=$?; pkill -P $$; exit $rc";
         let out = Command::new("dbus-run-session")
             .args(["--", "bash", "-c", &format!("exec 3>&1 >/dev/null 2>/dev/null; {script}")])

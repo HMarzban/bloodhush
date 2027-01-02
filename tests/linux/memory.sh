@@ -30,10 +30,9 @@ openbox > /dev/null & helpers+=($!)
 # A window that asks to be shown while openbox is still starting is never shown: wait until it answers for one
 xev -name probe > /dev/null & probe=$!
 within 10 eval 'xprop -name probe WM_STATE | grep -q Normal'; kill "$probe"
-for s in pipewire wireplumber pipewire-pulse; do
-  "$s" > /dev/null & helpers+=($!)
-  [ "$s" != pipewire ] || within 10 test -S "$XDG_RUNTIME_DIR/pipewire-0" # wireplumber asks once and ends when nobody answers
-done
+pipewire > /dev/null & helpers+=($!)
+within 10 test -S "$XDG_RUNTIME_DIR/pipewire-0" # wireplumber ends when it is there first
+for s in wireplumber pipewire-pulse; do "$s" > /dev/null & helpers+=($!); done
 within 10 pactl info > "$dir/sound"
 pactl load-module module-null-sink sink_name=voice > /dev/null
 within 5 pactl load-module module-remap-source master=voice.monitor source_name=mic > "$dir/sound"

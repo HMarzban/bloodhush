@@ -60,7 +60,7 @@ if command -v pipewire-pulse > /dev/null; then servers=(pipewire wireplumber pip
 else servers=("pulseaudio -n --daemonize=no --exit-idle-time=-1 -L module-native-protocol-unix"); fi # Ubuntu 22.04
 for s in "${servers[@]}"; do
   $s > "$dir/${s%% *}.log" 2>&1 & helpers+=($!)
-  [ "$s" != pipewire ] || within 10 test -S "$XDG_RUNTIME_DIR/pipewire-0" # wireplumber asks once and ends when nobody answers
+  [ "$s" != pipewire ] || within 10 test -S "$XDG_RUNTIME_DIR/pipewire-0" # wireplumber ends when it is there first
 done
 within 10 pactl info > /dev/null 2>&1 || { echo "no sound system"; cat "$dir"/{pipewire,pulseaudio}*.log; exit 1; }
 pactl load-module module-null-sink sink_name=voice > /dev/null
