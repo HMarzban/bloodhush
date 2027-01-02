@@ -139,11 +139,7 @@ pub fn atomic_write_text(dest_path: str, content: str) needs { std.sys.Fs } fail
     }
     let tmp_path = "${dest_path}.tmp"
     std.sys.Fs.write(tmp_path, std.bytes.of_str(content)) catch {
-        e => {
-            // The part that a full disk took holds texts, and room that somebody needs now
-            std.sys.Fs.remove(tmp_path) catch { _ => fail map_io_err(tmp_path, e) }
-            fail map_io_err(tmp_path, e)
-        }
+        e => fail map_io_err(tmp_path, e)
     }
     std.sys.Fs.rename(tmp_path, dest_path) catch {
         e => fail map_io_err(dest_path, e)
@@ -399,6 +395,8 @@ pub fn save_history_fs(
 /// Takes a record out of `history.ndjson` without a byte of new room: its line becomes spaces, which the reader skips and
 /// the next whole writing drops. The line is marked first and overwritten after that. So when the power fails in between,
 /// the next start knows what was to go, and no other line was touched. Without an `id` it finishes what was left.
+/// Where a file shares its blocks with a snapshot, writing over them needs room after all. So the same bytes are written
+/// first: when that fails, nothing has changed.
 priv fn erase_record_fs(data_dir: str, id: Option<str>) needs { std.sys.Fs } fails { StoreError } {
     let path = core_protocol.join_path(data_dir, HISTORY_FILENAME)
     let raw = std.sys.Fs.read(path) catch { e => fail map_io_err(path, e) }
@@ -413,6 +411,8 @@ priv fn erase_record_fs(data_dir: str, id: Option<str>) needs { std.sys.Fs } fai
     try {
         let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadWrite)?
         defer std.sys.Fs.close_quiet(move fd)
+        for (from, to) in lines { write_over(fd, from, raw.slice(from, to))? }
+        std.sys.Fs.sync(fd, std.os.SyncMode.Ordered)?
         for (from, _) in lines { write_over(fd, from, [ERASED])? }
         std.sys.Fs.sync(fd, std.os.SyncMode.Ordered)?
         for (from, to) in lines { write_over(fd, from + 1u64, Vec.filled<u8>(to - from - 1u64, 32u8))? }
