@@ -1038,7 +1038,7 @@ pub layer DesktopHost.Live: lede_core.DesktopHost, LiveShimCtrl needs { HostRaw,
         }
     }
 
-    fn https_download_poll(job_id: str) -> lede_core.DownloadPollState fails { lede_core.HostError } {
+    fn https_download_poll(job_id: str, take: bool) -> lede_core.DownloadPollState fails { lede_core.HostError } {
         let .Some(ctx) = state.with_mutex { mut st => st.ctx } else {
             fail lede_core.HostError.DownloadFailed { reason: "host not initialized" }
         }
@@ -1059,7 +1059,7 @@ pub layer DesktopHost.Live: lede_core.DesktopHost, LiveShimCtrl needs { HostRaw,
         let names = Vec.filled<u8>(1024u64, 0u8)
         let n = HostRaw.shim_download_servers(ctx, meta.native_job_id, mut names)
         let servers = if n > 0i32 { std.text.split(cbuf_to_str(names.view_of(), n.to_u64()), ",") } else { [] }
-        let is_done = st_c.state == LEDE_DL_DONE
+        let is_done = take && st_c.state == LEDE_DL_DONE
         let is_failed = st_c.state == LEDE_DL_FAILED || st_c.state == LEDE_DL_CANCELLED
         let bytes: Vec<u8> = if is_done {
             let b = std.sys.Fs.read(meta.dest_path) catch {

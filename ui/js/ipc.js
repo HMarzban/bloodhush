@@ -383,7 +383,8 @@ export function dispatchNotification(method, params) {
         recalcModelUsage(s);
       });
       if (failedLabel) store.pushToast(`${failedLabel}: ${params.error || DOWNLOAD_FAILED}`, "error");
-      if (newlyInstalledLabel) {
+      // The guide shows it itself, and a message would lie on its button
+      if (newlyInstalledLabel && !store.state.showOnboarding) {
         store.pushToast(`${newlyInstalledLabel} is ready. It works without the internet.`, "success");
       }
       break;

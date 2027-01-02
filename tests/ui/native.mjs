@@ -842,7 +842,7 @@ async function recording() {
     check(`${name}: a function key is saved, once`, saves().join() === "F8" && /Clean/.test(await says()), `${saves()} ${await says()}`);
     // Modifiers alone: taken when all are up
     const shown = async () => (await capture.locator("kbd").allInnerTexts()).join("+");
-    for (const [action, mode, label] of [["ui.cycle_preset", "chord", "Press"], ["dictate.primary", "hybrid", "Tap or Hold"]]) {
+    for (const [action, mode, label] of [["ui.cycle_preset", "chord", ""], ["dictate.primary", "hybrid", "Tap or Hold"]]) {
       const keys = action === "dictate.primary" ? ["AltLeft", "ControlLeft"] : ["ControlLeft", "MetaLeft"];
       await page.locator(`[data-select-action="${action}"]`).click();
       await capture.click();
@@ -853,7 +853,7 @@ async function recording() {
       await page.waitForTimeout(300);
       const last = a.called("shortcut.save").at(-1).params;
       check(`${name}: ${keys.join("+")} is saved for ${action} when both are up, and named right`, last.actionId === action && last.keys.join("+") === keys.join("+") && last.mode === mode
-        && await capture.getAttribute("aria-pressed") === "false" && await page.locator('[data-role="mode-select"] option:checked').innerText() === label, JSON.stringify(last));
+        && await capture.getAttribute("aria-pressed") === "false" && (await page.locator('[data-role="mode-select"] option:checked').allInnerTexts()).join() === label, JSON.stringify(last));
     }
     // What was refused does not stay in the field
     await page.locator('[data-select-action="ui.cycle_preset"]').click();

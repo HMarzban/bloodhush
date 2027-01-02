@@ -735,6 +735,15 @@ priv fn is_pack_pinned(ctrl: LedeController, pack_id: str) -> bool {
     false
 }
 
+/// Language detection may have been fetched on the command line while the app runs.
+priv fn find_lid(mut ctrl: LedeController) needs { std.sys.Fs } {
+    if ctrl.lid_ready || !ctrl.store.settings.asr.enable_tinylid { return }
+    if ctrl.models.core.tiny_lid is core_protocol.ModelStatus.Installed { return }
+    if std.sys.Fs.exists(model_path_of(ctrl.store.data_dir, "tinylid")) ?? false {
+        ctrl.models.core.tiny_lid = core_protocol.ModelStatus.Installed
+    }
+}
+
 /// Load TinyLID (+ Silero VAD speech gate) when enabled and installed.
 priv fn try_load_lid(mut ctrl: LedeController) needs { AsrEngine } {
     let cfg = ctrl.store.settings.asr.clone()
@@ -1895,7 +1904,10 @@ priv fn start_dictation_internal(
     ctrl.dictation_start_app_id = ctrl.last_app_id.clone()
     let cap_state = DesktopHost.audio_capture_state()
     set_mic_connecting(mut ctrl, cap_state == AUDIO_STATE_CONNECTING)
-    if lang_setting == "auto" { try_load_lid(mut ctrl) }
+    if lang_setting == "auto" {
+        find_lid(mut ctrl)
+        try_load_lid(mut ctrl)
+    }
     ctrl.last_lid_attempt_ms = 0u64
     let auto_lid = lang_setting == "auto" && ctrl.store.settings.asr.enable_tinylid && ctrl.lid_ready
     if auto_lid {
@@ -2275,7 +2287,8 @@ priv fn finalize_dictation_commit(
         parts: payload.parts.clone()
         receipt: .Some(receipt.clone())
     }
-    // A dictation without a word is not an entry of History
+    // A dictation without a word is not an entry of History, and a line break alone is none either
+    let silent = payload.cleaned.trim() == ""
     let saved = silent || try {
         ctrl.store.append_transcript(move rec)?
         ctrl.next_transcript_seq += 1u64
@@ -3291,7 +3304,8 @@ priv fn dispatch_rpc(
                 return core_protocol.RpcResponse.err(move id, core_protocol.RPC_INVALID_PARAMS, "actionId required")
             }
             let keys = j_str_vec(params, "keys") ?? []
-            let mode = parse_trigger_mode(j_str(params, "mode") ?? "chord")
+            // Hold and double tap are ways to speak. Every other action happens once, when its keys go down
+            let mode = if action_id == "dictate.primary" { parse_trigger_mode(j_str(params, "mode") ?? "chord") } else { core_protocol.TriggerMode.Chord }
             let label = j_str(params, "displayLabel") ?? std.text.join(keys, " + ")
             let hold_ms = (j_u64(params, "holdThresholdMs") ?? core_shortcuts.DEFAULT_HOLD_THRESHOLD_MS.to_u64()).to_u32()
             let dt_ms = (j_u64(params, "doubleTapWindowMs") ?? core_shortcuts.DEFAULT_DOUBLE_TAP_WINDOW_MS.to_u64()).to_u32()
@@ -4003,7 +4017,7 @@ pub fn LedeController.tick(
     tick_pending_rewrite(mut ctrl, now_ms)
     tick_waiting_pastes(mut ctrl, now_ms)
     tick_audio_and_asr(mut ctrl, now_ms)
-    if !ctrl.dictating { tick_downloads(mut ctrl, now_ms) }
+    tick_downloads(mut ctrl, now_ms)
     tick_file_jobs(mut ctrl, now_ms)
 }
 
@@ -4367,6 +4381,8 @@ priv fn tick_audio_and_asr(
     if !ctrl.dictating {
         return
     }
+    // While macOS asks whether the app may use the microphone, nobody is recorded yet
+    if ctrl.permissions.microphone is core_protocol.PermissionState.NotDetermined { ctrl.session_start_ms = now_ms }
     let elapsed = if now_ms >= ctrl.session_start_ms { now_ms - ctrl.session_start_ms } else { 0u64 }
     ctrl.dictation.elapsed_ms = elapsed
 
@@ -4543,7 +4559,8 @@ priv fn tick_downloads(mut ctrl: LedeController, now_ms: u64) needs { std.sys.Fs
 
     for dl in dls {
         let item = dl.clone()
-        let poll = DesktopHost.https_download_poll(item.job_id) catch {
+        // To check and unpack a file takes a moment in which nobody would be heard: it waits for the end of a dictation
+        let poll = DesktopHost.https_download_poll(item.job_id, !ctrl.dictating) catch {
             e => {
                 fail_download(mut ctrl, item, "DOWNLOAD_FAILED", host_error_text(e), 0u64)
                 note_download(ctrl, item.pack_id, "failed", 0u64, [], now_ms)

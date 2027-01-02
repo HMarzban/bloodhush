@@ -803,6 +803,8 @@ pub fn check_binding(
     }
     let free: Vec<core_protocol.SuggestedBinding> = []
     for s in report.suggested_alternatives {
+        // One key that is held, tapped or tapped twice is for speaking only
+        if action_id != "" && action_id != "dictate.primary" && s.keys.len() == 1u64 { continue }
         if action_with(bindings, action_id, s.keys.view_of()) is .None { free.push(s.clone()) }
     }
     report.suggested_alternatives = free

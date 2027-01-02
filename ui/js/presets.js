@@ -7,7 +7,7 @@
 import { BRAND } from "./brand.js";
 import { icon } from "./icons.js";
 import { SpectrumRenderer } from "./spectrum.js";
-import { store, formatTimer, getActiveProfile, profileLabel, resolveCustomHudAccent, CUSTOM_BASE_TO_PRESET, trayName, holdWhilePressed } from "./store.js";
+import { store, formatTimer, getActiveProfile, profileLabel, resolveCustomHudAccent, CUSTOM_BASE_TO_PRESET, trayName, holdWhilePressed, desktopHasKey } from "./store.js";
 import { rpc, mutate, dismissClipboardNotice, isNotSaved, OFFLINE_MESSAGE } from "./ipc.js";
 import { renderLanguagePanel, wireLanguagePickers, escapeHtml, liveParts, liveText, setDictationLanguage, shownLangs } from "./asr-controls.js";
 import { langMark, langNames, languageNews, missingLang, nameOfLang, oneLine, partsHtml } from "./language-parts.js";
@@ -41,6 +41,8 @@ export function mountHud(container, { isPreview = false } = {}) {
   let notchTrayExpanded = true;
   let prevNotchState = null;
   let toldMenuOpen = false;
+  let wasListening = false;
+  let menuAwayTimer = 0;
   let notchDoneAt = 0;
   let notchFoldTimer = 0;
   let foldedTimer = 0;
@@ -285,6 +287,14 @@ export function mountHud(container, { isPreview = false } = {}) {
       profileMenuOpen = false;
       langUi.langOpen = null;
     }
+    // The dictation a menu was opened for is over, and the menu would cover its text
+    const listening = isListeningPhase(phase);
+    if (!isPreview && wasListening && !listening) {
+      profileMenuOpen = false;
+      langUi.langOpen = null;
+      langUi.langQuery = "";
+    }
+    wasListening = listening;
     const langMenuOpen = !isPreview && langUi.langOpen === "hud";
     const popoverOpen = profileMenuOpen || langMenuOpen;
     if (!isPreview && popoverOpen !== toldMenuOpen) {
@@ -626,6 +636,14 @@ export function mountHud(container, { isPreview = false } = {}) {
       }
     }
   }
+  /* Where the desktop hears the keys, Esc never gets here, and neither does a click beside the display. So a menu also
+     closes when the pointer has left the display for a while. */
+  function onPointerAway(ev) {
+    clearTimeout(menuAwayTimer);
+    if (ev.type !== "pointerleave" || !(profileMenuOpen || langUi.langOpen) || !desktopHasKey(store.getState())) return;
+    menuAwayTimer = setTimeout(closeMenus, 3000);
+  }
+  if (!isPreview) for (const type of ["pointerenter", "pointerleave"]) document.documentElement.addEventListener(type, onPointerAway);
   document.addEventListener("pointerdown", onOutsidePointerDown, true);
   document.addEventListener("keydown", onEscapeKey);
   if (!isPreview) window.addEventListener("bloodhush-close-menu", closeMenus);
@@ -674,6 +692,8 @@ export function mountHud(container, { isPreview = false } = {}) {
     clearTimeout(notchFoldTimer);
     clearTimeout(foldedTimer);
     clearTimeout(restTimer);
+    clearTimeout(menuAwayTimer);
+    for (const type of ["pointerenter", "pointerleave"]) document.documentElement.removeEventListener(type, onPointerAway);
     for (const type of ["pointerover", "pointermove", "pointerleave"]) document.documentElement.removeEventListener(type, onNotchPointer);
     cancelAnimationFrame(geomRaf);
     spectrum?.destroy();

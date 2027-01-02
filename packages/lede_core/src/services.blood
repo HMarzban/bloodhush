@@ -323,7 +323,8 @@ pub service DesktopHost {
     fn window_action(action: str) -> bool
     fn webview_send(json_payload: str)
     fn https_download_start(url: str, pack_id: str) -> str fails { HostError }
-    fn https_download_poll(job_id: str) -> DownloadPollState fails { HostError }
+    /// `take`: a finished file is handed over, and the job ends with it. Without it the job only says how far it is.
+    fn https_download_poll(job_id: str, take: bool) -> DownloadPollState fails { HostError }
     fn https_download_cancel(job_id: str)
     fn rewrite_text(endpoint: str, model: str, system_prompt: str, text: str) -> RewriteResult
     fn rewrite_start(endpoint: str, model: str, system_prompt: str, text: str) -> u64 fails { HostError }
@@ -1616,10 +1617,16 @@ pub layer DesktopHost.Fake: DesktopHost, FakeHostCtrl {
         }
     }
 
-    fn https_download_poll(job_id: str) -> DownloadPollState fails { HostError } {
+    fn https_download_poll(job_id: str, take: bool) -> DownloadPollState fails { HostError } {
         let got = state.with_mutex { mut st => st.active_downloads.lookup(job_id) }
         match got {
-            .Some(s) => s
+            .Some(s) => {
+                if s.done && !take {
+                    s.done = false
+                    s.gz_bytes = []
+                }
+                s
+            }
             .None => fail HostError.DownloadFailed { reason: "unknown download job $job_id" }
         }
     }

@@ -121,7 +121,7 @@ priv fn note_download(
 
 /// Stops a download that is still going on.
 priv fn cancel_download(ctrl: LedeController, dl: ActiveDownload, now_ms: u64) needs { std.sys.Fs, std.sys.Clock, DesktopHost } {
-    let last = (try DesktopHost.https_download_poll(dl.job_id)).ok() ?? DownloadPollState { job_id: "", pack_id: "" }
+    let last = (try DesktopHost.https_download_poll(dl.job_id, false)).ok() ?? DownloadPollState { job_id: "", pack_id: "" }
     DesktopHost.https_download_cancel(dl.job_id)
     note_download(ctrl, dl.pack_id, "cancelled", last.downloaded_bytes, last.servers, now_ms)
 }

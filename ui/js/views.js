@@ -22,7 +22,7 @@ import { playEarcon } from "./earcons.js";
 import { focusRecording, lengthWords, patchRecordings, placeIn, wireRecordings } from "./recordings.js";
 import { appReceiptHtml, appReceiptText, openReceipt, readAppReceipt, receiptHtml, receiptText } from "./receipt.js";
 import { mountHud } from "./presets.js";
-import { mountShortcutRecorder, renderKeycaps, renderStartKey, startKeyLabel, SHORTCUT_LABELS, SHORTCUT_MODES } from "./shortcuts.js";
+import { mountShortcutRecorder, renderKeycaps, renderStartKey, startKeyLabel, modeOf, SHORTCUT_LABELS, SHORTCUT_MODES } from "./shortcuts.js";
 import { SpectrumRenderer } from "./spectrum.js";
 
 /* ==========================================================================
@@ -2055,9 +2055,9 @@ function renderShortcutList(state, selected) {
         <button type="button" class="shortcut-row" data-select-action="${escapeHtml(sc.actionId)}" aria-pressed="${sc.actionId === selected?.actionId}" title="${escapeHtml(sc.label || sc.actionId)}">
           <span class="row">
             <span class="ui-prose">${escapeHtml(SHORTCUT_LABELS[sc.actionId] || plainName(sc.label) || sc.actionId)}</span>
-            <span class="text-xs muted ui-prose">${escapeHtml(SHORTCUT_MODES[sc.mode] || sc.mode)}</span>
+            <span class="text-xs muted ui-prose">${escapeHtml(SHORTCUT_MODES[modeOf(sc)])}</span>
           </span>
-          ${renderKeycaps(sc.keys, sc.mode, state.platform)}
+          ${renderKeycaps(sc.keys, modeOf(sc), state.platform)}
         </button>
       `).join("")}
     </div>

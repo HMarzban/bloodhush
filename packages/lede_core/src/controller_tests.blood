@@ -482,6 +482,53 @@ test "Concurrent model.download for one pack is deduplicated to the in-flight jo
     }
 }
 
+test "A download goes on during a dictation, and its file is unpacked after it" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        FakeHostCtrl.stage_download("tinypar", DownloadPollState { job_id: "dl-1", pack_id: "tinypar", done: true, downloaded_bytes: 100u64, total_bytes: 100u64, gz_bytes: [1u8] })
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"model.download\",\"params\":{\"packId\":\"tinypar\"}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        ctrl.tick(1_000u64)
+        assert ctrl.models.core.tiny_par is core_protocol.ModelStatus.Downloading
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
+        ctrl.tick(1_100u64)
+        // The one byte is no model. That it was looked at is the point
+        assert !(ctrl.models.core.tiny_par is core_protocol.ModelStatus.Downloading)
+    }
+}
+
+test "Language detection that was fetched on the command line works without a restart" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"state.getSnapshot\"}")
+        assert !(ctrl.models.core.tiny_lid is core_protocol.ModelStatus.Installed)
+        std.sys.Fs.write(model_path_of(ctrl.store.data_dir, "tinylid"), std.bytes.of_str("LID"))?
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\",\"lang\":\"auto\"}}")
+        assert ctrl.lid_ready
+    }
+}
+
+test "Only Dictate has ways to use its key; a line break alone is no entry of History" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"shortcut.save\",\"params\":{\"actionId\":\"meeting.toggle\",\"mode\":\"double_tap\",\"keys\":[\"F8\"]}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shortcut.save\",\"params\":{\"actionId\":\"dictate.primary\",\"mode\":\"double_tap\",\"keys\":[\"F7\"]}}")
+        for b in ctrl.store.settings.shortcuts {
+            if b.action_id == "meeting.toggle" { assert b.mode is core_protocol.TriggerMode.Chord }
+            if b.action_id == "dictate.primary" { assert b.mode is core_protocol.TriggerMode.DoubleTap }
+        }
+        FakeAsrCtrl.set_next_final_text("New line.")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"profile.pin\",\"params\":{\"profileId\":\"chat\"}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
+        let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
+        assert FakeHostCtrl.injected_texts() == ["\n"]
+        assert ctrl.store.history.len() == 0u64
+    }
+}
+
 test "clipboardRestoreMs (default 300) reaches inject_text; profile.upsert keeps omitted window/rewrite keys" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
         seed_starter_pack()?

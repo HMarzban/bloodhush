@@ -42,6 +42,9 @@ const fitsWhileSpeaking = (actionId, keys) => (keys.length === 1 && keys[0] === 
 /** What each way to use a key is called, in the list and in the field. */
 export const SHORTCUT_MODES = { hybrid: "Tap or Hold", hold: "Hold", toggle: "Tap", double_tap: "Double-Tap", chord: "Press" };
 
+/** Holding and tapping twice are ways to speak. Every other action happens once, when its keys go down. */
+export const modeOf = (binding) => (binding.actionId === "dictate.primary" ? binding.mode || "hybrid" : "chord");
+
 const sameKeys = (a, b) => a.length === b.length && a.every((k) => b.includes(k));
 
 const PLATFORM_GLYPHS = {
@@ -205,7 +208,8 @@ function keyInUse(keys, sig, platform) {
  */
 export function checkShortcutConflict(keys, mode = "chord", platform = "macos", { actionId = "", bindings = [] } = {}) {
   const ownerOf = (wanted) => bindings.find((b) => b.enabled !== false && b.actionId !== actionId && sameKeys(b.keys || [], wanted));
-  const offered = WHILE_SPEAKING[actionId]?.map((k) => ({ keys: [k], mode: "chord", displayLabel: formatKeyCode(k, platform) })) || safeAlternativesFor(platform);
+  const offered = WHILE_SPEAKING[actionId]?.map((k) => ({ keys: [k], mode: "chord", displayLabel: formatKeyCode(k, platform) }))
+    || safeAlternativesFor(platform).filter((a) => !actionId || actionId === "dictate.primary" || a.keys.length > 1);
   const alts = offered.filter((a) => !ownerOf(a.keys));
   if (!keys || !keys.length) {
     return { severity: "clean", reason: "No binding configured.", suggestedAlternatives: alts };
@@ -274,9 +278,10 @@ export function mountShortcutRecorder(container, binding, { platform, bindings =
   const doubleTapMs = binding.doubleTapWindowMs || 320;
   const maxTimingMs = Math.max(400, doubleTapMs + 100);
 
+  const speaks = binding.actionId === "dictate.primary"; // the one action with more than one way to use its key
   let recording = false;
   let testing = false;
-  let kept = { keys: [...(binding.keys || [])], mode: binding.mode || "hybrid" }; // what the action has
+  let kept = { keys: [...(binding.keys || [])], mode: modeOf(binding) }; // what the action has
   let draftKeys = [...kept.keys];
   let draftMode = kept.mode;
   let away = false; // another app has the keyboard
@@ -386,11 +391,11 @@ export function mountShortcutRecorder(container, binding, { platform, bindings =
             <div class="ui-prose" style="font-weight:600;font-size:var(--text-sm)">${escapeHtml(binding.label || binding.actionId)}</div>
             <div class="text-xs muted ui-prose">${binding.scope === "active" ? "Only while you speak" : "In any app"}</div>
           </div>
-          <div class="row">
+          ${speaks ? `<div class="row">
             <select class="select" data-role="mode-select" aria-label="How to use the key for ${escapeHtml(binding.label || binding.actionId)}" style="inline-size:auto;min-inline-size:172px">
               ${Object.entries(SHORTCUT_MODES).map(([id, label]) => `<option value="${id}" ${draftMode === id ? "selected" : ""}>${label}</option>`).join("")}
             </select>
-          </div>
+          </div>` : ""}
         </div>
 
         <button type="button" class="recorder-capture-btn" data-role="capture-btn" aria-pressed="${recording}">
@@ -401,7 +406,7 @@ export function mountShortcutRecorder(container, binding, { platform, bindings =
           ${renderKeycaps(draftKeys, draftMode, platform)}
         </button>
 
-        <div class="timing-bar-wrap" aria-label="How long the key is held">
+        ${speaks ? `<div class="timing-bar-wrap" aria-label="How long the key is held">
           <div class="row-between text-xs">
             <span class="muted ltr-isolate">Hold from <strong class="mono">${holdThresholdMs} ms</strong> · Double-Tap within <strong class="mono">${doubleTapMs} ms</strong></span>
             <span class="mono ltr-isolate" data-role="timing-readout" style="color:var(--color-accent-ink)">${recording ? "Waiting for a key…" : draftMode === "hybrid" ? "Tap to start and stop, or hold" : escapeHtml(SHORTCUT_MODES[draftMode] || draftMode)}</span>
@@ -411,7 +416,7 @@ export function mountShortcutRecorder(container, binding, { platform, bindings =
             <span class="timing-marker" style="inset-inline-start:${holdPct}%" title="From here on it counts as held"></span>
             <span class="timing-marker" style="inset-inline-start:${dtPct}%" title="The second tap comes before this"></span>
           </div>
-        </div>
+        </div>` : ""}
 
         <div class="conflict-box conflict-${conflict.severity}" role="status" aria-live="polite">
           <div class="row" style="align-items:flex-start;min-inline-size:0;flex:1">
@@ -472,7 +477,7 @@ export function mountShortcutRecorder(container, binding, { platform, bindings =
       if (ev.button === 1 || ev.button === 3 || ev.button === 4) {
         ev.preventDefault();
         draftKeys = [`Mouse${ev.button}`];
-        draftMode = "hold";
+        draftMode = speaks ? "hold" : "chord";
         commitDraft();
         stopRecording();
       }
@@ -491,7 +496,7 @@ export function mountShortcutRecorder(container, binding, { platform, bindings =
         if (!pick) return;
         refused = null;
         draftKeys = [...pick.keys];
-        draftMode = pick.mode;
+        draftMode = speaks ? pick.mode : "chord";
         commitDraft();
         render();
       });
@@ -502,7 +507,7 @@ export function mountShortcutRecorder(container, binding, { platform, bindings =
       if (!pick) return;
       refused = null;
       draftKeys = [...pick.keys];
-      draftMode = pick.mode;
+      draftMode = speaks ? pick.mode : "chord";
       commitDraft();
       render();
     });
@@ -605,14 +610,14 @@ export function mountShortcutRecorder(container, binding, { platform, bindings =
 
     if (ordered.length === 1 && MODIFIER_CODES.has(ordered[0])) {
       const now = Date.now();
-      if (lastModTap.code === ordered[0] && now - lastModTap.ts <= doubleTapMs + 60) {
+      if (speaks && lastModTap.code === ordered[0] && now - lastModTap.ts <= doubleTapMs + 60) {
         draftMode = "double_tap";
         lastModTap = { code: null, ts: 0 };
         commitDraft();
         stopRecording();
         return;
       }
-      draftMode = "hybrid";
+      draftMode = speaks ? "hybrid" : "chord";
       lastModTap = { code: ordered[0], ts: now };
       render();
     } else if (ordered.some((k) => !MODIFIER_CODES.has(k))) {
@@ -655,10 +660,10 @@ export function mountShortcutRecorder(container, binding, { platform, bindings =
     clearTimeout(releaseTimer);
     releaseTimer = setTimeout(() => {
       if (!recording || activeDown.size || (several && away)) return;
-      if (several) draftMode = binding.actionId === "dictate.primary" ? "hybrid" : "chord";
+      if (several) draftMode = speaks ? "hybrid" : "chord";
       commitDraft();
       stopRecording();
-    }, several ? 150 : doubleTapMs + 20);
+    }, several || !speaks ? 150 : doubleTapMs + 20);
   }
 
   function startRecording() {
