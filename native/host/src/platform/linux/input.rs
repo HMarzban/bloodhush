@@ -587,6 +587,10 @@ mod tests {
 
     const NO_BUS: &str = "BLOODHUSH_TEST_NO_BUS";
 
+    unsafe extern "C" {
+        fn dlopen(file: *const c_char, how: core::ffi::c_int) -> *mut c_void;
+    }
+
     /// Runs only as the child of the next test.
     #[test]
     fn wayland_without_a_bus_as_child() {
@@ -600,6 +604,10 @@ mod tests {
             lede_linux_front_app(app.as_mut_ptr(), name.as_mut_ptr(), title.as_mut_ptr(), 256, &mut pid)
         };
         assert_eq!(unsafe { lede_linux_desktop_keys_start(std::ptr::null_mut()) }, LEDE_OK);
+        // Loaded after the thread of the bus began, it can stop the app for ever
+        let webkit = |how| unsafe { dlopen(c"libwebkit2gtk-4.1.so.0".as_ptr(), how) };
+        let (lazy, only_if_loaded) = (1, 4);
+        assert!(!webkit(lazy | only_if_loaded).is_null() || webkit(lazy).is_null());
         for _ in 0..20 {
             assert_eq!(front(), 0);
             thread::sleep(Duration::from_millis(10));

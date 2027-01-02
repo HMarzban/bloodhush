@@ -2848,6 +2848,10 @@ void lede_linux_input_data_dir(const char *path) {
 
 /* Wayland: finds out who can tell about the key, and listens if the person said yes before. Does not wait. */
 int32_t lede_linux_desktop_keys_start(void *rust_ctx) {
+    /* All of WebKitGTK first, while there is no second thread. Inside the loader, libsoup waits for the lock of GModule; GIO, which
+       takes its modules in on the thread of the bus, has that lock and waits for the loader. The app then stood still for ever,
+       without a window: 3 of 380 cold starts, and each one with a slow disk. */
+    lede_linux_symbol("gtk_init_check");
     atomic_store(&g_bus.rust, rust_ctx);
     return bus_start() ? LEDE_OK : LEDE_ERR_UNSUPPORTED;
 }
