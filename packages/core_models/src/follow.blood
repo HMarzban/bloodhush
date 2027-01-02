@@ -53,13 +53,36 @@ pub struct LanguageQuestion {
 @derive(Eq, Show)
 pub struct HeardLanguage {
     pub voiced: u64 = 0u64
+    /// How likely each of the languages a person chose is
+    pub chances: Vec<LanguageChance> = []
     /// The likeliest of the languages a person chose
     pub lang: Option<str> = .None
     pub prob: f32 = 0.0f32
+    /// The language being written, asked about alone: what sounds like a close language counts for it too, so that the
+    /// text does not go to and fro between them
     pub current_prob: f32 = 0.0f32
     /// The likeliest of all languages
     pub any_lang: Option<str> = .None
     pub any_prob: f32 = 0.0f32
+}
+
+@derive(Eq, Show)
+pub struct LanguageChance {
+    pub lang: str
+    pub prob: f32
+}
+
+/// `probs`: how likely each of `langs` is, in their order.
+pub fn HeardLanguage.new(voiced: u64, langs: Vec<str>, probs: [f32], current_prob: f32, any_lang: str, any_prob: f32) -> HeardLanguage {
+    let heard = HeardLanguage { voiced, current_prob, any_lang: if any_lang != "" { .Some(any_lang.clone()) } else { .None }, any_prob }
+    for i in 0..std.num.min(langs.len(), probs.len) {
+        heard.chances.push(LanguageChance { lang: langs[i].clone(), prob: probs[i] })
+        if probs[i] > heard.prob {
+            heard.prob = probs[i]
+            heard.lang = .Some(langs[i].clone())
+        }
+    }
+    heard
 }
 
 /// Write everything from `at_sample` on again, in `lang`.

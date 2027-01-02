@@ -96,7 +96,8 @@ struct Hear {
     id: u64,
     from: u64,
     to: u64,
-    langs: Arc<[CString]>,
+    /// Comma-separated
+    langs: CString,
 }
 
 struct Part {
@@ -328,7 +329,7 @@ impl Shared {
     fn hear(&self, h: Hear) {
         let pcm = self.sound(h.from, h.to);
         // SAFETY: held while the recording is open.
-        let heard = self.lid.as_ref().map(|lid| unsafe { lid_hear_each(lid.0, &pcm, &h.langs) });
+        let heard = self.lid.as_ref().map(|lid| unsafe { lid_hear_each(lid.0, &pcm, 1, &h.langs, c"") });
         self.lock().heard.push_back((h.id, heard.unwrap_or_default()));
     }
 
@@ -618,8 +619,8 @@ pub unsafe extern "C" fn lede_recording_levels(r: *const LedeRecording, out: *mu
 /// `lede_recording_heard`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lede_recording_hear(r: *const LedeRecording, id: u64, from: u64, to: u64, langs: *const c_char) -> i32 {
-    let (Some(r), Some(langs)) = (r.as_ref(), cstr_to_str(langs)) else { return LEDE_ERR_INVALID_ARG };
-    let langs = langs.split(',').filter_map(|l| CString::new(l.trim()).ok()).collect();
+    let Some(r) = r.as_ref().filter(|_| !langs.is_null()) else { return LEDE_ERR_INVALID_ARG };
+    let langs = CStr::from_ptr(langs).to_owned();
     r.shared.lock().hears.push_back(Hear { id, from, to, langs });
     r.shared.wake.notify_one();
     LEDE_OK

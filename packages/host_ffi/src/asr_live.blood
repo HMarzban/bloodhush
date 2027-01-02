@@ -612,23 +612,15 @@ pub layer AsrEngine.Live: lede_core.AsrEngine needs { HostRaw } {
         let .Some(lid) = lid_opt else { return core_models.HeardLanguage {} }
         if pcm.len() == 0u64 { return core_models.HeardLanguage {} }
         provide { std.mem.Arena } {
-            let cands: Option<std.ffi.CStr> = if candidates_csv == "" { .None } else { (try std.ffi.CStr.from_str(candidates_csv)).ok() }
-            let cur: Option<std.ffi.CStr> = if current == "" { .None } else { (try std.ffi.CStr.from_str(current)).ok() }
-            let lang_buf = Vec.filled<u8>(32u64, 0u8)
+            let .Some(c_langs) = (try std.ffi.CStr.from_str(candidates_csv)).ok() else { return core_models.HeardLanguage {} }
+            let .Some(c_current) = (try std.ffi.CStr.from_str(current)).ok() else { return core_models.HeardLanguage {} }
+            let langs = candidates_csv.split(",")
+            let n = langs.len()
+            let probs = Vec.filled<f32>(n + 2u64, 0.0f32)
             let any_buf = Vec.filled<u8>(32u64, 0u8)
-            let probs = Vec.filled<f32>(3u64, 0.0f32)
-            let voiced = HostRaw.lid_hear(lid, pcm, min_voiced, cands, cur, mut lang_buf, mut any_buf, mut probs)
+            let voiced = HostRaw.lid_hear(lid, pcm, min_voiced, c_langs, c_current, mut any_buf, mut probs)
             if voiced < 0i64 { return core_models.HeardLanguage {} }
-            let lang = cbuf_to_str(lang_buf.view_of(), lang_buf.len())
-            let any = cbuf_to_str(any_buf.view_of(), any_buf.len())
-            core_models.HeardLanguage {
-                voiced: voiced.to_u64()
-                lang: if lang != "" { .Some(lang) } else { .None }
-                prob: probs[0u64]
-                current_prob: probs[1u64]
-                any_lang: if any != "" { .Some(any) } else { .None }
-                any_prob: probs[2u64]
-            }
+            core_models.HeardLanguage.new(voiced.to_u64(), langs, probs.view_of()[0u64..n], probs[n], cbuf_to_str(any_buf.view_of(), any_buf.len()), probs[n + 1u64])
         }
     }
 
