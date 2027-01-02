@@ -146,6 +146,9 @@ Builds are signed ad hoc and not notarized. Commit with a GitHub noreply address
 - Floating display: live text that widens the pill moves it sideways for a single frame now and then. Only the look.
 - Dynamic Notch: for about half a second after the pointer has crossed it, and while the pointer rests within 12 points of its sides, its window is still large and takes clicks around it.
 - Tried only in virtual Macs (15.7.7 and 27.3) with a computer voice: download, first open, permissions, dictation, update. The owner tried the last build on 2026-12-31 and was content; nothing was written down about languages or apps. The website: the owner opened it on a phone on 2027-01-01 and was content, and the same day it was gone through in Safari on a simulated iPhone 18 Pro (iOS 27.0): every section, tabs, the key, the dots, both themes, on its side. The sheet of paper was repaired on 2027-01-01 (`3994ec3`) and checked in Chromium and WebKit, not again on the simulated phone. Never tried with real microphones, Android or desktop Safari.
-- The app starts with a damaged history or settings file but does not say so. Deleting a text needs a little free space on the disk.
+- Deleting a text needs a little free space on the disk.
+- Floating display: the list of languages stays open when a dictation ends, and on Wayland Esc does not close it. On a Mac, the first timer also counts the time in which macOS asks for the microphone.
+- For actions other than the main key, a chosen way of pressing such as Double-Tap has no effect.
+- macOS 15.0 and 15.1: Escape with right Option held still writes an "I" into some apps (the system refuses to reserve the key).
 - After every update macOS drops the permissions, because the signature is ad hoc.
 - GitHub Pages has a soft limit of 100 GB a month, about 2,800 first uses of the speech model on the website.

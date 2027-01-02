@@ -27,6 +27,11 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Chan
 - A key that is refused no longer stays in the field as if it were saved.
 - Vocabulary: a term is spelled as you typed it, also when it was recognized without help.
 - The arrow keys work in the list of languages, and Ctrl+A stays in its text.
+- macOS: no wrong note about a silent microphone after you press Allow.
+- macOS: the search in the language list of the floating display takes what you type. Before, the letters went into the document behind it.
+- macOS: a file can be dropped on every page, not only on Files.
+- macOS: Escape while you hold right Option no longer writes an "I" into some apps.
+- macOS: dictating with Finder in front no longer makes a "Pasted ….textClipping" file. The text waits on the clipboard.
 
 ## [1.1.0] - 2027-01-02
 

@@ -7,6 +7,13 @@
 - The engine no longer runs the live stream to its end when the key goes up. Its words were thrown away at once.
 - `threads = 0` means the fast cores, but four at most. More gained nothing, neither for a file nor for the last step of a dictation.
 
+### Fixed
+
+- macOS: the panel of the floating display takes the keyboard while its search is open, and the app in front stays in front.
+- macOS: every page of the window accepts a dropped file.
+- macOS: Option+Escape is reserved while Option is held and the microphone is on. The listener itself still only listens.
+- macOS: no paste into Finder unless a name is being edited there.
+
 ## [1.1.0] - 2027-01-02
 
 ### Added
