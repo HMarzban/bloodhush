@@ -3,7 +3,7 @@
 window.PEERS = {
   checked: "2026-12-31",
   apps: [
-    {"id":"bloodhush","name":"Bloodhush","url":"https://github.com/HMarzban/bloodhush","version":"1.1.0"},
+    {"id":"bloodhush","name":"Bloodhush","url":"https://github.com/HMarzban/bloodhush","version":"1.1.1"},
     {"id":"wispr","name":"Wispr Flow","url":"https://wisprflow.ai/","version":"1.6.1959"},
     {"id":"superwhisper","name":"Superwhisper","url":"https://superwhisper.com/","version":"3.9.1"},
     {"id":"macwhisper","name":"MacWhisper","url":"https://www.macwhisper.com/","version":"16.5"},
@@ -12,7 +12,7 @@ window.PEERS = {
   ],
   rows: {
     download: { unit: "bytes", label: "the Mac download, Apple silicon", facts: {
-      bloodhush: {"value":2258192,"text":"2.3 MB","source":"https://github.com/HMarzban/bloodhush/releases/tag/v1.1.0","date":"2027-01-01"},
+      bloodhush: {"value":2273800,"text":"2.3 MB","source":"https://github.com/HMarzban/bloodhush/releases/tag/v1.1.1","date":"2027-01-02"},
       wispr: {"value":334989610,"text":"335 MB","source":"https://dl.wisprflow.com/wispr-flow/darwin/arm64/dmgs/Flow-v1.6.1959.dmg","date":"2026-12-31"},
       superwhisper: {"value":37745613,"text":"37.7 MB","source":"https://builds.superwhisper.com/v3.9.1/superwhisper.zip","date":"2026-12-31"},
       macwhisper: {"value":178083694,"text":"178 MB","source":"https://cdn.macwhisper.com/macwhisper/MacWhisper-1650.zip","date":"2026-12-31"},

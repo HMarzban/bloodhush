@@ -1,6 +1,6 @@
 # Changelog: ui
 
-## [Unreleased]
+## [1.1.1] - 2027-01-02
 
 ### Added
 

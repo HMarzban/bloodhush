@@ -18,7 +18,7 @@
 <meta name="twitter:card" content="summary_large_image">
 <script type="application/ld+json">
 {"@context":"https://schema.org","@graph":[
-{"@type":"SoftwareApplication","@id":"https://hmarzban.github.io/bloodhush/#app","name":"Bloodhush","url":"https://hmarzban.github.io/bloodhush/","description":"A free dictation app for Mac, Linux and Windows, written in Blood. Hold a key, speak, and the text lands at your cursor. It hears with TinyASR, the open speech model Telegram published, on your own computer. Days old, hardly tried by people yet. The Linux and Windows apps are new in 1.1.0 and were tried in virtual machines only. Not made or endorsed by Telegram, the authors of TinyASR or the Blood team.","applicationCategory":"UtilitiesApplication","applicationSubCategory":"Dictation, speech to text","operatingSystem":"macOS 15 or later, Linux (Ubuntu 22.04, Debian 12 or newer), Windows 11","processorRequirements":"Apple silicon on a Mac, x86_64 on Linux and Windows","softwareVersion":"1.1.0","datePublished":"2026-12-31","fileSize":"2.3 MB","storageRequirements":"30 to 40 MB for each language pack","downloadUrl":["https://github.com/HMarzban/bloodhush/releases/latest/download/Bloodhush-macos-arm64.dmg","https://github.com/HMarzban/bloodhush/releases/latest/download/bloodhush-linux-x86_64.deb","https://github.com/HMarzban/bloodhush/releases/latest/download/bloodhush-windows-x86_64-setup.exe"],"releaseNotes":"https://github.com/HMarzban/bloodhush/blob/main/CHANGELOG.md","image":"https://hmarzban.github.io/bloodhush/press.png","license":"https://www.apache.org/licenses/LICENSE-2.0","isAccessibleForFree":true,"offers":{"@type":"Offer","price":0,"priceCurrency":"USD"},"permissions":"Microphone. On a Mac also Input Monitoring and Accessibility","featureList":["75 languages in 38 packs","works without internet once a language is fetched","writes differently in a code editor, a terminal, a chat and a mail","no account and no telemetry"],"sameAs":"https://github.com/HMarzban/bloodhush"},
+{"@type":"SoftwareApplication","@id":"https://hmarzban.github.io/bloodhush/#app","name":"Bloodhush","url":"https://hmarzban.github.io/bloodhush/","description":"A free dictation app for Mac, Linux and Windows, written in Blood. Hold a key, speak, and the text lands at your cursor. It hears with TinyASR, the open speech model Telegram published, on your own computer. Days old, hardly tried by people yet. The Linux and Windows apps are new in 1.1.0 and were tried in virtual machines only. Not made or endorsed by Telegram, the authors of TinyASR or the Blood team.","applicationCategory":"UtilitiesApplication","applicationSubCategory":"Dictation, speech to text","operatingSystem":"macOS 15 or later, Linux (Ubuntu 22.04, Debian 12 or newer), Windows 11","processorRequirements":"Apple silicon on a Mac, x86_64 on Linux and Windows","softwareVersion":"1.1.1","datePublished":"2026-12-31","fileSize":"2.3 MB","storageRequirements":"30 to 40 MB for each language pack","downloadUrl":["https://github.com/HMarzban/bloodhush/releases/latest/download/Bloodhush-macos-arm64.dmg","https://github.com/HMarzban/bloodhush/releases/latest/download/bloodhush-linux-x86_64.deb","https://github.com/HMarzban/bloodhush/releases/latest/download/bloodhush-windows-x86_64-setup.exe"],"releaseNotes":"https://github.com/HMarzban/bloodhush/blob/main/CHANGELOG.md","image":"https://hmarzban.github.io/bloodhush/press.png","license":"https://www.apache.org/licenses/LICENSE-2.0","isAccessibleForFree":true,"offers":{"@type":"Offer","price":0,"priceCurrency":"USD"},"permissions":"Microphone. On a Mac also Input Monitoring and Accessibility","featureList":["75 languages in 38 packs","works without internet once a language is fetched","writes differently in a code editor, a terminal, a chat and a mail","no account and no telemetry"],"sameAs":"https://github.com/HMarzban/bloodhush"},
 {"@type":"SoftwareSourceCode","@id":"https://github.com/HMarzban/bloodhush#code","name":"Bloodhush source code","codeRepository":"https://github.com/HMarzban/bloodhush","programmingLanguage":[{"@type":"ComputerLanguage","name":"Blood","url":"https://blood-lang.org/"},"Rust","C","Objective-C","JavaScript"],"license":"https://www.apache.org/licenses/LICENSE-2.0","targetProduct":{"@id":"https://hmarzban.github.io/bloodhush/#app"}},
 {"@type":"WebSite","@id":"https://hmarzban.github.io/bloodhush/#site","name":"Bloodhush","url":"https://hmarzban.github.io/bloodhush/","inLanguage":"en","about":{"@id":"https://hmarzban.github.io/bloodhush/#app"}}
 ]}</script>
@@ -254,7 +254,7 @@ h3[data-still]{margin:var(--g3) 0 -10px;font:inherit;color:var(--white)}
         <p>it hears with <a class="stamp" href="https://github.com/dkaraush/tinyasr" data-layer="tinyasr">TinyASR</a>, the model Telegram published.</p>
         <p>your voice stays <span style="white-space:nowrap"><a class="stamp" href="#private">on your own computer</a>.</span></p>
       </div>
-      <p class="state"><span class="kick">days old.</span> it has passed 247 tests. <a href="#proof">see what is untested</a></p>
+      <p class="state"><span class="kick">days old.</span> it has passed 259 tests. <a href="#proof">see what is untested</a></p>
       <div class="install" data-install>
 <!-- still --><div data-still>
 <div class="slab"><span>2.3 MB<span>Apple silicon, macOS 15 or later</span></span><a class="stamp" href="https://github.com/HMarzban/bloodhush/releases/latest/download/Bloodhush-macos-arm64.dmg" aria-label="download Bloodhush for Mac">download<i></i></a></div><p class="offer-note">macOS blocks it. <a href="#steps">how to open it</a>. a language adds 30 to 40 MB.</p>
@@ -341,10 +341,10 @@ h3[data-still]{margin:var(--g3) 0 -10px;font:inherit;color:var(--white)}
 <caption>what a Mac downloads for English, Russian and Ukrainian</caption>
 <thead><tr><th scope="col">part</th><th scope="col">red is the share of the download</th><th scope="col">size</th></tr></thead>
 <tbody>
-<tr><th scope="row">the app</th><td><span class="meter" aria-hidden="true"><i style="--at:5.35%"></i></span></td><td>2.3 MB</td></tr>
+<tr><th scope="row">the app</th><td><span class="meter" aria-hidden="true"><i style="--at:5.39%"></i></span></td><td>2.3 MB</td></tr>
 <tr><th scope="row">voice detector</th><td><span class="meter" aria-hidden="true"><i style="--at:4.59%"></i></span></td><td>1.94 MB</td></tr>
-<tr><th scope="row">two extras, optional</th><td><span class="meter" aria-hidden="true"><i style="--at:10.89%"></i></span></td><td>4.59 MB</td></tr>
-<tr><th scope="row">English, Russian, Ukrainian</th><td><span class="meter" aria-hidden="true"><i style="--at:79.17%"></i></span></td><td>33.40 MB</td></tr>
+<tr><th scope="row">two extras, optional</th><td><span class="meter" aria-hidden="true"><i style="--at:10.88%"></i></span></td><td>4.59 MB</td></tr>
+<tr><th scope="row">English, Russian, Ukrainian</th><td><span class="meter" aria-hidden="true"><i style="--at:79.14%"></i></span></td><td>33.40 MB</td></tr>
 </tbody></table>
 </div><!-- /still --><div class="figures" id="figures"></div><p id="fignote"></p></div>
   </section>
@@ -403,7 +403,7 @@ Package {
     ..
 }
 
-// packages/lede_core/src/controller.blood:2062
+// packages/lede_core/src/controller.blood:2133
 priv fn finalize_dictation_commit(
     mut ctrl: LedeController,
     move payload: CommitPayload,
@@ -447,7 +447,7 @@ Package {
     ..
 }
 
-// packages/core_context/src/context.blood:823
+// packages/core_context/src/context.blood:930
 priv fn strip_trailing_single_period(text: str) -&gt; str {
     let trimmed = text.trim()
     let n = trimmed.len()
@@ -457,7 +457,7 @@ priv fn strip_trailing_single_period(text: str) -&gt; str {
     }
     trimmed
 }</code></pre>
-<p>15,694 lines of Blood. microphone, windows and download are 22,220 more in Rust, C and Objective-C.</p>
+<p>15,986 lines of Blood. microphone, windows and download are 22,670 more in Rust, C and Objective-C.</p>
 </div><!-- /still --></div>
   </section>
 
@@ -506,7 +506,7 @@ priv fn strip_trailing_single_period(text: str) -&gt; str {
     <div class="rail"><h2>tested, and not yet</h2><p>a dot is a test that passes. a ring is something nobody has tried. a crossed ring fails.</p><p>try a ring and tell us.</p><p class="links"><a class="out" href="https://github.com/HMarzban/bloodhush/issues/new">tell us</a></p></div>
     <div class="stage" id="checks">
 <!-- still --><div data-still>
-<p class="cap"><b>247 tests, all passed on a Mac.</b></p>
+<p class="cap"><b>259 tests, all passed on a Mac.</b></p>
 <h3>nobody has tried</h3>
 <ul>
 <li><b>Linux or Windows on a real computer</b> both ran in virtual ones, with a microphone made of software.</li>
@@ -548,6 +548,7 @@ priv fn strip_trailing_single_period(text: str) -&gt; str {
 <li><b>Windows: apps that run as administrator.</b> Windows lets nobody type there. the text waits on the clipboard.</li>
 <li><b>a damaged history.</b> it opens and keeps what it can read. but it does not tell you that something was damaged.</li>
 <li><b>deleting a text on a full disk.</b> it needs a little room to write the shorter list. without it the text stays.</li>
+<li><b>two languages in one dictation.</b> it listens for the language once, at the start. what comes in another one turns into nonsense.</li>
 <li><b>rare names.</b> of 17 words full of technical names, 7 came out wrong. with the names in your list first, 1.</li>
 </ul>
 </div><!-- /still --></div>
@@ -2436,7 +2437,7 @@ window.SIGN='<svg viewBox="0 0 1956 640" aria-hidden="true" focusable="false"><p
         e => fail map_io_err(dest_path, e)
     }
 }` }] },
-    { id: "core", tab: "clock", dir: "lede_core", may: ["files", "clock"], cap: "times how long your text takes to land. <b>compare it with check.</b>", says: "core declares files and the clock. this function needs both.", code: [pkg("lede_core", ".Fs, .Clock"), { file: "src/controller.blood", line: 2062, text: `priv fn finalize_dictation_commit(
+    { id: "core", tab: "clock", dir: "lede_core", may: ["files", "clock"], cap: "times how long your text takes to land. <b>compare it with check.</b>", says: "core declares files and the clock. this function needs both.", code: [pkg("lede_core", ".Fs, .Clock"), { file: "src/controller.blood", line: 2133, text: `priv fn finalize_dictation_commit(
     mut ctrl: LedeController,
     move payload: CommitPayload,
     now_ms: u64,
@@ -2460,7 +2461,7 @@ window.SIGN='<svg viewBox="0 0 1956 640" aria-hidden="true" focusable="false"><p
         fail ModelError.ModelCorrupt { expected_sha256: expected, actual_sha256: actual }
     }
 }` }] },
-    { id: "context", tab: "full stop", dir: "core_context", may: [], cap: "drops the full stop in the code editor. it needs nothing. <b>compare it with files.</b>", says: "context declares nothing. text goes in, text comes out.", code: [pkg("core_context", ""), { file: "src/context.blood", line: 823, text: `priv fn strip_trailing_single_period(text: str) -> str {
+    { id: "context", tab: "full stop", dir: "core_context", may: [], cap: "drops the full stop in the code editor. it needs nothing. <b>compare it with files.</b>", says: "context declares nothing. text goes in, text comes out.", code: [pkg("core_context", ""), { file: "src/context.blood", line: 930, text: `priv fn strip_trailing_single_period(text: str) -> str {
     let trimmed = text.trim()
     let n = trimmed.len()
     if n == 0u64 { return trimmed }
@@ -2596,7 +2597,7 @@ window.SIGN='<svg viewBox="0 0 1956 640" aria-hidden="true" focusable="false"><p
     host.innerHTML = `<div class="bar-top"><div class="tabs" aria-label="a function of the app"></div><button class="act cd-act" type="button">try the network</button></div>
 <p class="cap"></p>
 <div class="cd-pic"><svg class="cd-wire" aria-hidden="true"></svg><div class="stack pk">${stack(0)}</div><div class="cd-things">${thing("clock", "clock", ".Clock")}${thing("files", "files", ".Fs")}${thing("net", "network", '.Net<i>, declared by none</i>')}</div><div class="stack fn">${stack(1)}</div><div class="cd-plug" aria-hidden="true"><canvas></canvas></div></div>
-<div class="cd-read"><p class="white" aria-live="polite"></p><p>15,694 lines of Blood. microphone, windows and download are 22,220 more in Rust, C and <span style="white-space:nowrap">Objective-C.</span></p></div>`;
+<div class="cd-read"><p class="white" aria-live="polite"></p><p>15,986 lines of Blood. microphone, windows and download are 22,670 more in Rust, C and <span style="white-space:nowrap">Objective-C.</span></p></div>`;
     const $ = (s) => host.querySelector(s), pic = $(".cd-pic"), svg = $(".cd-wire"), read = $(".cd-read p"), cap = $(".cap"), hold = $(".cd-plug"), act = $(".act"), fig = (w) => $(`[data-what=${w}]`);
     const dot = 1 / clamp(devicePixelRatio || 1, 1, 2);
     let now = PACKS[0], open = 1, want = 1, seen = false, near = false, raf = 0, last = 0, stop = null;
@@ -2736,7 +2737,7 @@ window.SIGN='<svg viewBox="0 0 1956 640" aria-hidden="true" focusable="false"><p
 window.PEERS = {
   checked: "2026-12-31",
   apps: [
-    {"id":"bloodhush","name":"Bloodhush","url":"https://github.com/HMarzban/bloodhush","version":"1.1.0"},
+    {"id":"bloodhush","name":"Bloodhush","url":"https://github.com/HMarzban/bloodhush","version":"1.1.1"},
     {"id":"wispr","name":"Wispr Flow","url":"https://wisprflow.ai/","version":"1.6.1959"},
     {"id":"superwhisper","name":"Superwhisper","url":"https://superwhisper.com/","version":"3.9.1"},
     {"id":"macwhisper","name":"MacWhisper","url":"https://www.macwhisper.com/","version":"16.5"},
@@ -2745,7 +2746,7 @@ window.PEERS = {
   ],
   rows: {
     download: { unit: "bytes", label: "the Mac download, Apple silicon", facts: {
-      bloodhush: {"value":2258192,"text":"2.3 MB","source":"https://github.com/HMarzban/bloodhush/releases/tag/v1.1.0","date":"2027-01-01"},
+      bloodhush: {"value":2273800,"text":"2.3 MB","source":"https://github.com/HMarzban/bloodhush/releases/tag/v1.1.1","date":"2027-01-02"},
       wispr: {"value":334989610,"text":"335 MB","source":"https://dl.wisprflow.com/wispr-flow/darwin/arm64/dmgs/Flow-v1.6.1959.dmg","date":"2026-12-31"},
       superwhisper: {"value":37745613,"text":"37.7 MB","source":"https://builds.superwhisper.com/v3.9.1/superwhisper.zip","date":"2026-12-31"},
       macwhisper: {"value":178083694,"text":"178 MB","source":"https://cdn.macwhisper.com/macwhisper/MacWhisper-1650.zip","date":"2026-12-31"},
@@ -2941,7 +2942,7 @@ window.PEERS = {
    language (B Blood, R Rust, s with stand-ins, m Mac only; for the others its place in the list under the picture), the test's own name, where it stands. */
 window.Proof = (host) => {
   /* data */
-  const VERSION = "1.1.0", PARTS = ["key", "not a Mac", "locks", "typing", "window", "files", "hearing", "languages"];
+  const VERSION = "1.1.1", PARTS = ["key", "not a Mac", "locks", "typing", "window", "files", "hearing", "languages"];
   const ROWS = [
     [0,1,"your key, your profiles and your texts survive being saved and read again.","","B","KeyBinding, ConflictReport, ContextProfile, ModelPack, TranscriptRecord round-trip","packages/core_protocol/src/protocol_tests.blood#L47"],
     [0,1,"a short tap starts listening, and the next tap ends it.","","B","Hybrid Smart: short tap promotes to hands-free toggle, second tap commits","packages/core_shortcuts/src/shortcuts_tests.blood#L3"],
@@ -2953,19 +2954,23 @@ window.Proof = (host) => {
     [0,1,"all 11 actions have a key from the start, on every system, and no key has two.","","B","Every platform starts with the same 11 actions, on keys without a conflict and not used twice","packages/core_shortcuts/src/shortcuts_tests.blood#L160"],
     [0,1,"a letter you need for writing cannot become the key.","","B","A key for writing is no shortcut, alone or with Shift","packages/core_shortcuts/src/shortcuts_tests.blood#L253"],
     [0,1,"one key, one job. it says which job has it.","","B","One key belongs to one action, and the report names it","packages/core_shortcuts/src/shortcuts_tests.blood#L267"],
+    [0,1,"another key for cancel or send: the new one works, the old one stops working.","","B","Cancel and Commit & Return listen to the key that was chosen, and no longer to Esc and Enter","packages/core_shortcuts/src/shortcuts_tests.blood#L286"],
+    [0,1,"cancel and send refuse a key that would write something into your text.","","B","Cancel and Commit & Return take no key that the app in front would write, and none that Dictate ends first","packages/core_shortcuts/src/shortcuts_tests.blood#L312"],
+    [0,1,"such a key from an older version goes back to escape.","","B","a key for Cancel that would write into somebody's text goes back to Esc, and one that fits stays","packages/core_store/src/store_tests.blood#L795"],
     [0,1,"a Mac says \"61\". the app knows that this is the right option key.","","B","macOS hardware keycode and modifier flag translation","packages/host_ffi/src/host_ffi_tests.blood#L70"],
     [0,1,"pressing a modifier on a Mac counts once, not twice.","","B","macOS keycodes and single-bit FLAGS events translate to one canonical event","packages/host_ffi/src/keys_tests.blood#L7"],
     [0,1,"several modifiers pressed at once are told apart, always in the same order.","","B","FLAGS event with several changed modifier bits yields one event per bit in stable order","packages/host_ffi/src/keys_tests.blood#L38"],
     [0,1,"the whole way: key, sound, words, cleaning, pasting, history.","","Bs","Smart shortcut -> active-app Code profile -> transcribe -> cleanup -> inject -> history search & export","packages/lede_core/src/controller_tests.blood#L39"],
-    [0,1,"started with the mouse, it can still be stopped with one key.","","Bs","UI/tray dictation.start enters HandsFreeListening so Escape cancels and primary hotkey commits in one press","packages/lede_core/src/controller_tests.blood#L552"],
-    [0,1,"allow the key in system settings, and it works without a restart.","","Bs","Live permission auto-detection emits permissions.changed and re-registers hotkeys without restart","packages/lede_core/src/controller_tests.blood#L603"],
-    [0,1,"the command key asks for a rewrite once, then forgets about it.","","Bs","dictate.command hotkey triggers one-shot Local Rewrite and resets on commit or cancel","packages/lede_core/src/controller_tests.blood#L1216"],
-    [0,1,"unlock the screen, and the first press works.","","Bs","Keys that were held when the screen was locked count no more, and the first press after it works","packages/lede_core/src/controller_tests.blood#L2252"],
-    [0,1,"the key did not start it? you are told why.","","Bs","A start by key that fails shows its reason: in the display, or in the Studio when there is none","packages/lede_core/src/controller_tests.blood#L2283"],
-    [0,1,"on macOS 27.3 you may allow it in some apps only. it understands that, and stops asking.","","Bs","Choose Apps counts as a permission: the listener for the key starts and macOS is not asked again and again","packages/lede_core/src/controller_tests.blood#L2430"],
-    [0,1,"a permission that arrives while you talk does not make it miss your finger leaving the key.","","Bs","A permission that comes while the key is held does not start the listener anew before the dictation ends","packages/lede_core/src/controller_tests.blood#L2455"],
-    [0,1,"let go and press again at once: both texts arrive, in order.","","Bs","The key pressed again right after letting go: both texts arrive, in order","packages/lede_core/src/controller_tests.blood#L2578"],
-    [0,1,"the same with the whole app behind it: a wrong key is not saved.","","Bs","A key that writes, or that another action has, is not saved","packages/lede_core/src/controller_tests.blood#L2860"],
+    [0,1,"one key goes through your profiles, and the display says which one is on.","","Bs","The key for Switch Profile goes through the profiles and back to the automatic one, and the display says which","packages/lede_core/src/controller_tests.blood#L552"],
+    [0,1,"started with the mouse, it can still be stopped with one key.","","Bs","UI/tray dictation.start enters HandsFreeListening so Escape cancels and primary hotkey commits in one press","packages/lede_core/src/controller_tests.blood#L583"],
+    [0,1,"allow the key in system settings, and it works without a restart.","","Bs","Live permission auto-detection emits permissions.changed and re-registers hotkeys without restart","packages/lede_core/src/controller_tests.blood#L634"],
+    [0,1,"the command key asks for a rewrite once, then forgets about it.","","Bs","dictate.command hotkey triggers one-shot Local Rewrite and resets on commit or cancel","packages/lede_core/src/controller_tests.blood#L1247"],
+    [0,1,"unlock the screen, and the first press works.","","Bs","Keys that were held when the screen was locked count no more, and the first press after it works","packages/lede_core/src/controller_tests.blood#L2312"],
+    [0,1,"the key did not start it? you are told why.","","Bs","A start by key that fails shows its reason: in the display, or in the Studio when there is none","packages/lede_core/src/controller_tests.blood#L2343"],
+    [0,1,"on macOS 27.3 you may allow it in some apps only. it understands that, and stops asking.","","Bs","Choose Apps counts as a permission: the listener for the key starts and macOS is not asked again and again","packages/lede_core/src/controller_tests.blood#L2490"],
+    [0,1,"a permission that arrives while you talk does not make it miss your finger leaving the key.","","Bs","A permission that comes while the key is held does not start the listener anew before the dictation ends","packages/lede_core/src/controller_tests.blood#L2515"],
+    [0,1,"let go and press again at once: both texts arrive, in order.","","Bs","The key pressed again right after letting go: both texts arrive, in order","packages/lede_core/src/controller_tests.blood#L2638"],
+    [0,1,"the same with the whole app behind it: a wrong key is not saved.","","Bs","A key that writes, or that another action has, is not saved","packages/lede_core/src/controller_tests.blood#L2961"],
     [0,0,"a keyboard that is not American","on Linux we switched the layout of a virtual one. nobody has typed on a real one.","2"],
     [1,1,"it understands the folders of Windows, whichever way the slash leans.","","B","Files and folders by the rules of Windows: drives, shares, both slashes","packages/core_protocol/src/paths_tests.blood#L3"],
     [1,1,"on Linux and on a Mac, a backslash in a name is just a letter.","","B","Files and folders on macOS and Linux, where a backslash is a letter like any other","packages/core_protocol/src/paths_tests.blood#L19"],
@@ -2974,8 +2979,8 @@ window.Proof = (host) => {
     [1,1,"where the Linux desktop hands over the key, you can hold it or tap it, as on a Mac.","","B","The desktop's key: hold to talk, or tap to go on and tap to stop","packages/core_shortcuts/src/shortcuts_tests.blood#L193"],
     [1,1,"the desktop forgets to say that you let go? the next press ends the recording.","","B","An up of the desktop's key that never comes: the next press ends the recording, and holding it starts nothing","packages/core_shortcuts/src/shortcuts_tests.blood#L212"],
     [1,1,"the desktop takes the key away in the middle of a sentence, and the sentence is kept.","","B","The desktop's key keeps hold only and press only, and nothing is lost when the desktop takes it back","packages/core_shortcuts/src/shortcuts_tests.blood#L227"],
-    [1,1,"old settings get a key that works on Linux and Windows. one you chose yourself stays.","","B","Linux and Windows settings of 1.0.1 get keys that work there, and what a person chose stays","packages/core_store/src/store_tests.blood#L500"],
-    [1,1,"coming from 1.0.1 on Linux, you are told once that there is a key now.","","B","Who comes from 1.0.1 on Linux or Windows is told of the key once, and nobody else","packages/core_store/src/store_tests.blood#L520"],
+    [1,1,"old settings get a key that works on Linux and Windows. one you chose yourself stays.","","B","Linux and Windows settings of 1.0.1 get keys that work there, and what a person chose stays","packages/core_store/src/store_tests.blood#L502"],
+    [1,1,"coming from 1.0.1 on Linux, you are told once that there is a key now.","","B","Who comes from 1.0.1 on Linux or Windows is told of the key once, and nobody else","packages/core_store/src/store_tests.blood#L522"],
     [1,1,"no clear answer about the key counts as no.","","B","Who hears the key: every native code has its meaning, and a failed answer means nobody","packages/host_ffi/src/host_ffi_tests.blood#L228"],
     [1,1,"the key numbers of Windows get the right names.","","B","Win32 virtual-key codes map to canonical DOM names","packages/host_ffi/src/keys_tests.blood#L82"],
     [1,1,"the letter of a shortcut does not land in your text.","","B","chords with Ctrl, Alt or Win are held back on Windows and X11, and nothing else","packages/host_ffi/src/keys_tests.blood#L127"],
@@ -2985,11 +2990,11 @@ window.Proof = (host) => {
     [1,1,"on Windows it finds its own window, also on another drive.","","B","On Windows the pages are looked for beside the program too","packages/lede_app/src/cli_tests.blood#L135"],
     [1,1,"you can start, stop and quit it with a command.","","B","--toggle and --quit are commands for the running app","packages/lede_app/src/cli_tests.blood#L409"],
     [1,1,"no window possible? it says what to do, and does not send you to a browser.","","B","Without a window the message says what to do and names no browser","packages/lede_app/src/cli_tests.blood#L417"],
-    [1,1,"the Linux desktop asks late? the page shows it at once.","","Bs","Linux: a question the desktop has only after the start reaches the page at once, without a timer and without new keys","packages/lede_core/src/controller_tests.blood#L667"],
-    [1,1,"the page knows who hears the key, and hears it when that changes.","","Bs","The host says who hears the key, and the page is told when that changes","packages/lede_core/src/controller_tests.blood#L2508"],
-    [1,1,"the same with the whole app behind it: the key is gone, the text is there.","","Bs","The desktop's key records while it is held, and a key that is taken back ends the recording with its text","packages/lede_core/src/controller_tests.blood#L2549"],
-    [1,1,"on Linux with X11 the app hears the Super key that the page never gets.","","Bs","X11: while a shortcut is recorded the app listens itself, because the page never gets Super","packages/lede_core/src/controller_tests.blood#L2882"],
-    [1,1,"news about the key stays until you have read it.","","Bs","The page is told whose key another program has, and the news of the key until it is read","packages/lede_core/src/controller_tests.blood#L2898"],
+    [1,1,"the Linux desktop asks late? the page shows it at once.","","Bs","Linux: a question the desktop has only after the start reaches the page at once, without a timer and without new keys","packages/lede_core/src/controller_tests.blood#L698"],
+    [1,1,"the page knows who hears the key, and hears it when that changes.","","Bs","The host says who hears the key, and the page is told when that changes","packages/lede_core/src/controller_tests.blood#L2568"],
+    [1,1,"the same with the whole app behind it: the key is gone, the text is there.","","Bs","The desktop's key records while it is held, and a key that is taken back ends the recording with its text","packages/lede_core/src/controller_tests.blood#L2609"],
+    [1,1,"on Linux with X11 the app hears the Super key that the page never gets.","","Bs","X11: while a shortcut is recorded the app listens itself, because the page never gets Super","packages/lede_core/src/controller_tests.blood#L2983"],
+    [1,1,"news about the key stays until you have read it.","","Bs","The page is told whose key another program has, and the news of the key until it is read","packages/lede_core/src/controller_tests.blood#L2999"],
     [1,2,"Windows warns you, once.","the file is not signed. the steps are below.","3"],
     [1,2,"Linux and Windows: recordings.","wav only.","4"],
     [1,2,"Linux with Wayland: some terminals.","foot does not tell anybody that it is in front. the text waits on the clipboard, and Ctrl+Shift+V brings it.",""],
@@ -3008,8 +3013,8 @@ window.Proof = (host) => {
     [2,1,"it shows only its own pages, not those of the folder it was started in.","","B","The pages come from the place of the program, never from the folder it is started in","packages/lede_app/src/cli_tests.blood#L84"],
     [2,1,"the check-up reports \"fine\", \"hm\" or \"broken\" in a way a script can read.","","B","CLI --doctor parser handles plain/json/invalid flags and exit codes 0/1/2","packages/lede_app/src/cli_tests.blood#L159"],
     [2,1,"the check-up writes nothing and does not print your name.","","B","CLI --doctor is strictly zero-write, zero-PII, home-redacted, and 7-bit ASCII","packages/lede_app/src/cli_tests.blood#L232"],
-    [2,1,"text for the rewriter cannot be sent to another computer.","","Bs","W2-B1.6: loopback rewrite fence, 14-route ui.openStudio allowlist, restore clamp 50..=5000 & system.setLaunchAtLogin","packages/lede_core/src/controller_tests.blood#L1596"],
-    [2,1,"lock the screen, and the microphone goes off. your words wait in the history.","","Bs","When the screen is locked, a dictation goes to History and into no app, and a meeting goes on","packages/lede_core/src/controller_tests.blood#L2214"],
+    [2,1,"text for the rewriter cannot be sent to another computer.","","Bs","W2-B1.6: loopback rewrite fence, 14-route ui.openStudio allowlist, restore clamp 50..=5000 & system.setLaunchAtLogin","packages/lede_core/src/controller_tests.blood#L1650"],
+    [2,1,"lock the screen, and the microphone goes off. your words wait in the history.","","Bs","When the screen is locked, a dictation goes to History and into no app, and a meeting goes on","packages/lede_core/src/controller_tests.blood#L2274"],
     [2,1,"an address with invisible characters in it is refused.","","R","download_url_rejects_port_zero_and_control_bytes","native/host/src/download.rs#L427"],
     [2,1,"no network and a full disk are told apart.","","R","a_failed_download_says_why","native/host/src/download.rs#L465"],
     [2,1,"a stranger is refused, and gets to hear it.","","R","a_refusal_arrives_even_when_the_body_comes_late","native/host/src/http_bridge.rs#L1517"],
@@ -3048,23 +3053,24 @@ window.Proof = (host) => {
     [3,1,"when the text waits on the clipboard, it tells you which keys to press.","","B","Notices after dictating name the keys of this system","packages/host_ffi/src/host_ffi_tests.blood#L20"],
     [3,1,"if it may not paste, it copies, and says so.","","Bs","Clipboard-only fallback emits visible notice and never drops transcript","packages/lede_core/src/controller_tests.blood#L109"],
     [3,1,"your old clipboard comes back after the paste.","","Bs","clipboardRestoreMs (default 300) reaches inject_text; profile.upsert keeps omitted window/rewrite keys","packages/lede_core/src/controller_tests.blood#L524"],
-    [3,1,"if the rewriter does not answer, you get your own words.","","Bs","Local Rewrite enabled transforms committed cleanedText while preserving rawText, and falls back when offline","packages/lede_core/src/controller_tests.blood#L1130"],
-    [3,1,"the test button tells you whether the rewriter answers.","","Bs","rewrite.test RPC returns ok:true with reply on success and ok:false with error on failure","packages/lede_core/src/controller_tests.blood#L1182"],
-    [3,1,"change to another app while it rewrites, and nothing is typed into the wrong one.","","Bs","W2-B1.3: non-blocking PendingRewrite (Cleaning, Escape/dictation.cancel, focus-drift downgrade), SecureInput & shutdown","packages/lede_core/src/controller_tests.blood#L1436"],
-    [3,1,"the button for the last text says so when it could only copy.","","Bs","Paste Last says so when the text only went to the clipboard","packages/lede_core/src/controller_tests.blood#L1977"],
-    [3,1,"it never says \"copied\" when nothing was copied.","","Bs","A failed copy is never called copied, and the text stays in the page and in history","packages/lede_core/src/controller_tests.blood#L2330"],
-    [3,1,"no display on the screen? then the menu bar gets a sign when a text was only copied.","","Bs","In the Menu Bar style a text that was only copied puts a sign in the menu bar, and the next dictation clears it","packages/lede_core/src/controller_tests.blood#L2487"],
-    [3,1,"a text that had to wait does not land in the wrong app.","","Bs","A text that had to wait goes into no other app, and what was only copied is copied together","packages/lede_core/src/controller_tests.blood#L2624"],
-    [3,1,"talk on while the last text is being rewritten, and neither is lost.","","Bs","A new recording while the text before is still rewritten loses neither","packages/lede_core/src/controller_tests.blood#L2664"],
+    [3,1,"if the rewriter does not answer, you get your own words.","","Bs","Local Rewrite enabled transforms committed cleanedText while preserving rawText, and falls back when offline","packages/lede_core/src/controller_tests.blood#L1161"],
+    [3,1,"the test button tells you whether the rewriter answers.","","Bs","rewrite.test RPC returns ok:true with reply on success and ok:false with error on failure","packages/lede_core/src/controller_tests.blood#L1213"],
+    [3,1,"change to another app while it rewrites, and nothing is typed into the wrong one.","","Bs","W2-B1.3: non-blocking PendingRewrite (Cleaning, Escape/dictation.cancel, focus-drift downgrade), SecureInput & shutdown","packages/lede_core/src/controller_tests.blood#L1467"],
+    [3,1,"the button for the last text says so when it could only copy.","","Bs","Paste Last says so when the text only went to the clipboard","packages/lede_core/src/controller_tests.blood#L2037"],
+    [3,1,"it never says \"copied\" when nothing was copied.","","Bs","A failed copy is never called copied, and the text stays in the page and in history","packages/lede_core/src/controller_tests.blood#L2390"],
+    [3,1,"no display on the screen? then the menu bar gets a sign when a text was only copied.","","Bs","In the Menu Bar style a text that was only copied puts a sign in the menu bar, and the next dictation clears it","packages/lede_core/src/controller_tests.blood#L2547"],
+    [3,1,"a text that had to wait does not land in the wrong app.","","Bs","A text that had to wait goes into no other app, and what was only copied is copied together","packages/lede_core/src/controller_tests.blood#L2684"],
+    [3,1,"talk on while the last text is being rewritten, and neither is lost.","","Bs","A new recording while the text before is still rewritten loses neither","packages/lede_core/src/controller_tests.blood#L2724"],
     [3,1,"everywhere, here, elsewhere, nowhere: it knows the four answers a Mac can give.","","R","the_four_states_of_choose_apps","native/host/src/paste_policy.rs#L92"],
     [3,1,"it says \"granted\" only when it may paste everywhere.","","R","granted_means_every_app","native/host/src/paste_policy.rs#L101"],
     [3,1,"two dictations in a row get a space between them. Japanese gets none.","","R","a_space_only_where_two_words_would_stick_together","native/host/src/paste_policy.rs#L108"],
     [3,1,"take the permission away, and it notices. macOS has a second question whose answer is stale. it does not ask that one.","","Rm","nobody_asks_the_post_event_check","native/host/src/platform/macos.rs#L327"],
+    [3,1,"with Finder in front nothing is pasted, unless a name is being written there.","","Rm","no_key_is_pressed_in_finder_without_a_text_field","native/host/src/platform/macos.rs#L335"],
     [3,1,"the rewriter works in the background and can be cancelled.","","R","rewrite_worker_async_nonblocking_cancel_and_lossless_buf_too_small_retry","native/host/src/rewrite.rs#L806"],
     [3,1,"other scripts, emoji and quotes come back from the rewriter unharmed.","","R","rewrite_text_succeeds_with_escaped_utf8_persian_and_rejects_remote_and_errors","native/host/src/rewrite.rs#L924"],
     [3,1,"it does not paste while you are pressing a key.","","R","a_press_that_nobody_has_read_makes_the_paste_wait","native/host/src/shim.rs#L1835"],
     [3,1,"asked to type nothing, it types nothing and says why.","","R","inject_text_keep_clipboard_and_null_safe","native/host/src/shim.rs#L1861"],
-    [3,1,"it asks again which app is in front instead of remembering.","","R","active_app_gen_cache_and_force_refresh","native/host/src/shim.rs#L1965"],
+    [3,1,"it asks again which app is in front instead of remembering.","","R","active_app_gen_cache_and_force_refresh","native/host/src/shim.rs#L1966"],
     [3,0,"a real language model as the rewriter.","in the tests a few lines of code answer in its place.",""],
     [4,1,"all six displays keep their names.","","B","UiPreferences round-trips all 6 live presets and wire names","packages/core_protocol/src/protocol_tests.blood#L3"],
     [4,1,"the first picture of the app is complete.","","B","AppStateSnapshot initial platform permissions and JSON round-trip","packages/core_protocol/src/protocol_tests.blood#L37"],
@@ -3080,34 +3086,37 @@ window.Proof = (host) => {
     [4,1,"open it twice in a hurry, and the second one waits for the first.","","B","A second start waits for an app that is just starting, and not for a system without this way","packages/lede_app/src/cli_tests.blood#L605"],
     [4,1,"help lists only what works on your system.","","B","--help on the Mac names no command that does not work there","packages/lede_app/src/cli_tests.blood#L619"],
     [4,1,"settings, files, microphone: every request gets an answer, and nonsense gets an error.","","Bs","Full RPC command coverage: snapshot, capture/validate/save shortcut, file queue, permissions, mic, onboarding, errors","packages/lede_core/src/controller_tests.blood#L183"],
-    [4,1,"the buttons lead to the right page of system settings.","","Bs","permissions.openSettings forwards kind to DesktopHost and returns ok:true","packages/lede_core/src/controller_tests.blood#L698"],
-    [4,1,"the display comes when you talk and leaves when you are done.","","Bs","ui.showHud toggles native HUD and dictation auto-shows/hides (respecting stealth preset)","packages/lede_core/src/controller_tests.blood#L709"],
-    [4,1,"drag, zoom, minimise and close reach the window.","","Bs","window.action forwards drag/zoom/minimize/close to DesktopHost and rejects unknown actions","packages/lede_core/src/controller_tests.blood#L886"],
-    [4,1,"the theme you chose is still there tomorrow.","","Bs","ui.setPreferences persists blood and cyberpunk custom themes across reopen","packages/lede_core/src/controller_tests.blood#L970"],
-    [4,1,"click wildly through all six displays, and the last one wins.","","Bs","Rapid random preset switches through Stealth restore visible HUD and guard geometry","packages/lede_core/src/controller_tests.blood#L1037"],
-    [4,1,"a hidden display comes back as the one you had.","","Bs","ui.showHud while in Stealth restores last visual preset and broadcasts ui.hud_visibility_changed","packages/lede_core/src/controller_tests.blood#L1074"],
-    [4,1,"a display you made yourself is saved.","","Bs","ui.setCustomHud and rewrite.setConfig clamp, broadcast, and persist across reopen","packages/lede_core/src/controller_tests.blood#L1102"],
-    [4,1,"\"launch at login\" shows what the system says, not what we wish.","","Bs","the login switch shows what the system says, and nothing turns the item on again","packages/lede_core/src/controller_tests.blood#L1672"],
-    [4,1,"the window opens before the system has answered all questions.","","Bs","open answers without system services; the first RPC sees the real permissions and app, and the microphones come after it","packages/lede_core/src/controller_tests.blood#L1839"],
-    [4,1,"come back from system settings, and it looks at once.","","Bs","permissions.openSettings/request reset backoff and permissions.refresh updates immediately","packages/lede_core/src/controller_tests.blood#L1918"],
-    [4,1,"the quit button really quits.","","Bs","app.quit answers and asks the main loop to end","packages/lede_core/src/controller_tests.blood#L2009"],
-    [4,1,"when the last text cannot be saved, it stays open and shows it. once.","","Bs","The app stays open when the last dictation cannot be saved, and quits the next time","packages/lede_core/src/controller_tests.blood#L2093"],
-    [4,1,"a double click on quit counts as one.","","Bs","A double click on Quit and a held Cmd+Q are one Quit: the text that is not saved stays, and it is said once","packages/lede_core/src/controller_tests.blood#L2119"],
-    [4,1,"a recording is still being written down? it says so before it quits.","","Bs","Quit says once that a recording is still being transcribed, and the second Quit ends it","packages/lede_core/src/controller_tests.blood#L2139"],
-    [4,1,"quit during a recording, and the dictation is kept.","","Bs","Outside the Mac, Quit saves the running dictation even when it refuses because of a recording","packages/lede_core/src/controller_tests.blood#L2162"],
-    [4,1,"the computer shuts down: what was said so far is in the history.","","Bs","When the system ends the app, the dictation and the unfinished recordings are in History, and nobody is asked","packages/lede_core/src/controller_tests.blood#L2181"],
-    [4,1,"while a file dialog is open, the window waits for it.","","Bs","Both pages hear that a file dialog is open, and that it has closed","packages/lede_core/src/controller_tests.blood#L2317"],
-    [4,1,"the window shows how long you talked, not a guess.","","Bs","The page hears how long a dictation was and whether a text was ever pasted","packages/lede_core/src/controller_tests.blood#L2408"],
-    [4,1,"errors come in plain words.","","Bs","What goes wrong is said in plain words, never with the program's own names","packages/lede_core/src/controller_tests.blood#L2735"],
-    [4,1,"settings that were lost are told, until you have read it.","","Bs","settings that were lost are told until the person has read it","packages/lede_core/src/controller_tests.blood#L2787"],
-    [4,1,"choose another display, and the notch goes.","","Bs","the display that came with the notch goes with it, and one that was asked for stays","packages/lede_core/src/controller_tests.blood#L2818"],
+    [4,1,"the buttons lead to the right page of system settings.","","Bs","permissions.openSettings forwards kind to DesktopHost and returns ok:true","packages/lede_core/src/controller_tests.blood#L729"],
+    [4,1,"the display comes when you talk and leaves when you are done.","","Bs","ui.showHud toggles native HUD and dictation auto-shows/hides (respecting stealth preset)","packages/lede_core/src/controller_tests.blood#L740"],
+    [4,1,"drag, zoom, minimise and close reach the window.","","Bs","window.action forwards drag/zoom/minimize/close to DesktopHost and rejects unknown actions","packages/lede_core/src/controller_tests.blood#L917"],
+    [4,1,"the theme you chose is still there tomorrow.","","Bs","ui.setPreferences persists blood and cyberpunk custom themes across reopen","packages/lede_core/src/controller_tests.blood#L1001"],
+    [4,1,"click wildly through all six displays, and the last one wins.","","Bs","Rapid random preset switches through Stealth restore visible HUD and guard geometry","packages/lede_core/src/controller_tests.blood#L1068"],
+    [4,1,"a hidden display comes back as the one you had.","","Bs","ui.showHud while in Stealth restores last visual preset and broadcasts ui.hud_visibility_changed","packages/lede_core/src/controller_tests.blood#L1105"],
+    [4,1,"a display you made yourself is saved.","","Bs","ui.setCustomHud and rewrite.setConfig clamp, broadcast, and persist across reopen","packages/lede_core/src/controller_tests.blood#L1133"],
+    [4,1,"escape closes the open list first. only the next one cancels.","","Bs","Esc closes an open list of the display first, and cancels the dictation only after that","packages/lede_core/src/controller_tests.blood#L1635"],
+    [4,1,"\"launch at login\" shows what the system says, not what we wish.","","Bs","the login switch shows what the system says, and nothing turns the item on again","packages/lede_core/src/controller_tests.blood#L1726"],
+    [4,1,"the window opens before the system has answered all questions.","","Bs","open answers without system services; the first RPC sees the real permissions and app, and the microphones come after it","packages/lede_core/src/controller_tests.blood#L1899"],
+    [4,1,"come back from system settings, and it looks at once.","","Bs","permissions.openSettings/request reset backoff and permissions.refresh updates immediately","packages/lede_core/src/controller_tests.blood#L1978"],
+    [4,1,"the quit button really quits.","","Bs","app.quit answers and asks the main loop to end","packages/lede_core/src/controller_tests.blood#L2069"],
+    [4,1,"when the last text cannot be saved, it stays open and shows it. once.","","Bs","The app stays open when the last dictation cannot be saved, and quits the next time","packages/lede_core/src/controller_tests.blood#L2153"],
+    [4,1,"a double click on quit counts as one.","","Bs","A double click on Quit and a held Cmd+Q are one Quit: the text that is not saved stays, and it is said once","packages/lede_core/src/controller_tests.blood#L2179"],
+    [4,1,"a recording is still being written down? it says so before it quits.","","Bs","Quit says once that a recording is still being transcribed, and the second Quit ends it","packages/lede_core/src/controller_tests.blood#L2199"],
+    [4,1,"quit during a recording, and the dictation is kept.","","Bs","Outside the Mac, Quit saves the running dictation even when it refuses because of a recording","packages/lede_core/src/controller_tests.blood#L2222"],
+    [4,1,"the computer shuts down: what was said so far is in the history.","","Bs","When the system ends the app, the dictation and the unfinished recordings are in History, and nobody is asked","packages/lede_core/src/controller_tests.blood#L2241"],
+    [4,1,"while a file dialog is open, the window waits for it.","","Bs","Both pages hear that a file dialog is open, and that it has closed","packages/lede_core/src/controller_tests.blood#L2377"],
+    [4,1,"the window shows how long you talked, not a guess.","","Bs","The page hears how long a dictation was and whether a text was ever pasted","packages/lede_core/src/controller_tests.blood#L2468"],
+    [4,1,"errors come in plain words.","","Bs","What goes wrong is said in plain words, never with the program's own names","packages/lede_core/src/controller_tests.blood#L2836"],
+    [4,1,"settings that were lost are told, until you have read it.","","Bs","settings that were lost are told until the person has read it","packages/lede_core/src/controller_tests.blood#L2888"],
+    [4,1,"choose another display, and the notch goes.","","Bs","the display that came with the notch goes with it, and one that was asked for stays","packages/lede_core/src/controller_tests.blood#L2919"],
     [4,1,"twenty old tabs do not lock out the new one.","","R","closed_event_streams_free_their_places","native/host/src/http_bridge.rs#L1556"],
+    [4,1,"drop a recording on any page of the window.","","Rm","a_file_can_be_dropped_on_every_page","native/host/src/platform/macos.rs#L360"],
+    [4,1,"the floating display takes the keyboard only while you search in it.","","Rm","the_display_takes_the_keys_only_for_a_text_field","native/host/src/platform/macos.rs#L374"],
     [4,1,"with nothing to say, it opens no window to say it.","","R","nothing_to_tell_opens_no_window","native/host/src/shim.rs#L1215"],
     [4,1,"every answer finds its question.","","R","json_id_token_extraction_handles_numbers_strings_and_notifications","native/host/src/shim.rs#L1331"],
     [4,1,"a command that is read late still counts from the moment you gave it.","","R","a_tray_command_keeps_the_moment_it_came","native/host/src/shim.rs#L1397"],
     [4,1,"ask the core something, and the answer comes on the same line.","","R","poll_only_ipc_and_sync_http_200_rpc_roundtrip","native/host/src/shim.rs#L1420"],
     [4,1,"a late answer is not given to the wrong question.","","R","http_bridge_unique_waiter_timeout_does_not_evict_newer_same_id","native/host/src/shim.rs#L1592"],
-    [4,1,"it sleeps until there is something to do, then wakes at once.","","R","headless_pump_wakes_immediately_and_services_cfrunloop_timers","native/host/src/shim.rs#L2021"],
+    [4,1,"it sleeps until there is something to do, then wakes at once.","","R","headless_pump_wakes_immediately_and_services_cfrunloop_timers","native/host/src/shim.rs#L2022"],
     [4,2,"after an update, macOS takes the permissions back.","to macOS every new version is a stranger, because Apple has not checked it. take Bloodhush off the list and add it again.","1"],
     [4,2,"the first double click.","macOS blocks the app, for the same reason. the steps are below.","2"],
     [4,0,"every button.","a browser presses them in a test. no person has pressed them all.",""],
@@ -3121,15 +3130,16 @@ window.Proof = (host) => {
     [5,1,"you find old texts by a few words from them.","","B","Multi-token scored full-text search, filters, star/delete, pagination, and export","packages/core_store/src/store_tests.blood#L157"],
     [5,1,"the history works with whatever disk it is given.","","B","StoreService.FsLayer works through capability provide","packages/core_store/src/store_tests.blood#L236"],
     [5,1,"search works in other scripts too.","","B","History search over Persian, CJK and curly-quoted text uses Unicode word boundaries","packages/core_store/src/store_tests.blood#L247"],
-    [5,1,"settings from an older version open.","","B","Legacy settings.json without customHud or rewriteConfig loads cleanly with defaults","packages/core_store/src/store_tests.blood#L310"],
-    [5,1,"looking does not write.","","B","LocalStore.open_readonly performs zero writes on missing dir and corrupt settings","packages/core_store/src/store_tests.blood#L331"],
-    [5,1,"two thousand texts open in the right order.","","B","O(1) append_transcript and load_history_fs descending sort across 2000 records (0.1.0 compatible)","packages/core_store/src/store_tests.blood#L392"],
-    [5,1,"an old settings file is brought up to date once, and your keys stay.","","B","migrate_settings upgrades 0.1.0 fixture idempotently while preserving custom bindings and clipboardRestoreMs","packages/core_store/src/store_tests.blood#L451"],
-    [5,1,"the disk was full in the middle of a text: the next one is safe.","","B","A record cut off by a full disk is taken out again, so the next one is not lost with it","packages/core_store/src/store_tests.blood#L600"],
-    [5,1,"a damaged history still opens, with every text that can be read.","","B","A damaged history never stops the start, keeps every readable record, and takes the next one","packages/core_store/src/store_tests.blood#L638"],
-    [5,1,"one damaged letter in the settings costs that letter.","","B","Damaged settings never stop the start: a cut letter costs only itself, and the damaged file is kept","packages/core_store/src/store_tests.blood#L706"],
-    [5,1,"a history it cannot read is never written over.","","B","A history that cannot be read at the start is never written over","packages/core_store/src/store_tests.blood#L741"],
-    [5,1,"delete a word, and it is gone from the safety copy too.","","B","Deleting a term or a snippet removes the copy of damaged settings","packages/core_store/src/store_tests.blood#L760"],
+    [5,1,"settings from an older version open.","","B","Legacy settings.json without customHud or rewriteConfig loads cleanly with defaults","packages/core_store/src/store_tests.blood#L312"],
+    [5,1,"looking does not write.","","B","LocalStore.open_readonly performs zero writes on missing dir and corrupt settings","packages/core_store/src/store_tests.blood#L333"],
+    [5,1,"two thousand texts open in the right order.","","B","O(1) append_transcript and load_history_fs descending sort across 2000 records (0.1.0 compatible)","packages/core_store/src/store_tests.blood#L394"],
+    [5,1,"an old settings file is brought up to date once, and your keys stay.","","B","migrate_settings upgrades 0.1.0 fixture idempotently while preserving custom bindings and clipboardRestoreMs","packages/core_store/src/store_tests.blood#L453"],
+    [5,1,"the disk was full in the middle of a text: the next one is safe.","","B","A record cut off by a full disk is taken out again, so the next one is not lost with it","packages/core_store/src/store_tests.blood#L602"],
+    [5,1,"a damaged history still opens, with every text that can be read.","","B","A damaged history never stops the start, keeps every readable record, and takes the next one","packages/core_store/src/store_tests.blood#L640"],
+    [5,1,"one damaged letter in the settings costs that letter.","","B","Damaged settings never stop the start: a cut letter costs only itself, and the damaged file is kept","packages/core_store/src/store_tests.blood#L708"],
+    [5,1,"a history it cannot read is never written over.","","B","A history that cannot be read at the start is never written over","packages/core_store/src/store_tests.blood#L743"],
+    [5,1,"take back a deleted text, and it stands where it stood.","","B","A deleted text that is taken back stands where it stood, also after a restart","packages/core_store/src/store_tests.blood#L762"],
+    [5,1,"delete a word, and it is gone from the safety copy too.","","B","Deleting a term or a snippet removes the copy of damaged settings","packages/core_store/src/store_tests.blood#L781"],
     [5,1,"several files picked at once all arrive.","","B","parse_dialog_paths_json decodes multi-file JSON arrays safely","packages/host_ffi/src/host_ffi_tests.blood#L212"],
     [5,1,"the command line understands what you ask.","","B","CLI argument parser handles all desktop, self-test, download, transcribe, and ui-server modes","packages/lede_app/src/cli_tests.blood#L3"],
     [5,1,"it refuses impossible settings on the command line.","","B","CLI --transcribe parses TinyASR v10 knobs and Auto-LID, rejecting out-of-range values","packages/lede_app/src/cli_tests.blood#L29"],
@@ -3137,13 +3147,13 @@ window.Proof = (host) => {
     [5,1,"names with commas between them are separate names.","","B","split_cli_context_phrases handles comma-separated phrases vs plain text","packages/lede_app/src/cli_tests.blood#L452"],
     [5,1,"a long recording shows how far it is, and which language it hears.","","Bs","Streaming file job: real file_progress/position, word timestamps, host-side Auto-LID and RTF label","packages/lede_core/src/controller_tests.blood#L384"],
     [5,1,"after a restart, new texts do not overwrite old ones.","","Bs","Reopened store seeds transcript and dictionary ids past existing ones (no id reuse)","packages/lede_core/src/controller_tests.blood#L453"],
-    [5,1,"pick a file and it is written down. cancel, and nothing happens.","","Bs","file.pickAndEnqueue handles cancelled dialog and enqueues picked audio file into transcript pipeline","packages/lede_core/src/controller_tests.blood#L780"],
-    [5,1,"an export goes where you said, and nowhere else.","","Bs","W2-B1.5: history.export rejects external destPath and writes only via saveDialog: true","packages/lede_core/src/controller_tests.blood#L1561"],
-    [5,1,"the copy of a recording you dropped in is deleted when it has been written down.","","Bs","W2-B1.7: snapshot caps history to 50, emits supportedMediaExtensions/nativeEarcons/commitLatencyMs, cleans uploads & preserves RPC target IDs","packages/lede_core/src/controller_tests.blood#L1704"],
-    [5,1,"settings it cannot write back do not stop it, and it says so.","","Bs","old settings that cannot be written back do not stop the start, and the window says so","packages/lede_core/src/controller_tests.blood#L1869"],
-    [5,1,"a text still waiting for the rewriter is saved when you quit.","","Bs","Quitting saves a text that waits for the rewriting model","packages/lede_core/src/controller_tests.blood#L2047"],
-    [5,1,"a text that could not be saved says so, and stays on the page.","","Bs","A dictation that could not be saved says so, wherever the text went, and is not listed in History","packages/lede_core/src/controller_tests.blood#L2063"],
-    [5,1,"a recording without a word leaves nothing in the history.","","Bs","A recording without a word is done, but no entry of History","packages/lede_core/src/controller_tests.blood#L2773"],
+    [5,1,"pick a file and it is written down. cancel, and nothing happens.","","Bs","file.pickAndEnqueue handles cancelled dialog and enqueues picked audio file into transcript pipeline","packages/lede_core/src/controller_tests.blood#L811"],
+    [5,1,"an export goes where you said, and nowhere else.","","Bs","W2-B1.5: history.export rejects external destPath and writes only via saveDialog: true","packages/lede_core/src/controller_tests.blood#L1592"],
+    [5,1,"the copy of a recording you dropped in is deleted when it has been written down.","","Bs","W2-B1.7: snapshot caps history to 50, emits supportedMediaExtensions/nativeEarcons/commitLatencyMs, cleans uploads & preserves RPC target IDs","packages/lede_core/src/controller_tests.blood#L1758"],
+    [5,1,"settings it cannot write back do not stop it, and it says so.","","Bs","old settings that cannot be written back do not stop the start, and the window says so","packages/lede_core/src/controller_tests.blood#L1929"],
+    [5,1,"a text still waiting for the rewriter is saved when you quit.","","Bs","Quitting saves a text that waits for the rewriting model","packages/lede_core/src/controller_tests.blood#L2107"],
+    [5,1,"a text that could not be saved says so, and stays on the page.","","Bs","A dictation that could not be saved says so, wherever the text went, and is not listed in History","packages/lede_core/src/controller_tests.blood#L2123"],
+    [5,1,"a recording without a word leaves nothing in the history.","","Bs","A recording without a word is done, but no entry of History","packages/lede_core/src/controller_tests.blood#L2874"],
     [5,1,"m4a and wav are read in small bites, and nothing is lost between them.","","R","streaming_media_read_with_137_sample_chunks","native/host/src/media.rs#L533"],
     [5,1,"empty, broken or cut off files, and films without sound, are refused.","","R","fault_injection_zero_byte_corrupt_truncated_no_audio_track_and_fifo","native/host/src/media.rs#L678"],
     [5,1,"stop in the middle of a file, and the file is let go.","","R","mid_read_close_cancels_cleanly","native/host/src/media.rs#L743"],
@@ -3151,12 +3161,13 @@ window.Proof = (host) => {
     [5,1,"a wav recorded at another rate is converted.","","R","wav_loader_decodes_pcm16_with_fllr_chunk_and_resamples","native/host/src/shim.rs#L1361"],
     [5,1,"a wav with impossible numbers in it is refused.","","R","wav_loader_rejects_extreme_sample_rates_and_nan_float","native/host/src/shim.rs#L1728"],
     [5,1,"a file name cannot break out of its folder.","","R","save_dialog_default_name_sanitized","native/host/src/shim.rs#L1939"],
-    [5,1,"a real m4a, made by the Mac itself, is opened.","","Rm","macos_decodes_real_m4a_via_audiotoolbox_and_screen_perm_is_readonly","native/host/src/shim.rs#L2130"],
+    [5,1,"a real m4a, made by the Mac itself, is opened.","","Rm","macos_decodes_real_m4a_via_audiotoolbox_and_screen_perm_is_readonly","native/host/src/shim.rs#L2131"],
     [5,2,"a damaged history.","it opens and keeps what it can read. but it does not tell you that something was damaged.",""],
     [5,2,"deleting a text on a full disk.","it needs a little room to write the shorter list. without it the text stays.",""],
     [5,0,"an hour of speech.","the longest clip we measured lasts one minute.",""],
     [5,0,"mp3 and flac.","the app knows them by their first bytes. no test has listened to one.",""],
     [5,0,"our subtitles in a real player.","the format is right on paper.",""],
+    [6,1,"your words are spelled the way you typed them.","","B","A term is spelled as the person typed it, also when the recognizer wrote it by itself","packages/core_context/src/context_tests.blood#L452"],
     [6,1,"Blood and Rust are in one program, and each can call the other.","","B","Real liblede_host.a link smoke: tinyasr_version()==10 and lede_shim_ping()==1","packages/host_ffi/src/host_ffi_tests.blood#L3"],
     [6,1,"give it a broken speech file: it says no, and does not crash.","","B","Corrupt model buffer passed to real lede_asr_load fails safely with NULL (no crash)","packages/host_ffi/src/host_ffi_tests.blood#L44"],
     [6,1,"words, corrections and full stops from the engine are read correctly.","","B","TinyASR JSON event and word array parsers handle partial, commit, replace, and join","packages/host_ffi/src/host_ffi_tests.blood#L56"],
@@ -3169,36 +3180,39 @@ window.Proof = (host) => {
     [6,1,"speed, processor and vocabulary settings really reach the engine.","","Bs","AsrConfig: asr.setConfig persists beam/lowCpu/threads/TinyPAR/context and models.inspectLoaded reports P-cores","packages/lede_core/src/controller_tests.blood#L241"],
     [6,1,"the first guess, the correction and the paragraph all arrive in order.","","Bs","Two-pass partials, eou probability, TinyPAR replace and word.join spacing reach snapshot, history and SRT","packages/lede_core/src/controller_tests.blood#L335"],
     [6,1,"the same words always give the same subtitles.","","B","segments_from_words and rtf_label are deterministic","packages/lede_core/src/controller_tests.blood#L434"],
-    [6,1,"with no language installed it says so, and leaves the microphone off.","","Bs","dictation.start with 0 installed ASR packs emits friendly NO_MODEL_INSTALLED error without starting mic","packages/lede_core/src/controller_tests.blood#L858"],
-    [6,1,"without the part that notices speech, it fetches it instead of guessing.","","Bs","Missing Silero VAD auto-enqueues download, emits SILERO_VAD_MISSING, and stop clears Error","packages/lede_core/src/controller_tests.blood#L903"],
-    [6,1,"the clock on the display runs while you talk.","","Bs","audio.spectrum carries live elapsedMs while recording","packages/lede_core/src/controller_tests.blood#L952"],
-    [6,1,"a moment without news does not wipe the words you already see.","","Bs","Empty sub-chunk TinyASR push ticks preserve prior open/tail partials without flashing empty","packages/lede_core/src/controller_tests.blood#L1000"],
-    [6,1,"the last syllable counts too: sound still waiting is heard before it finishes.","","Bs","W2-B1.2: tail PCM drain, 64 ctx_phrases, vad_prob, LID suggestion, EOU auto-commit, O(1) stable_text, priority gate, mic state & earcons","packages/lede_core/src/controller_tests.blood#L1334"],
-    [6,1,"with nothing to do, it looks up only every 30 seconds.","","Bs","W2-B1.4: next_poll_timeout_ms adaptive tiers, tick_permissions backoff & TCC mid-session re-poll, active_app(true) on start","packages/lede_core/src/controller_tests.blood#L1500"],
-    [6,1,"when you fall silent, the meter falls silent.","","Bs","W4-B1: Option<f32> vad_prob clears on Some(0.0) and preserves on None; focus-drift respects InjectionMode.None","packages/lede_core/src/controller_tests.blood#L1770"],
-    [6,1,"the window draws first, the heavy speech files load after it.","","B","models load after the first page had time to draw, or at a fixed latest time","packages/lede_core/src/controller_tests.blood#L1880"],
-    [6,1,"it opens the microphone first and asks its other questions later.","","Bs","dictation opens the microphone before it asks for the window title","packages/lede_core/src/controller_tests.blood#L1905"],
-    [6,1,"quit in the middle of a sentence, and the words are kept.","","Bs","Quitting saves a running dictation first, without the rewriting model and without pasting","packages/lede_core/src/controller_tests.blood#L2028"],
-    [6,1,"no microphone? it says that, and does not blame a permission.","","Bs","A computer without a microphone says so, and not that a permission is missing","packages/lede_core/src/controller_tests.blood#L2301"],
-    [6,1,"you say nothing, it writes nothing down.","","Bs","A dictation without a word is no entry of History, and it is said","packages/lede_core/src/controller_tests.blood#L2387"],
-    [6,1,"when no sound arrives it says so while you are still talking.","","Bs","A recording of pure silence says that no sound came, while the person still speaks","packages/lede_core/src/controller_tests.blood#L2685"],
-    [6,1,"the same on Linux, where the system lists one anyway.","","Bs","Linux without a microphone does not record: the list holds only the system's default","packages/lede_core/src/controller_tests.blood#L2715"],
-    [6,1,"a language detector of the wrong build is refused.","","R","asr_issue_118_rejects_128_mel_tlid_and_accepts_80_mel","native/host/src/asr.rs#L1025"],
-    [6,1,"the engine cannot be changed while it is listening.","","R","asr_active_session_guard_blocks_mutations_and_releases_on_free","native/host/src/asr.rs#L1052"],
-    [6,1,"a long answer from the engine is kept until somebody has room for it.","","R","asr_vad_prob_json_skips_last_json_copy_when_fit_and_caches_on_overflow","native/host/src/asr.rs#L1100"],
-    [6,1,"it prefers a wired or built-in microphone to a Bluetooth one.","","R","select_mic_device_priority_and_010_name_fallback","native/host/src/audio.rs#L1174"],
-    [6,1,"a microphone that goes dead is noticed after two seconds.","","R","capture_health_stall_watchdogs_and_early_live_non_downgrade","native/host/src/audio.rs#L1247"],
-    [6,1,"the four small sounds are quiet and do not click.","","R","oncelock_earcon_waveforms_are_bounded_small_and_click_free","native/host/src/audio.rs#L1293"],
-    [6,1,"a tone goes in, and the same tone comes out, as loud as it was.","","R","capture_processor_pushes_16k_samples_and_computes_levels","native/host/src/audio.rs#L1372"],
-    [6,1,"it can ask for the microphones again and again. on Windows that once crashed.","","R","devices_can_be_asked_for_when_the_thread_that_asked_first_is_gone","native/host/src/audio.rs#L1438"],
-    [6,1,"stopping twice is as good as stopping once.","","R","audio_capture_stop_and_drop_are_idempotent","native/host/src/audio.rs#L1445"],
-    [6,1,"two microphones with the same name can be told apart.","","R","the_list_begins_with_the_default_and_tells_twins_apart","native/host/src/audio.rs#L1479"],
+    [6,1,"with no language installed it says so, and leaves the microphone off.","","Bs","dictation.start with 0 installed ASR packs emits friendly NO_MODEL_INSTALLED error without starting mic","packages/lede_core/src/controller_tests.blood#L889"],
+    [6,1,"without the part that notices speech, it fetches it instead of guessing.","","Bs","Missing Silero VAD auto-enqueues download, emits SILERO_VAD_MISSING, and stop clears Error","packages/lede_core/src/controller_tests.blood#L934"],
+    [6,1,"the clock on the display runs while you talk.","","Bs","audio.spectrum carries live elapsedMs while recording","packages/lede_core/src/controller_tests.blood#L983"],
+    [6,1,"a moment without news does not wipe the words you already see.","","Bs","Empty sub-chunk TinyASR push ticks preserve prior open/tail partials without flashing empty","packages/lede_core/src/controller_tests.blood#L1031"],
+    [6,1,"the last syllable counts too: sound still waiting is heard before it finishes.","","Bs","W2-B1.2: tail PCM drain, 64 ctx_phrases, vad_prob, LID suggestion, EOU auto-commit, O(1) stable_text, priority gate, mic state & earcons","packages/lede_core/src/controller_tests.blood#L1365"],
+    [6,1,"with nothing to do, it looks up only every 30 seconds.","","Bs","W2-B1.4: next_poll_timeout_ms adaptive tiers, tick_permissions backoff & TCC mid-session re-poll, active_app(true) on start","packages/lede_core/src/controller_tests.blood#L1531"],
+    [6,1,"when you fall silent, the meter falls silent.","","Bs","W4-B1: Option<f32> vad_prob clears on Some(0.0) and preserves on None; focus-drift respects InjectionMode.None","packages/lede_core/src/controller_tests.blood#L1830"],
+    [6,1,"the window draws first, the heavy speech files load after it.","","B","models load after the first page had time to draw, or at a fixed latest time","packages/lede_core/src/controller_tests.blood#L1940"],
+    [6,1,"it opens the microphone first and asks its other questions later.","","Bs","dictation opens the microphone before it asks for the window title","packages/lede_core/src/controller_tests.blood#L1965"],
+    [6,1,"quit in the middle of a sentence, and the words are kept.","","Bs","Quitting saves a running dictation first, without the rewriting model and without pasting","packages/lede_core/src/controller_tests.blood#L2088"],
+    [6,1,"no microphone? it says that, and does not blame a permission.","","Bs","A computer without a microphone says so, and not that a permission is missing","packages/lede_core/src/controller_tests.blood#L2361"],
+    [6,1,"you say nothing, it writes nothing down.","","Bs","A dictation without a word is no entry of History, and it is said","packages/lede_core/src/controller_tests.blood#L2447"],
+    [6,1,"when no sound arrives it says so while you are still talking.","","Bs","A recording of pure silence says that no sound came, while the person still speaks","packages/lede_core/src/controller_tests.blood#L2745"],
+    [6,1,"while macOS asks for the microphone, nobody says that it is silent.","","Bs","The time in which macOS asks for the microphone is not silence","packages/lede_core/src/controller_tests.blood#L2777"],
+    [6,1,"the same on Linux, where the system lists one anyway.","","Bs","Linux without a microphone does not record: the list holds only the system's default","packages/lede_core/src/controller_tests.blood#L2816"],
+    [6,1,"a language detector of the wrong build is refused.","","R","asr_issue_118_rejects_128_mel_tlid_and_accepts_80_mel","native/host/src/asr.rs#L1031"],
+    [6,1,"the engine cannot be changed while it is listening.","","R","asr_active_session_guard_blocks_mutations_and_releases_on_free","native/host/src/asr.rs#L1058"],
+    [6,1,"a long answer from the engine is kept until somebody has room for it.","","R","asr_vad_prob_json_skips_last_json_copy_when_fit_and_caches_on_overflow","native/host/src/asr.rs#L1106"],
+    [6,1,"it takes four processor cores at most, and leaves you the others.","","R","automatic_threads_are_at_least_one_and_at_most_four","native/host/src/asr.rs#L1141"],
+    [6,1,"it prefers a wired or built-in microphone to a Bluetooth one.","","R","select_mic_device_priority_and_010_name_fallback","native/host/src/audio.rs#L1180"],
+    [6,1,"a microphone that goes dead is noticed after two seconds.","","R","capture_health_stall_watchdogs_and_early_live_non_downgrade","native/host/src/audio.rs#L1253"],
+    [6,1,"the four small sounds are quiet and do not click.","","R","oncelock_earcon_waveforms_are_bounded_small_and_click_free","native/host/src/audio.rs#L1299"],
+    [6,1,"a tone goes in, and the same tone comes out, as loud as it was.","","R","capture_processor_pushes_16k_samples_and_computes_levels","native/host/src/audio.rs#L1378"],
+    [6,1,"it can ask for the microphones again and again. on Windows that once crashed.","","R","devices_can_be_asked_for_when_the_thread_that_asked_first_is_gone","native/host/src/audio.rs#L1444"],
+    [6,1,"stopping twice is as good as stopping once.","","R","audio_capture_stop_and_drop_are_idempotent","native/host/src/audio.rs#L1451"],
+    [6,1,"two microphones with the same name can be told apart.","","R","the_list_begins_with_the_default_and_tells_twins_apart","native/host/src/audio.rs#L1485"],
     [6,1,"big blocks of sound keep every sample while they grow.","","Rm","contents_survive_every_way_across_the_threshold","native/host/src/big_alloc.rs#L109"],
     [6,1,"memory it no longer needs goes back to the system at once.","","Rm","freed_big_buffers_leave_the_process","native/host/src/big_alloc.rs#L126"],
     [6,1,"big blocks of memory start where the processor wants them.","","Rm","big_alignments_hold","native/host/src/big_alloc.rs#L137"],
     [6,1,"it is the engine we think it is, and it refuses junk.","","R","tinyasr_version_is_10_and_corrupt_load_fails_safely","native/host/src/shim.rs#L1222"],
     [6,1,"nothing at all, handed to the language detector, is handled.","","R","new_lid_and_last_json_wrappers_are_null_safe","native/host/src/shim.rs#L1246"],
     [6,1,"sound comes out in the order it went in.","","R","spsc_audio_ring_fifo_order","native/host/src/shim.rs#L1347"],
+    [6,2,"two languages in one dictation.","it listens for the language once, at the start. what comes in another one turns into nonsense.",""],
     [6,2,"rare names.","of 17 words full of technical names, 7 came out wrong. with the names in your list first, 1.",""],
     [6,0,"an accent","we measured the accent of one computer voice.","3"],
     [6,0,"a room with other people in it.","our clips were made in perfect silence.",""],
@@ -3218,13 +3232,13 @@ window.Proof = (host) => {
     [7,1,"it waits until it is 70% sure which language you speak.","","Bs","Live Auto-LID: candidate restriction, p >= 0.70 decision, and buffered PCM replay into the new session","packages/lede_core/src/controller_tests.blood#L285"],
     [7,1,"add the language detector, and it works at once. delete it, and it is gone.","","Bs","Importing TinyLID + Silero loads Auto-LID immediately; delete clears it","packages/lede_core/src/controller_tests.blood#L480"],
     [7,1,"press download twice, and it downloads once.","","Bs","Concurrent model.download for one pack is deduplicated to the in-flight job","packages/lede_core/src/controller_tests.blood#L510"],
-    [7,1,"a language brings along the part it cannot work without.","","Bs","model.download for any ASR pack auto-downloads silero_vad prerequisite once","packages/lede_core/src/controller_tests.blood#L807"],
-    [7,1,"choose a language you do not have, and it tells you.","","Bs","Uninstalled explicit language pack emits LANG_PACK_NOT_INSTALLED and switching language clears Error","packages/lede_core/src/controller_tests.blood#L934"],
-    [7,1,"one key jumps between your two languages, and both are ready.","","Bs","W2-B1.1: init migrates 0.1.0 settings, preload_models is idempotent, setLanguage and flipLanguage warm-load packs","packages/lede_core/src/controller_tests.blood#L1286"],
-    [7,1,"with a fixed language, the detector stays on the disk.","","Bs","preload leaves TinyLID on disk while the language is fixed","packages/lede_core/src/controller_tests.blood#L1887"],
-    [7,1,"a full disk ends a download with a reason and a second chance.","","Bs","A model that cannot be written ends in an error the page hears about, and can be tried again","packages/lede_core/src/controller_tests.blood#L2356"],
-    [7,1,"a language that is missing is called by its name.","","Bs","A language that is not installed is named, and its code goes to the page; a recording says it too","packages/lede_core/src/controller_tests.blood#L2758"],
-    [7,1,"choose a language in one window, and the other knows.","","Bs","the window and the display hear of a language that was chosen in the other","packages/lede_core/src/controller_tests.blood#L2804"],
+    [7,1,"a language brings along the part it cannot work without.","","Bs","model.download for any ASR pack auto-downloads silero_vad prerequisite once","packages/lede_core/src/controller_tests.blood#L838"],
+    [7,1,"choose a language you do not have, and it tells you.","","Bs","Uninstalled explicit language pack emits LANG_PACK_NOT_INSTALLED and switching language clears Error","packages/lede_core/src/controller_tests.blood#L965"],
+    [7,1,"one key jumps between your two languages, and both are ready.","","Bs","W2-B1.1: init migrates 0.1.0 settings, preload_models is idempotent, setLanguage and flipLanguage warm-load packs","packages/lede_core/src/controller_tests.blood#L1317"],
+    [7,1,"with a fixed language, the detector stays on the disk.","","Bs","preload leaves TinyLID on disk while the language is fixed","packages/lede_core/src/controller_tests.blood#L1947"],
+    [7,1,"a full disk ends a download with a reason and a second chance.","","Bs","A model that cannot be written ends in an error the page hears about, and can be tried again","packages/lede_core/src/controller_tests.blood#L2416"],
+    [7,1,"a language that is missing is called by its name.","","Bs","A language that is not installed is named, and its code goes to the page; a recording says it too","packages/lede_core/src/controller_tests.blood#L2859"],
+    [7,1,"choose a language in one window, and the other knows.","","Bs","the window and the display hear of a language that was chosen in the other","packages/lede_core/src/controller_tests.blood#L2905"],
     [7,0,"Russian and Ukrainian.","they share a pack with English, and only English was measured.",""],
     [7,0,"Spanish, Italian and Portuguese.","the pack is there and its checksum is known. nobody here has measured how well it hears.",""],
     [7,0,"French and German.","the pack is there and its checksum is known. nobody here has measured how well it hears.",""],
@@ -3461,7 +3475,7 @@ window.Proof = (host) => {
   });
 
   /* ================= figures. every number is in docs/benchmarks/results.json, tools/check.mjs compares them ================= */
-  const MB = (n) => (n / 1e6).toFixed(2) + " MB", APP = 2258192, VAD = 1936861, MORE = 3877996 + 714826;
+  const MB = (n) => (n / 1e6).toFixed(2) + " MB", APP = 2273800, VAD = 1936861, MORE = 3877996 + 714826;
   const mine = () => { const k = Tongue.pack(Tongue.byHand ? Tongue.now.id : Tongue.wants.find((w) => Tongue.pack(w)) || "en") || Tongue.pack("en"), names = [...new Set(k[2].map((l) => LANGS.names[l][0].replace(/ \(.*/, "")))]; return { bytes: k[1], said: names.length > 3 ? names.slice(0, 2).join(", ") + " +" + (names.length - 2) : names.join(", ") }; };
   const FIG = {
     speed: () => ({ axis: ["speech", "hatched is speech, red is writing", ""], rows: [["59.5 seconds", 0.8196 / 59.53, "0.82 s"], ["28.2 seconds", 0.403 / 28.24, "0.40 s", 28.24 / 59.53], ["5.4 seconds", 0.159 / 5.38, "0.16 s", 5.38 / 59.53]] }),

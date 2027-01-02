@@ -17,7 +17,7 @@
         e => fail map_io_err(dest_path, e)
     }
 }` }] },
-    { id: "core", tab: "clock", dir: "lede_core", may: ["files", "clock"], cap: "times how long your text takes to land. <b>compare it with check.</b>", says: "core declares files and the clock. this function needs both.", code: [pkg("lede_core", ".Fs, .Clock"), { file: "src/controller.blood", line: 2062, text: `priv fn finalize_dictation_commit(
+    { id: "core", tab: "clock", dir: "lede_core", may: ["files", "clock"], cap: "times how long your text takes to land. <b>compare it with check.</b>", says: "core declares files and the clock. this function needs both.", code: [pkg("lede_core", ".Fs, .Clock"), { file: "src/controller.blood", line: 2133, text: `priv fn finalize_dictation_commit(
     mut ctrl: LedeController,
     move payload: CommitPayload,
     now_ms: u64,
@@ -41,7 +41,7 @@
         fail ModelError.ModelCorrupt { expected_sha256: expected, actual_sha256: actual }
     }
 }` }] },
-    { id: "context", tab: "full stop", dir: "core_context", may: [], cap: "drops the full stop in the code editor. it needs nothing. <b>compare it with files.</b>", says: "context declares nothing. text goes in, text comes out.", code: [pkg("core_context", ""), { file: "src/context.blood", line: 823, text: `priv fn strip_trailing_single_period(text: str) -> str {
+    { id: "context", tab: "full stop", dir: "core_context", may: [], cap: "drops the full stop in the code editor. it needs nothing. <b>compare it with files.</b>", says: "context declares nothing. text goes in, text comes out.", code: [pkg("core_context", ""), { file: "src/context.blood", line: 930, text: `priv fn strip_trailing_single_period(text: str) -> str {
     let trimmed = text.trim()
     let n = trimmed.len()
     if n == 0u64 { return trimmed }
@@ -177,7 +177,7 @@
     host.innerHTML = `<div class="bar-top"><div class="tabs" aria-label="a function of the app"></div><button class="act cd-act" type="button">try the network</button></div>
 <p class="cap"></p>
 <div class="cd-pic"><svg class="cd-wire" aria-hidden="true"></svg><div class="stack pk">${stack(0)}</div><div class="cd-things">${thing("clock", "clock", ".Clock")}${thing("files", "files", ".Fs")}${thing("net", "network", '.Net<i>, declared by none</i>')}</div><div class="stack fn">${stack(1)}</div><div class="cd-plug" aria-hidden="true"><canvas></canvas></div></div>
-<div class="cd-read"><p class="white" aria-live="polite"></p><p>15,694 lines of Blood. microphone, windows and download are 22,220 more in Rust, C and <span style="white-space:nowrap">Objective-C.</span></p></div>`;
+<div class="cd-read"><p class="white" aria-live="polite"></p><p>15,986 lines of Blood. microphone, windows and download are 22,670 more in Rust, C and <span style="white-space:nowrap">Objective-C.</span></p></div>`;
     const $ = (s) => host.querySelector(s), pic = $(".cd-pic"), svg = $(".cd-wire"), read = $(".cd-read p"), cap = $(".cap"), hold = $(".cd-plug"), act = $(".act"), fig = (w) => $(`[data-what=${w}]`);
     const dot = 1 / clamp(devicePixelRatio || 1, 1, 2);
     let now = PACKS[0], open = 1, want = 1, seen = false, near = false, raf = 0, last = 0, stop = null;

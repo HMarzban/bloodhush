@@ -13,7 +13,7 @@ on Windows are left out, and so are those of the TinyASR copy (native/host/vendo
 import json, re, subprocess, sys
 from pathlib import Path
 
-VERSION, COUNT = "1.1.0", {"Blood": 187, "Rust": 60}   # what the test runs on a Mac say: 187 passed, 60 passed
+VERSION, COUNT = "1.1.1", {"Blood": 195, "Rust": 64}   # what the test runs on a Mac say: 195 passed, 64 passed
 ROOT = Path(__file__).resolve().parents[3]
 # before the release there is no tag yet: then the last commit is read. the links on the page work once the tag is pushed
 TAG = "v" + VERSION if subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/tags/v{VERSION}"], cwd=ROOT, capture_output=True).returncode == 0 else "HEAD"
@@ -28,6 +28,10 @@ key | Hybrid Smart: hold >= 220ms | hold the key and talk. it stops the moment y
 key | Hold-to-Talk debounces | a touch shorter than 120 milliseconds is ignored.
 key | Double-Tap Modifier | two taps within 320 milliseconds start it, unless another key comes between.
 key | Chord action firing | several keys at once work, escape cancels, enter sends.
+key | Cancel and Commit & Return listen | another key for cancel or send: the new one works, the old one stops working.
+key | Cancel and Commit & Return take no | cancel and send refuse a key that would write something into your text.
+key | a key for Cancel that would write | such a key from an older version goes back to escape.
+key | The key for Switch Profile | one key goes through your profiles, and the display says which one is on.
 key | The keys of each system | it warns you when the system already owns the key you picked.
 other | Right Alt is AltGr | right Alt writes @ and € on many keyboards. outside the Mac it is never the key from the start.
 key | Every platform starts | all 11 actions have a key from the start, on every system, and no key has two.
@@ -68,6 +72,9 @@ hear | W4-B1 | when you fall silent, the meter falls silent.
 hear | models load after | the window draws first, the heavy speech files load after it.
 hear | dictation opens the microphone before | it opens the microphone first and asks its other questions later.
 hear | AsrConfig | speed, processor and vocabulary settings really reach the engine.
+hear | A term is spelled as the person | your words are spelled the way you typed them.
+hear | The time in which macOS asks | while macOS asks for the microphone, nobody says that it is silent.
+hear | automatic_threads_are | it takes four processor cores at most, and leaves you the others.
 hear | W2-B1.4 | with nothing to do, it looks up only every 30 seconds.
 hear | Real liblede_host.a link smoke | Blood and Rust are in one program, and each can call the other.
 hear | Corrupt model buffer | give it a broken speech file: it says no, and does not crash.
@@ -106,6 +113,7 @@ type | Local Rewrite enabled | if the rewriter does not answer, you get your own
 type | rewrite.test RPC | the test button tells you whether the rewriter answers.
 type | W2-B1.3 | change to another app while it rewrites, and nothing is typed into the wrong one.
 type | Default 6 profiles | code, chat, mail, terminal: it knows which one is in front.
+type | no_key_is_pressed_in_finder | with Finder in front nothing is pasted, unless a name is being written there.
 type | Post-processor removes fillers | "um" goes. the umbrella stays.
 type | Post-processor handles self-correction | "on Friday, no, on Thursday" ends on Thursday.
 type | Code/Terminal ASCII | in code the quotes stay straight and no full stop is added.
@@ -266,6 +274,9 @@ type | a_press_that_nobody_has_read | it does not paste while you are pressing a
 type | A new recording while the text | talk on while the last text is being rewritten, and neither is lost.
 win | A log-out saves | log out in the middle of a sentence, and the words are kept.
 win | When the system ends the app | the computer shuts down: what was said so far is in the history.
+win | Esc closes an open list | escape closes the open list first. only the next one cancels.
+win | a_file_can_be_dropped | drop a recording on any page of the window.
+win | the_display_takes_the_keys | the floating display takes the keyboard only while you search in it.
 win | Outside the Mac, Quit saves | quit during a recording, and the dictation is kept.
 win | --help on the Mac names | help lists only what works on your system.
 win | the login switch shows | "launch at login" shows what the system says, not what we wish.
@@ -276,6 +287,7 @@ win | the display that came with the notch | choose another display, and the not
 lang | A language that is not installed | a language that is missing is called by its name.
 lang | the window and the display hear of a language | choose a language in one window, and the other knows.
 file | A recording without a word | a recording without a word leaves nothing in the history.
+file | A deleted text that is taken back | take back a deleted text, and it stands where it stood.
 """
 # a note for one test, by its name, when "it passes on macOS and Linux" would not be the whole truth
 MORE = {}
@@ -296,6 +308,7 @@ FAILS = [
     ("other", "Linux: the icon.", "GNOME on Debian and Fedora shows none without an extension. open the app again, and its window comes back.", LINUX, "GNOME on Debian and Fedora shows no such icons"),
     ("other", "Linux with Wayland, enlarged to 125%.", "the letters are a little soft.", AGENTS, "At 1.25x on Wayland the app is a little soft"),
     ("other", "Windows: apps that run as administrator.", "Windows lets nobody type there. the text waits on the clipboard.", WIN, None),
+    ("hear", "two languages in one dictation.", "it listens for the language once, at the start. what comes in another one turns into nonsense.", AGENTS, "Speech that changes language in the middle comes out wrong"),
     ("hear", "rare names.", "of 17 words full of technical names, 7 came out wrong. with the names in your list first, 1.", BENCH, "(7/17 edits)"),
     ("file", "a damaged history.", "it opens and keeps what it can read. but it does not tell you that something was damaged.", READ, "the app keeps what it can read but does not tell you"),
     ("file", "deleting a text on a full disk.", "it needs a little room to write the shorter list. without it the text stays.", "packages/CHANGELOG.md", "A text that cannot be deleted stays in th"),
