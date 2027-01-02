@@ -362,7 +362,7 @@ test "Commit & Return and Cancel work while the dictation key is held, in every 
 test "The keys that end a recording, alone and with the dictation key" {
     let fsm = ShortcutFsm.new(default_bindings(core_protocol.Platform.Macos))
     assert fsm.keys_to_keep() == [["Enter"], ["Enter", "AltRight"], ["Escape"], ["Escape", "AltRight"]]
-    assert fsm.keys_to_keep_at_start() == [["Enter"], ["Escape"]]
+    assert fsm.keys_to_keep_at_start() == [["Escape"]] // Return may follow a sign typed with Option, and is the app's
     for i in 0u64..fsm.bindings.len() { if fsm.bindings[i].action_id == "dictate.primary" { fsm.bindings[i].keys = ["F9"] } }
     assert fsm.keys_to_keep_at_start().len() == 0u64
     fsm.bindings = [core_protocol.KeyBinding { action_id: "dictate.send", mode: core_protocol.TriggerMode.Chord, keys: [], display_label: "", enabled: false }]
