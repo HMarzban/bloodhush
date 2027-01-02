@@ -52,12 +52,12 @@ PLAYWRIGHT=<path to playwright-core> node tests/ui/native.mjs   # every control 
 PLAYWRIGHT=<path to playwright-core> node tests/ui/languages.mjs # a dictation in several languages, in every display
 PLAYWRIGHT=<path to playwright-core> node tests/ui/recordings.mjs # recordings, from waiting to done
 PLAYWRIGHT=<path to playwright-core> node tests/ui/receipt.mjs  # receipts, and what they say about the packages
-bash tests/linux/smoke.sh <program> <folder of models>          # also in CI: window, tray, dictation, crash, Quit, no browser
-bash tests/linux/install.sh <archive> [archive of 1.0.1]        # also in CI: update, data, removal
-bash tests/linux/memory.sh <program> <folder of models> [count] # also in CI with 30 dictations: memory of the pages, floating display alive
+bash tests/linux/smoke.sh <program> <folder of models>          # also in CI
+bash tests/linux/install.sh <archive> [archive of 1.0.1]        # also in CI
+bash tests/linux/memory.sh <program> <folder of models> [count] # also in a full CI run
 python3 tests/linux/desktop.py                                  # only on a real GNOME desktop, before a release: flash, title bar, rest, scale
 powershell -File tests\windows\smoke.ps1 [-Installer]           # also in CI
-gh workflow run ci.yml --ref <branch> -f full=true              # a push to a branch runs the small set by itself
+gh workflow run ci.yml --ref <branch> -f full=true # a push runs the small set by itself
 
 # Work on ui/ without the app: any plain file server on ui/, then index.html?sample (labelled as made up)
 
@@ -82,7 +82,7 @@ make ui-server    # 127.0.0.1 HTTP 200 /rpc + SSE /events UI server (PORT=0)
 ./out/bloodhush --transcribe sample.wav --lang en --beam 4 --context "TinyASR Blood" --format srt
 ```
 
-**[`tests/README.md`](tests/README.md): the sizes of a run and the rules for a check (seen failing once, result read in the other app, no silent second try). The testers' drivers for clean guests are in `tests/lab/`: use them, do not write new ones.**
+**Read [`tests/README.md`](tests/README.md) before you add or trust a check. Drivers for clean guests are in `tests/lab/`: use them, do not write new ones.**
 
 For UI/website edits, always verify balanced CSS braces, LF line endings (no CRLF), zero structural emojis, and live headless Chrome CDP checks (0 console/page/network errors across Dark, Light, Blood, Cyberpunk, RTL, desktop 1440px, and mobile 390px) plus real click-through assertions on every interactive control.
 
@@ -156,7 +156,7 @@ Builds are signed ad hoc and not notarized. Commit with a GitHub noreply address
 - Linux and Windows: never on a physical computer, with a real microphone, graphics card or several monitors. Recordings are WAV only. Windows files are not signed.
 - Linux: after `apt remove` GNOME keeps the key. At 1.25x on Wayland the app is a little soft (XWayland).
 - Floating display: a banner or a menu that opens during a dictation still changes the size of the window. On Linux and Windows the window of Dynamic Notch stays large for 0.6 s.
-- Auto-Detect is weak on less than a second of speech: of 80 short English phrases it took 32 for Russian or Ukrainian ("New line" among them; 1.1.1 too). Staying with the language before only moves the mistake to the first word after a change (29 to 6 %, but 33 to 85 %).
+- Auto-Detect is weak on about a second of speech: 40 % of short English phrases pass for Russian or Ukrainian ("New line" too; also in 1.1.1). To stay with the language before only moves the mistake to the first words after a change.
 - macOS 27, rare, cause unknown: Escape that cancels also reached the app in front (2 of about 159); once a text came as single letters without its Return.
 - Tried only in virtual Macs (15.7.7 and 27.3) with a computer voice: download, first open, permissions, dictation, update. The website: on the owner's phone and in Safari on a simulated iPhone, never with Android or desktop Safari.
 - Deleting a text needs a little free space on the disk.
