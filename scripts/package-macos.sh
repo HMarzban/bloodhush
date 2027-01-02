@@ -234,7 +234,7 @@ for try in 1 2 3; do
 done
 
 # Only a disk image that Apple notarizes gets a signature. With a certificate of our own macOS refuses to open the image
-# itself, one more warning than without any (seen on macOS 15.7.7).
+# itself, one more warning than without any (seen on macOS 15.7.7 and 27.3).
 if [[ "${DO_NOTARIZE}" == "1" ]]; then
   echo "[package-macos] Signing ${DMG_PATH} with '${SIGN_IDENTITY}'..."
   codesign --force --timestamp --sign "${SIGN_IDENTITY}" "${DMG_PATH}"
