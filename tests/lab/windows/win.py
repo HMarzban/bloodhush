@@ -175,11 +175,11 @@ Register-ScheduledTask -TaskName lab-desk -Action $a -Principal $p -Settings $s 
 
 
 def put(src, dst):
-    sys.exit(subprocess.call(["scp", "-q", "-r", "-P", str(SSH)] + ssh_args() + [src, "tester@127.0.0.1:" + dst]))
+    subprocess.run(["scp", "-q", "-r", "-P", str(SSH)] + ssh_args() + [src, "tester@127.0.0.1:" + dst], check=True)
 
 
 def get(src, dst):
-    sys.exit(subprocess.call(["scp", "-q", "-r", "-P", str(SSH)] + ssh_args() + ["tester@127.0.0.1:" + src, dst]))
+    subprocess.run(["scp", "-q", "-r", "-P", str(SSH)] + ssh_args() + ["tester@127.0.0.1:" + src, dst], check=True)
 
 
 def shot(p, dev=None):

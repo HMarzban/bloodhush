@@ -1,6 +1,6 @@
 # The lab: real keys, a microphone and other apps in clean guests
 
-The best drivers that the testers of 1.1.1 and 1.2 wrote, kept so that nobody writes them again. `macos/` was run from this folder on 2027-01-02, in a fresh clone of macOS 27: ready in 45 seconds. `linux/` and `windows/` are copies with shortened paths, formatted and checked for syntax, **not yet run from here**. When you use one, repair it here.
+The best drivers that the testers of 1.1.1 and 1.2 wrote, kept so that nobody writes them again. `macos/` and `windows/` were run from this folder on 2027-01-02: a fresh clone of macOS 27 was ready in 45 seconds, a fresh copy of Windows 11 in 50. `linux/` is a copy with shortened paths, formatted and checked for syntax, **not yet run from here**. When you use one, repair it here.
 
 The guests themselves are not in this repository. `LAB` is their folder, `VM` the name of the guest, `OUT` the folder for logs and pictures. Never run them on a computer that somebody works on: they press keys and empty documents.
 
@@ -8,9 +8,10 @@ The guests themselves are not in this repository. `LAB` is their folder, `VM` th
 |---|---|---|---|
 | `linux/` (inside the guest) | `lib3.py`: `dictate()`, `down()`, `up()`, a virtual kernel keyboard | `doc()` by accessibility, `saved()` by the file, `States` for the tray icon with times | `pairs`, `send`, `keys`, `new_line`, `repeats` |
 | `macos/` (`q.sh`, `on.sh`, `up12.sh`, `inst12.sh` on the Mac, the rest inside) | `seq.c`: an exact sequence of keys, pauses and clips, with key repeat; `bh.m` makes BlackHole the microphone | `ax.m` the text of the other app, `srv.py` a page that writes down every key and Enter, `clicks.m` every click that passes the display, `micwatch.m` whether the app takes sound in | `pairs`, `send`, `repeats_enter`, `repeats_chord`, `chords`, `other_key`, `idle_keys`, `new_line`, `first_timer`, `beside`, `growing`; `mem12.sh` for the memory of the display |
-| `windows/` (on the Mac) | `win.py`: keys through QEMU, `lab.py`: one PowerShell that stays open | `page.html` logs every key, text and sending; `np_read()` the saved file | `pairs`, `send`, `escape`, `other_key`, `new_line`, `long_press` |
+| `windows/` (on the Mac; `up.py ZIP` sets the guest up) | `win.py`: keys through QEMU, `lab.py`: one PowerShell that stays open | `page.html` logs every key, text and sending; `np_read()` the saved file | `pairs`, `send`, `escape`, `other_key`, `new_line`, `long_press` |
 
 - macOS: `perm15.sh` and `perm27c.sh` give the installed build its permissions without clicks. They need a guest of your own with SIP off. Keep a second guest where the app has never started, for the real dialogs.
+- Windows: give `up.py` the zip that CI built (`gh run download RUN -n release-windows-x86_64`), then the case tries what people get. `DISK` is the name of your own copy of the disk: `qemu-img create -f qcow2 -b win.qcow2 -F qcow2 NAME.qcow2`.
 - macOS: a picture through the Tart agent makes macOS ask for a permission, and the question hangs over the test. So the scripts take none without `PICS=1`; `scr` of `q.sh` takes them from outside.
 - macOS: a click into the page can take the focus from its field: reload, and it has it. A script that was cut off can leave a dictation running, and every result after it is turned round.
 - Linux: `session.sh x11|wayland` logs in again and sets up the microphone: a null sink with a clock of its own. A loopback stands still while nobody records.
