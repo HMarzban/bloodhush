@@ -307,6 +307,7 @@ void *lede_macos_audio_start_uid(const char *uid_or_null, void *user_ctx) {
         return NULL;
     }
 
+    lede_macos_mic_is_on();
     return (void *)aq;
 }
 

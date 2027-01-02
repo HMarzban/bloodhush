@@ -294,6 +294,7 @@ int32_t lede_macos_inject_text(const char *utf8_text, uint32_t restore_delay_ms,
         if (!text) return LEDE_ERR_INVALID_ARG;
         /* In front is a field for a password. LEDE_TRAY_CMD_LOCKED comes next and drops what waits: it is in History. */
         if (lede_macos_screen_is_locked()) return LEDE_INJECT_LATER;
+        lede_macos_hud_give_back_keys(); /* else the text would land in the search field of the display */
         NSPasteboard *pb = [NSPasteboard generalPasteboard];
 
         /* 0. Secure Input active (password/sudo/1Password): never synthesize keystrokes;
@@ -320,10 +321,10 @@ int32_t lede_macos_inject_text(const char *utf8_text, uint32_t restore_delay_ms,
             return plan;
         }
 
-        /* The key is pressed all the same, as ever, but the text stays on the clipboard and the person hears of it. */
+        /* No key: Finder would make a file "Pasted ….textClipping" in the open folder. The text stays on the clipboard, and
+           the person hears of it. */
         if (lede_finder_without_text_field(frontApp)) {
             lede_write_plain_text(pb, text);
-            (void)lede_press_cmd_v();
             return LEDE_INJECT_OWN_WINDOW;
         }
 

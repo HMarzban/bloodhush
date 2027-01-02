@@ -329,4 +329,66 @@ mod tests {
             .map(|source| source.matches("CGPreflightPostEventAccess()").count());
         assert_eq!(calls, [0, 0, 0]);
     }
+
+    /// Finder makes a file "Pasted ….textClipping" of a Cmd+V while no name is edited.
+    #[test]
+    fn no_key_is_pressed_in_finder_without_a_text_field() {
+        let source = include_str!("../../objc/macos_paste.m");
+        let (_, rest) = source.split_once("if (lede_finder_without_text_field(frontApp)) {").expect("the case of Finder");
+        let (finder, _) = rest.split_once("\n        }").expect("its end");
+        assert!(finder.contains("return LEDE_INJECT_OWN_WINDOW") && !finder.contains("lede_press_cmd_v"), "{finder}");
+    }
+
+    use core::ffi::{CStr, c_char, c_void};
+    unsafe extern "C" {
+        fn objc_getClass(name: *const c_char) -> *mut c_void;
+        fn class_getSuperclass(class: *mut c_void) -> *mut c_void;
+        fn class_createInstance(class: *mut c_void, extra_bytes: usize) -> *mut c_void;
+        fn class_getMethodImplementation(class: *mut c_void, name: *mut c_void) -> *const c_void;
+        fn class_respondsToSelector(class: *mut c_void, name: *mut c_void) -> bool;
+        fn sel_registerName(name: *const c_char) -> *mut c_void;
+    }
+
+    fn class(name: &CStr) -> *mut c_void {
+        let found = unsafe { objc_getClass(name.as_ptr()) };
+        assert!(!found.is_null(), "{name:?}");
+        found
+    }
+
+    /// WebKit answers `draggingUpdated:` for the page, and then macOS drops files on the Files page only.
+    #[test]
+    fn a_file_can_be_dropped_on_every_page() {
+        let studio = class(c"LedeStudioWebView");
+        for name in [c"draggingEntered:", c"draggingUpdated:", c"performDragOperation:"] {
+            let (ours, webkit) = unsafe {
+                let sel = sel_registerName(name.as_ptr());
+                (class_getMethodImplementation(studio, sel), class_getMethodImplementation(class_getSuperclass(studio), sel))
+            };
+            assert_ne!(ours, webkit, "{name:?} is left to WebKit");
+        }
+    }
+
+    /// The floating display takes the keys while its search field is typed in, and never otherwise: they belong to the app in
+    /// front. The panel is only allocated here, so no window comes to the screen.
+    #[test]
+    fn the_display_takes_the_keys_only_for_a_text_field() {
+        let panel_class = class(c"LedeHudPanel");
+        let method = |name: &CStr| unsafe {
+            let sel = sel_registerName(name.as_ptr());
+            assert!(class_respondsToSelector(panel_class, sel), "{name:?}");
+            (sel, class_getMethodImplementation(panel_class, sel))
+        };
+        let (can, can_imp) = method(c"canBecomeKeyWindow");
+        let (set, set_imp) = method(c"setTyping:");
+        unsafe {
+            let can_become_key: extern "C" fn(*mut c_void, *mut c_void) -> bool = core::mem::transmute(can_imp);
+            let set_typing: extern "C" fn(*mut c_void, *mut c_void, bool) = core::mem::transmute(set_imp);
+            let panel = class_createInstance(panel_class, 0);
+            assert!(!can_become_key(panel, can));
+            set_typing(panel, set, true);
+            assert!(can_become_key(panel, can));
+            set_typing(panel, set, false);
+            assert!(!can_become_key(panel, can));
+        }
+    }
 }

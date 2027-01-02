@@ -18,6 +18,8 @@ void        lede_macos_wake_main_loop(void); /* coalesced dispatch_async_f -> g_
 void        lede_macos_set_app_nap_active(int32_t active);
 int32_t     lede_macos_has_workspace_observer(void);
 bool        lede_macos_screen_is_locked(void); /* main thread; asks macOS, and ends a dictation when it is */
+void        lede_macos_hud_give_back_keys(void); /* main thread; a field of the display was typed in, now the app in front has the keys */
+void        lede_macos_mic_is_on(void);          /* main thread; see "Option+Escape" in macos_ui.m */
 const char *lede_internal_supported_media_exts_csv(void); /* exported by native/host/src/media.rs */
 void        lede_internal_bump_active_app_gen(void);      /* exported by native/host/src/shim.rs */
 int32_t     lede_internal_paste_plan(bool own_window, bool this_app, bool any_app); /* src/paste_policy.rs, like the next three */

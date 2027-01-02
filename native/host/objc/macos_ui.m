@@ -1,4 +1,5 @@
 #import <Cocoa/Cocoa.h>
+#import <Carbon/Carbon.h>
 #import <WebKit/WebKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <AVFoundation/AVFoundation.h>
@@ -227,6 +228,11 @@ static NSArray<NSString *> *lede_dropped_paths(id<NSDraggingInfo> sender) {
     return [super draggingEntered:sender];
 }
 
+/* WebKit answers for the page, and only the Files page takes files: on every other one macOS then drops nothing. */
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender {
+    return lede_dropped_paths(sender).count > 0 ? NSDragOperationCopy : [super draggingUpdated:sender];
+}
+
 - (void)draggingExited:(id<NSDraggingInfo>)sender {
     [self evaluateJavaScript:@"document.getElementById('file-dropzone')?.classList.remove('is-dragover');"
            completionHandler:nil];
@@ -254,14 +260,86 @@ static NSArray<NSString *> *lede_dropped_paths(id<NSDraggingInfo> sender) {
 }
 @end
 
-/* ---- Non-activating HUD NSPanel & first-mouse WKWebView subclasses ---- */
+/* ---- Non-activating HUD NSPanel & first-mouse WKWebView subclasses ----
+   The keys belong to the app in front. Only while a text field of the display is typed in (the search of its language list)
+   does the display take them, and it gives them back when the field closes, and before every paste. The app in front stays
+   the active one all the time. */
 @interface LedeHudPanel : NSPanel
+@property (nonatomic, assign) BOOL typing;
+- (void)setTyping:(BOOL)typing into:(NSView *)page;
 @end
 
+/* What is typed there is for the field: Escape closes the list, and must not cancel the running dictation as well. */
+static _Atomic int g_hud_typing = 0;
+
 @implementation LedeHudPanel
-- (BOOL)canBecomeKeyWindow { return NO; }
+- (BOOL)canBecomeKeyWindow { return self.typing; }
 - (BOOL)canBecomeMainWindow { return NO; }
+- (void)setTyping:(BOOL)typing into:(NSView *)page {
+    if (typing && self.isVisible) {
+        self.typing = YES;
+        [self makeFirstResponder:page];
+        [self makeKeyWindow];
+        return;
+    }
+    self.typing = NO;
+    if (!self.isKeyWindow || !self.isVisible) return;
+    if (NSApp.active && NSApp.mainWindow) { /* our own window is the one in front */
+        [NSApp.mainWindow makeKeyWindow];
+        return;
+    }
+    /* Only a window that leaves the screen gives the keys back to another app. Nothing is drawn in between. */
+    [NSAnimationContext beginGrouping];
+    [self orderOut:nil];
+    [self orderFrontRegardless];
+    [NSAnimationContext endGrouping];
+}
+- (void)becomeKeyWindow {
+    [super becomeKeyWindow];
+    atomic_store(&g_hud_typing, 1);
+}
+- (void)resignKeyWindow {
+    atomic_store(&g_hud_typing, 0);
+    [super resignKeyWindow];
+}
 @end
+
+void lede_macos_hud_give_back_keys(void) {
+    for (NSWindow *window in NSApp.windows) {
+        if ([window isKindOfClass:LedeHudPanel.class]) [(LedeHudPanel *)window setTyping:NO into:nil];
+    }
+}
+
+/* Hears from the page of the display, by the script below, whether a text field is typed in. */
+@interface LedeHudTypingHandler : NSObject <WKScriptMessageHandler>
+@end
+
+@implementation LedeHudTypingHandler
+- (void)userContentController:(WKUserContentController *)controller
+      didReceiveScriptMessage:(WKScriptMessage *)message {
+    (void)controller;
+    NSWindow *panel = message.webView.window;
+    if ([panel isKindOfClass:LedeHudPanel.class] && [message.body isKindOfClass:NSNumber.class]) {
+        [(LedeHudPanel *)panel setTyping:[message.body boolValue] into:message.webView];
+    }
+}
+@end
+
+/* A window without the keys gets no focus events, so the page is looked at after every click and every change of its parts. */
+static NSString *const kLedeHudTypingScript =
+    @"(function(){"
+    @"  var typing = false;"
+    @"  function look(ev) {"
+    @"    var el = document.activeElement;"
+    @"    var now = !!el && el.matches('input:not([type=button]):not([type=checkbox]):not([type=radio]):not([type=range]),textarea');"
+    @"    if (now === typing && !(now && ev && ev.type === 'click' && !document.hasFocus())) return;"
+    @"    typing = now;"
+    @"    window.webkit.messageHandlers.bloodhushTyping.postMessage(now);"
+    @"  }"
+    @"  document.addEventListener('click', look);"
+    @"  document.addEventListener('focusin', look);"
+    @"  new MutationObserver(function() { look(null); }).observe(document, { childList: true, subtree: true });"
+    @"})();";
 
 /* The notch stays on the screen while it rests, and a window takes every click in its frame. So its window shrinks to the shape
    that is seen, while the page inside keeps its size and place: nothing in it moves when the window grows again. */
@@ -397,12 +475,15 @@ static int64_t lede_locked_since(void) {
     return MAX([session[@"CGSSessionScreenLockedTime"] longLongValue], 1);
 }
 
+static void lede_give_back_option_escape(void *unused);
+
 @implementation LedeAppDelegate
 /* Main thread. The key listener is told first, so that no press comes after the command. */
 - (void)setScreenLocked:(BOOL)locked {
     if (atomic_exchange(&g_screen_locked, locked) == (int)locked || !locked || !self.rustCtx) return;
     /* A key that is held now is let go behind the lock, where nobody tells us */
     lede_internal_push_key_event(self.rustCtx, LEDE_KEY_FLAGS, 0, 0, 0, lede_internal_now_ms());
+    lede_give_back_option_escape(NULL);
     lede_internal_push_tray_cmd(self.rustCtx, LEDE_TRAY_CMD_LOCKED);
     lede_macos_wake_main_loop();
 }
@@ -491,6 +572,38 @@ static int64_t lede_locked_since(void) {
 }
 @end
 
+/* ---- Option+Escape while Option is held to dictate ----
+   Escape cancels the dictation, but the listener below only listens, so the app in front gets Option+Escape as well: "complete
+   the word", and TextEdit writes one. A listener that may swallow keys would have every key of the Mac wait for this process.
+   So macOS is asked for this one shortcut instead (our listener still hears it), from the moment the microphone goes on with
+   Option down until Option is let go. All other keys, and Option+Escape at any other time, are left alone. */
+#define LEDE_MODS_SHIFT ((1u << 0) | (1u << 1))
+#define LEDE_MODS_OPTION ((1u << 4) | (1u << 5))
+static EventHotKeyRef g_option_escape = NULL; /* main thread */
+static _Atomic int g_option_escape_held = 0;
+
+static void lede_give_back_option_escape(void *unused) {
+    (void)unused;
+    atomic_store(&g_option_escape_held, 0);
+    if (g_option_escape) UnregisterEventHotKey(g_option_escape);
+    g_option_escape = NULL;
+}
+
+static bool lede_option_is_down(void) {
+    return (CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState) & kCGEventFlagMaskAlternate) != 0;
+}
+
+void lede_macos_mic_is_on(void) {
+    if (!NSApp || g_option_escape || !pthread_main_np() || !lede_option_is_down()) return;
+    atomic_store(&g_option_escape_held, 1);
+    EventHotKeyID name = { 'LEDE', 1 };
+    if (RegisterEventHotKey(kVK_Escape, optionKey, name, GetApplicationEventTarget(), 0, &g_option_escape) != noErr) {
+        g_option_escape = NULL;
+    }
+    /* Let go in the meantime: the listener may have heard it before it knew */
+    if (!g_option_escape || !lede_option_is_down()) lede_give_back_option_escape(NULL);
+}
+
 /* ---- Global CGEventTap hotkey state (mutex synchronized) ---- */
 typedef struct {
     pthread_mutex_t mu;
@@ -565,6 +678,10 @@ static WKWebViewConfiguration *lede_make_webview_config(LedeMacState *st, BOOL i
             @"    document.addEventListener('DOMContentLoaded', applyChrome, { once: true });"
             @"  }"
             @"})();"];
+    }
+    if (!isStudio) {
+        bootstrap = [bootstrap stringByAppendingString:kLedeHudTypingScript];
+        [ucc addScriptMessageHandler:[[LedeHudTypingHandler alloc] init] name:@"bloodhushTyping"];
     }
     WKUserScript *script = [[WKUserScript alloc]
         initWithSource:bootstrap
@@ -662,8 +779,12 @@ static CGEventRef lede_event_tap_cb(CGEventTapProxy proxy, CGEventType type,
 
     uint16_t kc = (uint16_t)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
     uint32_t mods = lede_cg_flags_to_mods(CGEventGetFlags(event));
+    if (!(mods & LEDE_MODS_OPTION) && atomic_load(&g_option_escape_held)) {
+        dispatch_async_f(dispatch_get_main_queue(), NULL, lede_give_back_option_escape);
+    }
     uint32_t prev_mods = tap_st->prev_mods;
     tap_st->prev_mods = mods;
+    if (kind == LEDE_KEY_DOWN && atomic_load(&g_hud_typing) && !(mods & ~LEDE_MODS_SHIFT)) return event;
     uint64_t ts = lede_internal_now_ms();
     if (kind == LEDE_KEY_FLAGS) {
         tap_st->last_flags_ms = ts;
@@ -1409,6 +1530,7 @@ int32_t lede_macos_set_hud(void *ptr, int32_t visible, int32_t click_through,
             }
             st->hud_panel.ignoresMouseEvents = YES;
             g_hud_reveal++;
+            st->hud_panel.typing = NO;
             [st->hud_panel orderOut:nil];
             st->hud_panel.alphaValue = 1.0;
             [(LedeHudContainer *)st->hud_panel.contentView tellPointer:nil];
@@ -1626,6 +1748,7 @@ int32_t lede_macos_hotkey_stop(void *ptr) {
     pthread_mutex_unlock(&st->key_tap.mu);
 
     pthread_join(st->key_tap.thread, NULL);
+    lede_give_back_option_escape(NULL); /* nobody hears any more that Option is let go */
 
     pthread_mutex_lock(&st->key_tap.mu);
     st->key_tap.thread_alive = 0;
@@ -1837,8 +1960,7 @@ void lede_macos_shutdown(void *ptr) {
         if (st->hud_webview) {
             [st->hud_webview stopLoading];
             st->hud_webview.navigationDelegate = nil;
-            [st->hud_webview.configuration.userContentController
-                removeScriptMessageHandlerForName:@"bloodhush"];
+            [st->hud_webview.configuration.userContentController removeAllScriptMessageHandlers];
         }
         if (st->status_item) {
             [[NSStatusBar systemStatusBar] removeStatusItem:st->status_item];
