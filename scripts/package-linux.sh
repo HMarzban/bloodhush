@@ -30,8 +30,8 @@ case "$(readelf -h "${BIN}" | sed -n 's/^ *Machine: *//p')" in
   *AArch64*) ARCH=aarch64 DEB_ARCH=arm64 ;;
   *) fail "${BIN} is for an unknown kind of computer" ;;
 esac
-VERSION="$(sed -n 's/^pub const LEDE_VERSION: str = "\([^"]*\)".*/\1/p' "${ROOT}/packages/lede_app/src/main.blood" | head -n 1)"
-[[ -n "${VERSION}" ]] || fail "no version in main.blood"
+VERSION="$(sed -n 's/^pub const APP_VERSION: str = "\([^"]*\)".*/\1/p' "${ROOT}/packages/core_protocol/src/protocol.blood" | head -n 1)"
+[[ -n "${VERSION}" ]] || fail "no APP_VERSION in protocol.blood"
 DEB_VERSION="${VERSION/-/\~}" # 1.1.0~rc1 comes before 1.1.0
 GLIBC="$(readelf -W --dyn-syms "${BIN}" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1 | cut -d_ -f2)"
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "${ROOT}" log -1 --format=%ct 2>/dev/null || date +%s)}"

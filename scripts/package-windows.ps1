@@ -20,8 +20,8 @@ function Stop-With([string]$Text) { Write-Host "[package-windows] ERROR: $Text";
 
 if (-not (Test-Path $BuiltExe)) { Stop-With "out\bloodhush.exe is missing. Build first: blood build lede_app.main -o out\bloodhush.exe" }
 if (-not (Test-Path (Join-Path $RootDir "ui\index.html"))) { Stop-With "the pages are missing in ui" }
-$Found = Select-String -Path (Join-Path $RootDir "packages\lede_app\src\main.blood") -Pattern '^pub const LEDE_VERSION: str = "([^"]+)"'
-if (-not $Found) { Stop-With "no LEDE_VERSION in main.blood" }
+$Found = Select-String -Path (Join-Path $RootDir "packages\core_protocol\src\protocol.blood") -Pattern '^pub const APP_VERSION: str = "([^"]+)"'
+if (-not $Found) { Stop-With "no APP_VERSION in protocol.blood" }
 $Version = $Found.Matches[0].Groups[1].Value
 
 # A program with windows, not one for a terminal: without this a black box opens beside the app. It is the same change that

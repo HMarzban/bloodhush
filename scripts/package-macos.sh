@@ -31,8 +31,8 @@ fi
 export PATH="${HOME}/.blood/bin:${PATH}"
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
 
-# Extract version from packages/lede_app/src/main.blood unless overridden
-VERSION="${LEDE_VERSION:-$(sed -n 's/^pub const LEDE_VERSION: str = "\([^"]*\)"/\1/p' "${ROOT_DIR}/packages/lede_app/src/main.blood" | head -n 1)}"
+# Extract version from packages/core_protocol/src/protocol.blood unless overridden
+VERSION="${LEDE_VERSION:-$(sed -n 's/^pub const APP_VERSION: str = "\([^"]*\)"/\1/p' "${ROOT_DIR}/packages/core_protocol/src/protocol.blood" | head -n 1)}"
 VERSION="${VERSION:-1.0.0}"
 
 mkdir -p "${OUT_DIR}"
