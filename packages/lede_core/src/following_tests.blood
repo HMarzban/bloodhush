@@ -339,3 +339,45 @@ test "to find the language, no more models are opened than stay in memory, and o
         assert short_words(mut ctrl, mut now, unsure([("de", 0.3f32), ("en", 0.2f32)]), []) == "en"
     }
 }
+
+test "the languages to detect: each once, by the code of its recognizer, and only while its model is here" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed(["en-ru-uk", "ku"])?
+        let ctrl = LedeController.init()?
+        let now = 0u64
+        // To the detector "ku" is both Kurdish languages, to the recognizer only Kurmanji
+        let _ = short_words(mut ctrl, mut now, unsure([("en", 0.9f32)]), [])
+        assert FakeAsrCtrl.last_lid_candidates() == "en,ru,uk,ku-Kurmanji,ku-Sorani"
+
+        let _ = rpc(mut ctrl, "asr.setConfig", "{\"lidCandidates\":[\"ckb\",\"en\"]}")
+        let _ = short_words(mut ctrl, mut now, unsure([("en", 0.9f32)]), [])
+        assert FakeAsrCtrl.last_lid_candidates() == "ku-Sorani,en"
+
+        // The model of a chosen language is deleted: what is left counts, and with nothing left all that is installed
+        let _ = rpc(mut ctrl, "model.delete", "{\"packId\":\"ku\"}")
+        let _ = short_words(mut ctrl, mut now, unsure([("en", 0.9f32)]), [])
+        assert FakeAsrCtrl.last_lid_candidates() == "en"
+        let _ = rpc(mut ctrl, "asr.setConfig", "{\"lidCandidates\":[\"ku-Sorani\"]}")
+        let _ = short_words(mut ctrl, mut now, unsure([("en", 0.9f32)]), [])
+        assert FakeAsrCtrl.last_lid_candidates() == "en,ru,uk"
+    }
+}
+
+test "with one language to detect the text begins at once, however unsure the sound is" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed(["en-ru-uk"])?
+        let ctrl = LedeController.init()?
+        let now = 0u64
+        FakeAsrCtrl.set_next_heard(.Some(unsure([("en", 0.2f32)])))
+        let _ = rpc(mut ctrl, "dictation.start", "{\"source\":\"mic\"}")
+        speak(mut ctrl, mut now, 12u64)
+        assert FakeAsrCtrl.session_history().len() == 0u64
+        let _ = rpc(mut ctrl, "dictation.cancel", "{}")
+
+        let _ = rpc(mut ctrl, "asr.setConfig", "{\"lidCandidates\":[\"en\"]}")
+        let _ = rpc(mut ctrl, "dictation.start", "{\"source\":\"mic\"}")
+        speak(mut ctrl, mut now, 12u64)
+        assert FakeAsrCtrl.session_history().len() == 1u64
+        assert FakeAsrCtrl.languages_read().len() == 0u64
+    }
+}

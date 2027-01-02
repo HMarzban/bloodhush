@@ -669,19 +669,17 @@ priv fn pack_id_for_lang(lang: str) -> str {
     }
 }
 
-/// Comma-separated TinyLID candidates: the user's `lidCandidates`, else every language of an installed pack.
+/// Comma-separated TinyLID candidates: the languages a person chose whose models are here, or all that are here when none
+/// of them is left. Each stands there once, by the code its recognizer takes: "ku" means Kurmanji there, but to TinyLID
+/// both Kurdish languages, so beside "ku-Sorani" it would take the Sorani speech.
 priv fn lid_candidates_csv(ctrl: LedeController) -> str {
     let out: Vec<str> = []
     for c in ctrl.store.settings.asr.lid_candidates {
         let canon = core_models.canonical_tinyasr_lang(c)
-        if canon != "" && !out.contains(canon) { out.push(canon) }
+        if canon != "" && !out.contains(canon) && is_lang_installed(ctrl, canon) { out.push(canon) }
     }
-    if out.len() > 0u64 { return std.text.join(out, ",") }
-    for p in ctrl.models.packs {
-        if !(p.status is core_protocol.ModelStatus.Installed) { continue }
-        for l in p.languages {
-            if !out.contains(l) { out.push(l.clone()) }
-        }
+    if out.len() == 0u64 {
+        for l in installed_languages(ctrl) { if !out.contains(l) { out.push(l.clone()) } }
     }
     std.text.join(out, ",")
 }
@@ -1448,7 +1446,8 @@ priv fn native_name_for_lang(ctrl: LedeController, lang: str) -> str {
 priv fn resolve_lid(mut ctrl: LedeController, force: bool) -> Option<str> needs { DesktopHost, AsrEngine } {
     let full = ctrl.lid_buffer.len() >= LID_MAX_BUFFER_SAMPLES
     let enough = if full || force { 1u64 } else { LID_MIN_SPEECH_SAMPLES }
-    let heard = AsrEngine.hear_language(ctrl.lid_buffer.view_of(), enough, lid_candidates_csv(ctrl), "")
+    let langs = lid_candidates_csv(ctrl)
+    let heard = AsrEngine.hear_language(ctrl.lid_buffer.view_of(), enough, langs, "")
     if heard.voiced < LID_MIN_SPEECH_SAMPLES && !full && !force { return .None }
     let restricted_canon = core_models.canonical_tinyasr_lang(heard.lang ?? "")
     let any = core_models.canonical_tinyasr_lang(heard.any_lang ?? "")
@@ -1461,7 +1460,8 @@ priv fn resolve_lid(mut ctrl: LedeController, force: bool) -> Option<str> needs 
     }
     let conf = heard.prob
     let lang = core_models.canonical_tinyasr_lang(raw_lang)
-    if conf < LID_CONFIDENCE_THRESHOLD {
+    // With one language there is nothing to wait for
+    if conf < LID_CONFIDENCE_THRESHOLD && langs.contains(",") {
         if !full && !force { return .None }
         if read_to_decide(mut ctrl, heard) is .Some(c) {
             conf = c.prob
