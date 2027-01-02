@@ -36,7 +36,7 @@ On this computer: `make lint test-rust test-blood`, and the page suites in `test
 | `linux/` tests of the crate with a screen and a sound server | in CI without these packages: red, not skipped |
 | `lab/macos/case_send.sh` | letters instead of a paste, rare: Safari 27 does it when the same text comes twice and the page emptied its field at once. Two sentences now take turns |
 | `ui/native.mjs`, two modifiers saved; the sample moves | red without a fault in the app, three suites at once on a busy computer: one waited 300 ms, one wanted 10 pictures. Now they wait for the state |
-| `lab/macos/case_update.sh` | an ad hoc update over an ad hoc version: the key and the microphone are gone, 7 of 7 on macOS 15.7.7, 3 of 3 on 27.3 |
+| `lab/macos/case_update.sh` | an ad hoc update over an ad hoc version: the key and the microphone are gone, 3 of 3 on macOS 15.7.7 and on 27.3 |
 | `scripts/check-requirement.sh` | ad hoc over a certificate, another certificate, and a requirement with the name only: each ends with 1 |
 | All others | not written down yet. Add a line when you touch one |
 
