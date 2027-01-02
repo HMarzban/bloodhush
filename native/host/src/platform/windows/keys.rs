@@ -129,6 +129,9 @@ fn writes_nothing(vk: u16) -> bool {
     matches!(vk, 0x03 | 0x08 | 0x09 | 0x0D | 0x13 | 0x14 | 0x1B | 0x21..=0x28 | 0x2C..=0x2E | 0x5D | 0x70..=0x87 | 0x90 | 0x91)
 }
 
+/// A key that is held comes again within this time. Filter Keys lets it wait for two seconds at most.
+const REPEATS_WITHIN_MS: u64 = 2100;
+
 const SHIFTS: u32 = 0x3;
 const RIGHT_ALT: u32 = 1 << 5;
 
@@ -149,8 +152,9 @@ struct Keyboard {
     last_mods_ms: u64,
     /// The keyboard has an AltGr, so that Right Alt with a letter writes as well.
     alt_gr: bool,
-    /// Keys whose press the app in front did not get, so that it does not get their release either.
-    kept: Vec<u16>,
+    /// Keys whose press the app in front did not get, so that it does not get their release either, and when each was last
+    /// pressed or repeated. Windows does not count such a key as down: nobody can ask whether it still is.
+    kept: Vec<(u16, u64)>,
 }
 
 impl Keyboard {
@@ -202,12 +206,18 @@ impl Keyboard {
         out
     }
 
-    /// Lets go of everything that `held` does not confirm.
-    fn release(&mut self, held: impl Fn(u16) -> bool) -> Vec<Out> {
+    /// Nothing is held any more, whatever the last events said.
+    fn release_all(&mut self) -> Vec<Out> {
+        self.kept.clear();
+        self.release(0, |_| false)
+    }
+
+    /// Lets go of everything that `held` does not confirm. A key that was kept counts as held as long as it repeats.
+    fn release(&mut self, now_ms: u64, held: impl Fn(u16) -> bool) -> Vec<Out> {
         let mut out = Vec::new();
-        let up: Vec<u16> = self.told.iter().copied().filter(|&k| !held(k)).collect();
+        let repeats = |k| self.kept.iter().any(|&(kept, at)| kept == k && now_ms.saturating_sub(at) <= REPEATS_WITHIN_MS);
+        let up: Vec<u16> = self.told.iter().copied().filter(|&k| !held(k) && !repeats(k)).collect();
         self.told.retain(|k| !up.contains(k));
-        self.kept.retain(|&k| held(k));
         for vk in up {
             out.push(Out { kind: KEY_UP, repeat: false, vk, mods: self.mods });
         }
@@ -225,10 +235,15 @@ impl Keyboard {
     }
 
     /// Whether this event stays here. Comes after `event`, which knows the modifiers.
-    fn keep(&mut self, vk: u16, down: bool, chords: &[u32], speaking: &[u32]) -> bool {
-        let known = self.kept.iter().position(|&k| k == vk);
+    fn keep(&mut self, vk: u16, down: bool, now_ms: u64, chords: &[u32], speaking: &[u32]) -> bool {
+        // After a longer silence it is a new press, and the release was lost, for example in a window with more rights
+        self.kept.retain(|&(k, at)| k != vk || !down || now_ms.saturating_sub(at) <= REPEATS_WITHIN_MS);
+        let known = self.kept.iter().position(|&(k, _)| k == vk);
         match (known, down) {
-            (Some(_), true) => true,
+            (Some(at), true) => {
+                self.kept[at].1 = now_ms;
+                true
+            }
             (Some(at), false) => {
                 self.kept.swap_remove(at);
                 true
@@ -238,7 +253,7 @@ impl Keyboard {
                 if speaking.iter().any(|&c| is_pressed(c, vk, self.mods))
                     || self.told.iter().all(|&k| k == vk) && chords.iter().any(|&c| is_chord(c, vk, self.mods)) =>
             {
-                self.kept.push(vk);
+                self.kept.push((vk, now_ms));
                 true
             }
             _ => false,
@@ -295,7 +310,7 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
                 }
                 let before = kb.kept.len();
                 let keep = match (OUR_CHORDS.lock(), WHILE_SPEAKING.lock()) {
-                    (Ok(chords), Ok(speaking)) => kb.keep(vk, down, &chords, &speaking),
+                    (Ok(chords), Ok(speaking)) => kb.keep(vk, down, now, &chords, &speaking),
                     _ => false,
                 };
                 (events, down && kb.lone_menu_key(), keep, kb.kept.len() > before)
@@ -367,7 +382,7 @@ fn run(started: mpsc::Sender<bool>) {
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
         match msg.message {
             WM_TIMER => {
-                let (events, more) = KEYBOARD.with_borrow_mut(|kb| (kb.release(is_down), kb.anything_down()));
+                let (events, more) = KEYBOARD.with_borrow_mut(|kb| (kb.release(monotonic_elapsed_ms(), is_down), kb.anything_down()));
                 tell(&events);
                 if !more {
                     HELD_TIMER.with(|t| {
@@ -375,7 +390,7 @@ fn run(started: mpsc::Sender<bool>) {
                     });
                 }
             }
-            RELEASE_ALL => tell(&KEYBOARD.with_borrow_mut(|kb| kb.release(|_| false))),
+            RELEASE_ALL => tell(&KEYBOARD.with_borrow_mut(Keyboard::release_all)),
             MASK_LONE_MODIFIER => {
                 if KEYBOARD.with_borrow(Keyboard::lone_menu_key) {
                     mask_menu_key();
@@ -556,7 +571,7 @@ mod tests {
         kb.event(0x4C, true, false, 3, |_| true);
         assert!(kb.anything_down());
         // Win and L were released while the hook was deaf
-        let out = kb.release(|_| false);
+        let out = kb.release_all();
         assert_eq!(out.last(), Some(&flags(0, 0)));
         assert!(out.iter().any(|e| e.kind == KEY_UP && e.vk == 0x4C));
         assert!(!kb.anything_down());
@@ -575,21 +590,21 @@ mod tests {
         const D: u16 = 0x44;
         let ours = [(0x13 << 16) | u32::from(D)]; // Left Alt, Shift on either side, D
         let mut kb = Keyboard { mods: 0x12, ..Default::default() };
-        assert!(kb.keep(D, true, &ours, &[]) && kb.keep(D, true, &ours, &[]), "the press and its repeats");
+        assert!(kb.keep(D, true, 0, &ours, &[]) && kb.keep(D, true, 0, &ours, &[]), "the press and its repeats");
         kb.mods = 0;
-        assert!(kb.keep(D, false, &ours, &[]), "the release, also when Alt came up first");
-        assert!(!kb.keep(D, true, &ours, &[]) && !kb.keep(D, false, &ours, &[]), "a plain d");
+        assert!(kb.keep(D, false, 0, &ours, &[]), "the release, also when Alt came up first");
+        assert!(!kb.keep(D, true, 0, &ours, &[]) && !kb.keep(D, false, 0, &ours, &[]), "a plain d");
         for mods in [0x10, 0x22, 0x16, 0x02] {
             kb.mods = mods;
-            assert!(!kb.keep(D, true, &ours, &[]), "{mods:#x} is another chord");
+            assert!(!kb.keep(D, true, 0, &ours, &[]), "{mods:#x} is another chord");
         }
         kb.mods = 0x12;
         kb.told.push(0x41);
-        assert!(!kb.keep(D, true, &ours, &[]), "with another key it is no chord for the app either");
+        assert!(!kb.keep(D, true, 0, &ours, &[]), "with another key it is no chord for the app either");
         kb.told.clear();
-        assert!(!kb.keep(D, true, &[], &[]) && !kb.keep(0x45, true, &ours, &[]));
+        assert!(!kb.keep(D, true, 0, &[], &[]) && !kb.keep(0x45, true, 0, &ours, &[]));
         kb.mods = 0x01;
-        assert!(!kb.keep(D, true, &[(0x03 << 16) | u32::from(D)], &[]), "a capital letter is never ours");
+        assert!(!kb.keep(D, true, 0, &[(0x03 << 16) | u32::from(D)], &[]), "a capital letter is never ours");
     }
 
     #[test]
@@ -599,17 +614,49 @@ mod tests {
         let speaking = [u32::from(ENTER), u32::from(ENTER) | (0x20 << 16)];
         let mut kb = Keyboard::default();
         kb.told.push(F8); // the key of the dictation, still held
-        assert!(kb.keep(ENTER, true, &[], &speaking));
-        assert!(kb.keep(ENTER, true, &[], &[]), "the repeats, when the recording is over");
-        assert!(kb.keep(ENTER, false, &[], &[]), "and the release");
-        assert!(!kb.keep(ENTER, true, &[], &[]), "the next one is for the app");
+        assert!(kb.keep(ENTER, true, 0, &[], &speaking));
+        assert!(kb.keep(ENTER, true, 0, &[], &[]), "the repeats, when the recording is over");
+        assert!(kb.keep(ENTER, false, 0, &[], &[]), "and the release");
+        assert!(!kb.keep(ENTER, true, 0, &[], &[]), "the next one is for the app");
         kb.mods = 0x20;
-        assert!(kb.keep(ENTER, true, &[], &speaking), "with Right Alt held");
-        kb.keep(ENTER, false, &[], &speaking);
+        assert!(kb.keep(ENTER, true, 0, &[], &speaking), "with Right Alt held");
+        kb.keep(ENTER, false, 0, &[], &speaking);
         kb.mods = 0x01;
-        assert!(!kb.keep(ENTER, true, &[], &speaking), "Shift+Enter is a new line in a chat");
+        assert!(!kb.keep(ENTER, true, 0, &[], &speaking), "Shift+Enter is a new line in a chat");
         kb.mods = 0;
-        assert!(!kb.keep(0x41, true, &[], &speaking));
+        assert!(!kb.keep(0x41, true, 0, &[], &speaking));
+    }
+
+    #[test]
+    fn a_key_of_ours_stays_ours_however_long_it_is_held() {
+        const ENTER: u16 = 0x0D;
+        let speaking = [u32::from(ENTER)];
+        let mut kb = Keyboard::default();
+        // Windows says that a key is up which the hook swallowed
+        let nothing_down = |_: u16| false;
+        assert_eq!(kb.event(ENTER, true, true, 1000, nothing_down).len(), 1);
+        assert!(kb.keep(ENTER, true, 1000, &[], &speaking));
+        for at in (1500..6000).step_by(33) {
+            assert_eq!(kb.release(at, nothing_down), [], "the look twice a second does not let go of it");
+            assert!(kb.event(ENTER, true, false, at, nothing_down).iter().all(|e| e.repeat), "nor is it a new press");
+            assert!(kb.keep(ENTER, true, at, &[], &[]), "the app in front gets none of the repeats");
+        }
+        assert_eq!(kb.event(ENTER, false, false, 6000, nothing_down)[0].kind, KEY_UP);
+        assert!(kb.keep(ENTER, false, 6000, &[], &[]));
+        assert!(!kb.keep(ENTER, true, 6100, &[], &[]), "the next press is for the app");
+    }
+
+    #[test]
+    fn a_key_of_ours_whose_release_was_lost_is_not_ours_for_good() {
+        const ENTER: u16 = 0x0D;
+        let mut kb = Keyboard::default();
+        kb.event(ENTER, true, true, 1000, |_| false);
+        assert!(kb.keep(ENTER, true, 1000, &[], &[u32::from(ENTER)]));
+        assert_eq!(kb.release(9000, |_| false)[0].kind, KEY_UP);
+        assert!(!kb.keep(ENTER, true, 9100, &[], &[]), "a new press");
+        assert!(kb.keep(ENTER, true, 9200, &[], &[u32::from(ENTER)]));
+        kb.release_all();
+        assert!(!kb.keep(ENTER, true, 9300, &[], &[]), "the lock screen took the keyboard");
     }
 
     #[test]
