@@ -523,7 +523,7 @@ pub fn build_cli_record(
     lang: str,
     prof: core_protocol.ContextProfile,
 ) -> core_protocol.TranscriptRecord {
-    let cleaned = core_context.post_process(res.text, prof, [], [])
+    let cleaned = core_context.post_process(res.text, core_context.profile_for_language(prof, lang), [], [])
     let last_word_ms = match res.words.get_view(res.words.len() - std.num.min(res.words.len(), 1u64)) {
         .Some(w) => w.end_ms
         .None => 0u64

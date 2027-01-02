@@ -2028,7 +2028,7 @@ function renderShortcutList(state, selected) {
 }
 
 const CLEANUP_RULES = [
-  ["removeFillers", "Remove fillers", "Drops um, uh, like"],
+  ["removeFillers", "Remove fillers", "Drops um, uh, you know. English only"],
   ["selfCorrection", "Self-correction", "Applies spoken corrections such as “scratch that”"],
   ["smartPunctuation", "Smart punctuation", "Punctuation and capitalization"],
   ["autoParagraph", "Auto-paragraph", "Splits long transcripts into paragraphs"],

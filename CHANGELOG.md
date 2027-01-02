@@ -23,7 +23,8 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Chan
 
 ### Fixed
 
-- **A word said alone is written.** "Stop", "save" and "new line" often gave nothing. Of 45 short English phrases, spoken by three computer voices, 24 came back empty from a file and 9 from a dictation. Now none does.
+- **A word said alone is written.** "Stop" and "save" often gave nothing. Of 45 short English phrases, spoken by three computer voices, 24 came back empty from a file and 9 from a dictation. Now none does.
+- **"Remove fillers" leaves other languages alone.** It took out "um" and "er" everywhere, and they are ordinary words in German, Portuguese, Dutch and other languages. Now it works on English only.
 - Fewer words are lost when a recording begins in the middle of a sentence.
 - **Linux: the floating display no longer stands still.** When the sound server did not answer, it kept the old text until the app was started again. Bloodhush now plays its sounds outside the pages, as on the Mac.
 - Linux: Bloodhush no longer takes more memory with each dictation. After 300 of them its pages hold about 130 MB instead of 240.
@@ -43,6 +44,14 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Chan
 - macOS: a file can be dropped on every page, not only on Files.
 - macOS: Escape while you hold right Option no longer writes an "I" into some apps.
 - macOS: dictating with Finder in front no longer makes a "Pasted ….textClipping" file. The text waits on the clipboard.
+
+### Known issues
+
+All of them were in 1.1.0 too.
+
+- Two dictations less than a second apart: one of the two texts can be missing in your document. Both are in History. Seen on Windows, in a virtual machine.
+- Commit & Return pressed while you still hold the dictation key loses that recording. Let go first, or start with a tap.
+- "New line" said alone writes a full stop. In the middle of a dictation it starts a new line.
 
 ## [1.1.0] - 2027-01-02
 

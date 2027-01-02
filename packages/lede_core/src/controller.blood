@@ -2444,12 +2444,6 @@ priv fn stop_dictation_internal(
     }
 
     let prof = resolve_effective_profile(ctrl)
-    let cleaned = core_context.post_process(
-        raw_text,
-        prof,
-        ctrl.store.settings.dictionary.view_of(),
-        ctrl.store.settings.snippets.view_of(),
-    )
     let lang = match ctrl.dictation.detected_lang {
         .Some(l) => l.clone()
         .None => if ctrl.dictation.active_lang_setting != "auto" {
@@ -2458,6 +2452,12 @@ priv fn stop_dictation_internal(
             "en"
         }
     }
+    let cleaned = core_context.post_process(
+        raw_text,
+        core_context.profile_for_language(prof, lang),
+        ctrl.store.settings.dictionary.view_of(),
+        ctrl.store.settings.snippets.view_of(),
+    )
     let rtl = core_models.is_rtl_language(lang)
 
     let should_rewrite = ctrl.only_saved == "" && (ctrl.store.settings.rewrite_config.enabled || ctrl.rewrite_next_utterance)
@@ -4655,16 +4655,16 @@ priv fn file_record(
     now_ms: u64,
 ) -> core_protocol.TranscriptRecord needs { std.sys.Clock } {
     let raw = if job.words.len() > 0u64 { join_word_timestamps(job.words.view_of()).trim() } else { job.text.trim() }
-    let cleaned = core_context.post_process(
-        raw,
-        prof,
-        ctrl.store.settings.dictionary.view_of(),
-        ctrl.store.settings.snippets.view_of(),
-    )
     let lang = match job.detected_lang {
         .Some(l) => l.clone()
         .None => if job.lang == "auto" { LID_FALLBACK_LANG } else { core_models.canonical_tinyasr_lang(job.lang) }
     }
+    let cleaned = core_context.post_process(
+        raw,
+        core_context.profile_for_language(prof, lang),
+        ctrl.store.settings.dictionary.view_of(),
+        ctrl.store.settings.snippets.view_of(),
+    )
     let last_word_ms = if job.words.len() > 0u64 { job.words[job.words.len() - 1u64].end_ms } else { 0u64 }
     let dur_sec = if job.duration_sec > job.position_sec { job.duration_sec } else { job.position_sec }
     let duration_ms = std.num.max((dur_sec.to_f64() * 1000.0).to_u64(), last_word_ms)

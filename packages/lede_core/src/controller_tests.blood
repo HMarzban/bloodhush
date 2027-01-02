@@ -103,6 +103,17 @@ test "Smart shortcut -> active-app Code profile -> transcribe -> cleanup -> inje
             if m.contains("\"method\":\"dictation.final\"") { saw_final = true }
         }
         assert saw_spectrum && saw_final
+
+        // The next one is German: "um" and "er" are words there
+        FakeAsrCtrl.set_next_step(AsrStepResult { stable_text: "er kommt", interim_text: "", detected_lang: .Some("de") })
+        FakeAsrCtrl.set_next_final_text("er kommt um acht")
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "AltRight", timestamp_ms: 9000u64 })
+        FakeHostCtrl.push_pcm_samples([0.1f32, -0.2f32, 0.3f32, -0.1f32])
+        ctrl.tick(9000u64)
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: false, key_code: "AltRight", timestamp_ms: 9500u64 })
+        ctrl.tick(9500u64)
+        let both = FakeHostCtrl.injected_texts()
+        assert both[both.len() - 1u64].contains("Er kommt um acht")
     }
 }
 
@@ -401,7 +412,7 @@ test "Streaming file job: real file_progress/position, word timestamps, host-sid
                 progress: 1.0f32
                 position_sec: 8.0f32
                 done: true
-                words_delta: [core_protocol.WordTimestamp { text: "Світ.", start_ms: 5000u64, end_ms: 5600u64 }]
+                words_delta: [core_protocol.WordTimestamp { text: "um", start_ms: 5000u64, end_ms: 5600u64 }]
             },
         ])
         let fq = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"file.enqueue\",\"params\":{\"paths\":[\"/rec/interview.wav\"],\"lang\":\"auto\"}}")
@@ -425,7 +436,8 @@ test "Streaming file job: real file_progress/position, word timestamps, host-sid
         assert rec.lang == "uk"
         assert rec.duration_ms == 8000u64
         assert rec.words.len() == 2u64
-        assert rec.raw_text == "Привіт. Світ."
+        assert rec.raw_text == "Привіт. um"
+        assert rec.cleaned_text.len() == rec.raw_text.len() // only English has these fillers
         assert rec.segments.len() == 2u64
         assert rec.segments[1u64].start_ms == 5000u64
     }

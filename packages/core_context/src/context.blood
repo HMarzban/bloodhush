@@ -937,6 +937,14 @@ priv fn strip_trailing_single_period(text: str) -> str {
     trimmed
 }
 
+/// The profile as it may be used on a text in `lang`. The fillers are English ones, and words of their own elsewhere:
+/// "um" and "er" are "at" and "he" in German, "um" is "a" in Portuguese, "er" is "is" in Danish.
+pub fn profile_for_language(profile: core_protocol.ContextProfile, lang: str) -> core_protocol.ContextProfile {
+    let out = profile.clone()
+    if lang != "en" { out.cleanup.remove_fillers = false }
+    out
+}
+
 /// Deterministic post-processing pipeline applying snippet expansion, self-correction,
 /// spoken commands, filler removal, dictionary replacement, and profile-aware punctuation.
 pub fn post_process(

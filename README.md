@@ -40,7 +40,7 @@ The current version is 1.1.1, from 2 January 2027. Bloodhush has been public sin
 **Text**
 
 - Six profiles set the cleanup: code, terminal, chat, mail, meetings, and word for word. Bloodhush picks one from the app in front. With the meetings profile, the text stays in Bloodhush and is not pasted.
-- Cleanup removes filler words and applies spoken corrections such as "scratch that".
+- Cleanup removes English filler words and applies spoken corrections such as "scratch that".
 - A dictionary replaces words, snippets insert saved text, and context terms tell the engine which names to expect.
 - Local Rewrite, off by default, sends the text to a language model on your own machine.
 
