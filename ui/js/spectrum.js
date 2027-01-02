@@ -187,6 +187,11 @@ export class SpectrumRenderer {
     this.rafId = requestAnimationFrame(tick);
   }
 
+  /** Stands still with the picture it has. The next frame that comes in moves it again. */
+  rest() {
+    this._stopLoop();
+  }
+
   _stopLoop() {
     if (this.rafId) {
       cancelAnimationFrame(this.rafId);
@@ -225,7 +230,7 @@ export class SpectrumRenderer {
     if (typeof MutationObserver === "undefined") return;
     this._mo = new MutationObserver(() => {
       this.colors = null;
-      if (!this.destroyed && !this.active) this._drawFrame(0);
+      if (!this.destroyed && !this.rafId) this._drawFrame(0);
     });
     this._mo.observe(document.documentElement, {
       attributes: true,

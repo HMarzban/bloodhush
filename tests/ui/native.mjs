@@ -780,6 +780,24 @@ async function kept() {
   await other.waitForTimeout(150);
   const after = await other.locator("#appearance-live-hud").innerText();
   check("the preview is the sample again once a dictation has ended", /We mended/.test(during) && /This is how your words/.test(after) && !/We mended|0:10/.test(after), `${during} || ${after}`);
+  // The sample moves, and then stands still until somebody points at it
+  const drawn = (ms) => other.evaluate((wait) => new Promise((done) => {
+    let n = 0;
+    const real = CanvasRenderingContext2D.prototype.clearRect;
+    CanvasRenderingContext2D.prototype.clearRect = function (...a) { n += 1; return real.apply(this, a); };
+    setTimeout(() => { CanvasRenderingContext2D.prototype.clearRect = real; done(n); }, wait);
+  }), ms);
+  const moving = () => other.evaluate(() => document.getAnimations().filter((a) => a.playState === "running" && a.effect.getTiming().iterations === Infinity).map((a) => `${a.animationName} ${a.effect.target.className}${a.effect.pseudoElement || ""}`));
+  await other.mouse.move(5, 5);
+  await go(other, "dictate");
+  await go(other, "style");
+  const first = await drawn(500);
+  await other.waitForTimeout(4200);
+  const then = await drawn(500);
+  check("the sample on the Style page moves at first and then rests", first > 10 && then === 0 && (await moving()).length === 0, `${first} then ${then} pictures, ${await moving()} animations`);
+  await other.locator("#appearance-live-hud").hover();
+  const again = await drawn(500);
+  check("and moves again under the pointer", again > 10 && (await moving()).length > 0, `${again}`);
   await go(other, "settings/shortcuts");
   check("the page says where the desktop keeps the key", await has(other, "Custom Shortcuts"));
   await go(other, "settings/vocabulary");

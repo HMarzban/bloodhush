@@ -13,6 +13,8 @@ import { renderLanguagePanel, wireLanguagePickers, escapeHtml, liveText, setDict
 import { startKeyLabel } from "./shortcuts.js";
 
 /** Phases with no live audio: the Style preview shows a sample "listening" HUD for all of them. */
+/** The sample shows how the display moves, then it stands still: a page that is left open costs nothing. */
+const SAMPLE_MOVES_MS = 4000;
 const PREVIEW_SAMPLE_PHASES = new Set(["idle", "committed", "cancelled", "error"]);
 
 export function mountHud(container, { isPreview = false } = {}) {
@@ -430,6 +432,7 @@ export function mountHud(container, { isPreview = false } = {}) {
       spectrum.setPhase(phase);
     }
     scrollToNewest(container.querySelector(".hud-dock-transcript, .hud-preview-line"), phase);
+    if (isPreview) moveSample();
 
     wireLanguagePickers(container, langUi, {
       onPick: (_scope, code) => { setDictationLanguage(code); },
@@ -593,10 +596,21 @@ export function mountHud(container, { isPreview = false } = {}) {
   if (!isPreview) window.addEventListener("resize", onWindowResize);
 
   let previewTimer = null;
-  if (isPreview) {
-    let t = 0;
-    previewTimer = setInterval(() => {
-      if (!PREVIEW_SAMPLE_PHASES.has(store.getState().dictation.phase)) return;
+  let sampleEndsAt = 0;
+  let t = 0;
+  function moveSample() {
+    sampleEndsAt = performance.now() + SAMPLE_MOVES_MS;
+    container.querySelector(".hud-root")?.removeAttribute("data-still");
+    previewTimer ||= setInterval(() => {
+      const sample = PREVIEW_SAMPLE_PHASES.has(store.getState().dictation.phase);
+      if (!sample || performance.now() >= sampleEndsAt) {
+        clearInterval(previewTimer);
+        previewTimer = null;
+        if (!sample) return;
+        spectrum?.rest();
+        container.querySelector(".hud-root")?.setAttribute("data-still", "");
+        return;
+      }
       t += 0.14;
       const bands = Array.from({ length: 16 }, (_, i) =>
         Math.round(45 + 150 * Math.abs(Math.sin(t * 1.9 + i * 0.48)) * (1 - Math.abs(i - 7.5) / 14))
@@ -604,6 +618,7 @@ export function mountHud(container, { isPreview = false } = {}) {
       spectrum?.pushFrame({ bands, rms: 148, vad: 226 });
     }, 55);
   }
+  if (isPreview) container.addEventListener("pointerenter", moveSample);
 
   render(store.getState());
 
@@ -613,7 +628,8 @@ export function mountHud(container, { isPreview = false } = {}) {
     press.stop();
     document.removeEventListener("pointerdown", onOutsidePointerDown, true);
     document.removeEventListener("keydown", onEscapeKey);
-    if (previewTimer) clearInterval(previewTimer);
+    clearInterval(previewTimer);
+    container.removeEventListener("pointerenter", moveSample);
     window.removeEventListener("resize", onWindowResize);
     clearTimeout(resizeTimer);
     clearTimeout(noticeTimer);
