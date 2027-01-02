@@ -1,6 +1,6 @@
 # The lab: real keys, a microphone and other apps in clean guests
 
-The best drivers that the testers of 1.1.1 and 1.2 wrote, kept so that nobody writes them again. **They are copies: shortened paths, formatted, checked for syntax. They have not been run from this folder yet.** When you use one, repair it here.
+The best drivers that the testers of 1.1.1 and 1.2 wrote, kept so that nobody writes them again. `macos/` was run from this folder on 2027-01-02, in a fresh clone of macOS 27: ready in 45 seconds. `linux/` and `windows/` are copies with shortened paths, formatted and checked for syntax, **not yet run from here**. When you use one, repair it here.
 
 The guests themselves are not in this repository. `LAB` is their folder, `VM` the name of the guest, `OUT` the folder for logs and pictures. Never run them on a computer that somebody works on: they press keys and empty documents.
 
@@ -11,6 +11,7 @@ The guests themselves are not in this repository. `LAB` is their folder, `VM` th
 | `windows/` (on the Mac) | `win.py`: keys through QEMU, `lab.py`: one PowerShell that stays open | `page.html` logs every key, text and sending; `np_read()` the saved file | `pairs`, `send`, `escape`, `other_key`, `new_line`, `long_press` |
 
 - macOS: `perm15.sh` and `perm27c.sh` give the installed build its permissions without clicks. They need a guest of your own with SIP off. Keep a second guest where the app has never started, for the real dialogs.
+- macOS: a picture through the Tart agent makes macOS ask for a permission, and the question hangs over the test. So the scripts take none without `PICS=1`; `scr` of `q.sh` takes them from outside.
 - macOS: a click into the page can take the focus from its field: reload, and it has it. A script that was cut off can leave a dictation running, and every result after it is turned round.
 - Linux: `session.sh x11|wayland` logs in again and sets up the microphone: a null sink with a clock of its own. A loopback stands still while nobody records.
 - The clips are computer voices and are not here. `SAID` in `windows/lab.py` has the sentences; 16-bit WAV.

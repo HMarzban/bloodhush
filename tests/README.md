@@ -21,7 +21,8 @@ On this computer: `make lint test-rust test-blood`, and the page suites in `test
 5. **Wait for a state, not for a time.** A fixed sleep only where the time itself is what is tested.
 6. **How often is often enough.** Without a failure, 8 passes still allow a fault in 31 % of cases, 30 in 9.5 %, 300 in 1 % (95 % confidence). A new check of the whole app needs 30 passes before anyone relies on it.
 7. **A strange time is a finding.** The speech on an emulated processor once took 170 s instead of 70. It was not the runner: recordings under a minute had lost all threads but one.
-8. An agent may change how a script finds a button, never what the script expects.
+8. **Check the state before, not only after.** "Escape reached the page, microphone off" also fits a dictation that had never begun.
+9. An agent may change how a script finds a button, never what the script expects.
 
 ## Seen failing
 
@@ -33,6 +34,7 @@ On this computer: `make lint test-rust test-blood`, and the page suites in `test
 | "All of it is green" in `ci.yml` | made-up results: one failed, one skipped, memory skipped in a full run |
 | `ui/native.mjs`, the strength of the voice is not inherited | on the UI before the repair, in all four styles |
 | `linux/` tests of the crate with a screen and a sound server | in CI without these packages: red, not skipped |
+| `lab/macos/case_send.sh` | letters instead of a paste, rare: Safari 27 does it when the same text comes twice and the page emptied its field at once. Two sentences now take turns |
 | All others | not written down yet. Add a line when you touch one |
 
 Known gap: no check in CI reads a pasted text in another app. Only the lab does.

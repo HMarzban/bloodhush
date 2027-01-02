@@ -8,3 +8,6 @@ mic(){ ./micwatch 1 | tail -1 | grep -o "MIC=[a-zA-Z]*"; }
 clean(){ tail -n ${1:-1} "$H" | python3 -c "
 import sys,json
 print(' / '.join(repr(json.loads(l).get('cleanedText')) for l in sys.stdin if l.strip()))"; }
+# A picture taken through the Tart agent makes macOS ask for a permission, and the question then hangs over the test.
+# PICS=1 where the question was answered by hand; otherwise take pictures with scr of q.sh
+[ -n "${PICS:-}" ] || screencapture(){ :; }

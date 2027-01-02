@@ -157,7 +157,8 @@ Builds are signed ad hoc and not notarized. Commit with a GitHub noreply address
 - Linux: after `apt remove` GNOME keeps the key. At 1.25x on Wayland the app is a little soft (XWayland).
 - Floating display: a banner or a menu that opens during a dictation still changes the size of the window. On Linux and Windows the window of Dynamic Notch stays large for 0.6 s.
 - Auto-Detect is weak on about a second of speech: 40 % of short English phrases pass for Russian or Ukrainian ("New line" too; also in 1.1.1). To stay with the language before only moves the mistake to the first words after a change.
-- macOS 27, rare, cause unknown: Escape that cancels also reached the app in front (2 of about 159); once a text came as single letters without its Return.
+- Safari 27 types a text in letters, without our Return, if the same text came just before and the page emptied its field at once: "Paste Without Blocking", by hand too.
+- macOS 27: a cancelling Escape reached the page (2 of 159, later 0 of 25).
 - Tried only in virtual Macs (15.7.7 and 27.3) with a computer voice: download, first open, permissions, dictation, update. The website: on the owner's phone and in Safari on a simulated iPhone, never with Android or desktop Safari.
 - Deleting a text needs a little free space on the disk.
 - macOS 15.0 and 15.1: Escape with right Option held still writes an "I" into some apps.
