@@ -44,19 +44,20 @@ make lint         # blood lint (0 findings)
 # Tests (run after modifying the corresponding surface)
 make test         # cargo test (native/host + tinyasr release) + blood test + node --check ui/js/*.js
 make test-rust    # host (73 on macOS, 104 on Linux) + vendor/tinyasr --release --features c-api --target-dir target (51 + 4 + 2; TINYASR_TEST_MODELS=<folder of models> makes the 3 use the real one)
-make test-blood   # blood test                           (237/237)
-make test-asan    # blood test --asan                    (237/237)
+make test-blood   # blood test                           (249/249)
+make test-asan    # blood test --asan                    (249/249)
 make test-ui      # node --check ui/js/*.js              (v1.0.0: 12/12 files)
 PLAYWRIGHT=<path to playwright-core> node tests/ui/check.mjs    # the page: lost app, many tabs, Quit, full disk. Not in CI: playwright-core would be a new dependency
 PLAYWRIGHT=<path to playwright-core> node tests/ui/native.mjs   # every control as on Linux and Windows
 PLAYWRIGHT=<path to playwright-core> node tests/ui/languages.mjs # a dictation in several languages, in every display
 PLAYWRIGHT=<path to playwright-core> node tests/ui/recordings.mjs # recordings, from waiting to done
 PLAYWRIGHT=<path to playwright-core> node tests/ui/receipt.mjs  # receipts, and what they say about the packages
-bash tests/linux/smoke.sh <program> <folder of models>          # also in CI: window, tray, dictation, crash, Quit, no browser
-bash tests/linux/install.sh <archive> [archive of 1.0.1]        # also in CI: update, data, removal
-bash tests/linux/memory.sh <program> <folder of models> [count] # also in CI with 30 dictations: memory of the pages, floating display alive
+bash tests/linux/smoke.sh <program> <folder of models>          # also in CI
+bash tests/linux/install.sh <archive> [archive of 1.0.1]        # also in CI
+bash tests/linux/memory.sh <program> <folder of models> [count] # also in a full CI run
 python3 tests/linux/desktop.py                                  # only on a real GNOME desktop, before a release: flash, title bar, rest, scale
 powershell -File tests\windows\smoke.ps1 [-Installer]           # also in CI
+gh workflow run ci.yml --ref <branch> -f full=true # a push runs the small set by itself
 
 # Work on ui/ without the app: any plain file server on ui/, then index.html?sample (labelled as made up)
 
@@ -80,6 +81,8 @@ make ui-server    # 127.0.0.1 HTTP 200 /rpc + SSE /events UI server (PORT=0)
 ./out/bloodhush --transcribe sample.m4a --lang auto --format json
 ./out/bloodhush --transcribe sample.wav --lang en --beam 4 --context "TinyASR Blood" --format srt
 ```
+
+**Read [`tests/README.md`](tests/README.md) before you add or trust a check. Drivers for clean guests are in `tests/lab/`: use them, do not write new ones.**
 
 For UI/website edits, always verify balanced CSS braces, LF line endings (no CRLF), zero structural emojis, and live headless Chrome CDP checks (0 console/page/network errors across Dark, Light, Blood, Cyberpunk, RTL, desktop 1440px, and mobile 390px) plus real click-through assertions on every interactive control.
 
@@ -118,8 +121,9 @@ For UI/website edits, always verify balanced CSS braces, LF line endings (no CRL
 - **Quit** always goes through `LedeController.request_quit`: it saves a running dictation first and answers false when it cannot, or once while a recording is transcribed. Asked again within two seconds, the answer stays no (double click, held Cmd+Q). A Quit from macOS (Quit & Reopen, logging out) is a suspended Apple event, answered when the app ends or refuses; `applicationShouldTerminate` itself always cancels, because the main loop is Blood's.
 - **`--ui-server` (developers):** only the page used last holds `/events` (a browser allows six connections per address). It takes them back 300 ms after its focus and never while the pointer is down. The server answers only the uid that started it (`/proc/net/tcp`).
 - **Linux:** GTK and WebKitGTK come through `dlopen`, never `ldd`. GDK runs on X11 also in a Wayland session: only there can the display be placed, stay on top and leave the focus. Typed letters never leave the key thread.
-- **Windows:** never `std.path` without `host_flavor()`. The two C runtime DLLs travel beside the program. COM stays open as long as the process lives (`audio.rs`).
+- **Windows:** never `std.path` without `host_flavor()`. `GetAsyncKeyState` says "up" for a key whose press the hook swallowed: never ask it about a kept key. The two C runtime DLLs travel beside the program. COM stays open as long as the process lives (`audio.rs`).
 - **HTTP Bridge & Cross-Window Sync:** `POST /rpc` replies synchronously with `HTTP/1.1 200 OK` (falls back to `202 Accepted` + SSE `/events` only on timeout). Both macOS `WKWebView`s share `defaultDataStore`; `state.getSnapshot` is authoritative for `hudVisible`, `customHud`, and `rewriteConfig` (`ui.hud_visibility_changed`, `ui.custom_hud_changed`). In `ui/js/ipc.js`, per-window IDs prevent collisions and `msg.error` carries `noFallback = true`.
+- **CSS:** a value that changes while someone speaks is never inherited (`@property … inherits: false`) and is set on the element that uses it: WebKit keeps a style for every element below.
 - **UI Safety & Zero-Glitch Streaming:** Escape all dynamic HTML via shared `escapeHtml` (`ui/js/asr-controls.js`). Patch live partials in-place (`patchDictateLive`/`patchLive`) without replacing `<canvas>`. Always destroy prior `SpectrumRenderer` before rebuilding HUD DOM (0 leaked RAF loops, 0% idle CPU). Apply `set_hud_anchor` before `set_hud_geometry`, keep macOS HUD frame changes synchronous, and never restart audio capture on preset switch. `ui/js/earcons.js` plays on Windows only, in Studio only: it returns early when `store.getState().nativeEarcons` is true, because on Linux WebKit's `ctx.resume()` can stop all pages for good (the host plays there: `native/host/src/audio/cue.rs`).
 
 ## 6. Agent Maintenance Protocol (Mandatory)
@@ -148,15 +152,14 @@ Builds are signed ad hoc and not notarized. Commit with a GitHub noreply address
 
 **Open:**
 - Languages: a dictation follows them by `core_models/src/follow.blood`, a recording by `split.blood`. Measure a change there on recordings in two languages, and on one-language ones for needless turns: with `tools/speak`, and with `--transcribe --lang auto`.
-- First for the next version, older than 1.1.1: two dictations 0.3 to 0.8 s apart can lose one text in the document (History has both; about half of the pairs in the Windows guest); any other key while the dictation key is held (Commit & Return too) discards the recording without a word; Commit & Return only adds a line break, it never presses Return, and on X11 the app in front gets Enter first; "new line" said alone writes "."; Auto-Detect without TinyLID gives gibberish and no hint; on the Mac left Option+M and Option+Shift+D also type "µ" and "Î", and the display's web process grows by 2 MB per dictation until memory is short.
+- Keys while somebody speaks (`core_shortcuts.keys_to_keep`, `lede_shim_keys_keep`) and the order of pastes (`paste_waiting`): a change needs tries in a guest on all three systems, held and tapped.
 - Linux and Windows: never on a physical computer, with a real microphone, graphics card or several monitors. Recordings are WAV only. Windows files are not signed.
 - Linux: after `apt remove` GNOME keeps the key. At 1.25x on Wayland the app is a little soft (XWayland).
-- Floating display: live text that widens the pill moves it sideways for a single frame now and then.
-- Dynamic Notch: for about half a second after the pointer has crossed it, and while the pointer rests within 12 points of its sides, its window is still large and takes clicks around it.
+- Floating display: a banner or a menu that opens during a dictation still changes the size of the window. On Linux and Windows the window of Dynamic Notch stays large for 0.6 s.
+- Auto-Detect is weak on about a second of speech: 40 % of short English phrases pass for Russian or Ukrainian ("New line" too; also in 1.1.1). To stay with the language before only moves the mistake to the first words after a change.
+- macOS 27, rare, cause unknown: Escape that cancels also reached the app in front (2 of about 159); once a text came as single letters without its Return.
 - Tried only in virtual Macs (15.7.7 and 27.3) with a computer voice: download, first open, permissions, dictation, update. The website: on the owner's phone and in Safari on a simulated iPhone, never with Android or desktop Safari.
 - Deleting a text needs a little free space on the disk.
-- Floating display: the list of languages stays open when a dictation ends, and on Wayland Esc does not close it. On a Mac, the first timer also counts the time in which macOS asks for the microphone.
-- For actions other than the main key, a chosen way of pressing such as Double-Tap has no effect.
 - macOS 15.0 and 15.1: Escape with right Option held still writes an "I" into some apps.
 - After every update macOS drops the permissions, because the signature is ad hoc.
 - GitHub Pages: 100 GB a month, about 2,800 first uses of the speech model.

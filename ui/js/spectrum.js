@@ -19,7 +19,7 @@ const NEON_YELLOW = "#fcee0a";
 export class SpectrumRenderer {
   /**
    * @param {HTMLCanvasElement} canvas
-   * @param {{ mode?: "bars" | "mirror" | "orb" | "stepped-vu" | "minimal-dot", barCount?: number, energyTarget?: HTMLElement | null }} options
+   * @param {{ mode?: "bars" | "mirror" | "orb" | "stepped-vu" | "minimal-dot", barCount?: number, energyTargets?: Iterable<HTMLElement> }} options
    */
   constructor(canvas, options = {}) {
     this.canvas = canvas;
@@ -29,7 +29,7 @@ export class SpectrumRenderer {
     this.ctx = canvas.getContext("2d");
     this.mode = options.mode || "bars";
     this.barCount = options.barCount || 16;
-    this.energyTarget = options.energyTarget || null;
+    this.energyTargets = [...(options.energyTargets || [])];
     this.targetBands = new Float32Array(BAND_COUNT);
     this.smoothBands = new Float32Array(BAND_COUNT);
     this.bandVelocity = new Float32Array(BAND_COUNT);
@@ -157,8 +157,7 @@ export class SpectrumRenderer {
 
   _setEnergy(val) {
     this.energy = val;
-    if (!this.energyTarget) return;
-    this.energyTarget.style.setProperty("--hud-energy", val.toFixed(2));
+    for (const el of this.energyTargets) el.style.setProperty("--hud-energy", val.toFixed(2));
   }
 
   _startLoop() {
@@ -176,7 +175,7 @@ export class SpectrumRenderer {
       const dt = this.lastDrawTs ? Math.min(180, ts - this.lastDrawTs) : 16.7;
       this.lastDrawTs = ts;
       this._stepPhysics(dt);
-      if (this.energyTarget && ts - this.lastEnergyTs >= 50) {
+      if (this.energyTargets.length && ts - this.lastEnergyTs >= 50) {
         this.lastEnergyTs = ts;
         const energy = this.phase === "listening_speech" ? Math.min(1, this.smoothRms * 0.85 + this.vad * 0.35) : 0.12;
         this._setEnergy(energy);
@@ -755,6 +754,6 @@ export class SpectrumRenderer {
     this._ro?.disconnect();
     this._stopLoop();
     this._setEnergy(0);
-    this.energyTarget = null;
+    this.energyTargets = [];
   }
 }

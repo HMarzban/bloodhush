@@ -493,8 +493,8 @@ mod tests {
         assert_eq!(write_error_code(&ErrorKind::StorageFull.into()), LEDE_ERR_NO_SPACE);
         assert_eq!(write_error_code(&ErrorKind::PermissionDenied.into()), LEDE_ERR_IO);
 
-        // Nobody listens on a port that was just given back.
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        // Nobody listens there. A port that was just given back can be the next one of another test
+        let port = 1;
         let mut asked = Vec::new();
         let got = fetch_with_safe_redirects(&format!("http://127.0.0.1:{port}/a.gz"), |s| asked.push(s));
         assert_eq!(got.err(), Some(LEDE_ERR_NETWORK));

@@ -20,6 +20,7 @@ import { store, formatTimer, joinTinyAsrWords, CORE_MODELS } from "./store.js";
 import { checkShortcutConflict } from "./shortcuts.js";
 import { playEarcon } from "./earcons.js";
 import { BRAND } from "./brand.js";
+import { announce } from "./announce.js";
 
 const isListeningPhase = (ph) => ph === "listening_speech" || ph === "listening_silence" || ph === "arming";
 const isBusyPhase = (ph) => isListeningPhase(ph) || ph === "cleaning";
@@ -383,9 +384,11 @@ export function dispatchNotification(method, params) {
         recalcModelUsage(s);
       });
       if (failedLabel) store.pushToast(`${failedLabel}: ${params.error || DOWNLOAD_FAILED}`, "error");
-      // The guide shows it itself, and a message would lie on its button
-      if (newlyInstalledLabel && !store.state.showOnboarding) {
-        store.pushToast(`${newlyInstalledLabel} is ready. It works without the internet.`, "success");
+      if (newlyInstalledLabel) {
+        const news = `${newlyInstalledLabel} is ready. It works without the internet.`;
+        // The guide shows it itself, and a message would lie on its button
+        if (store.state.showOnboarding) announce(news);
+        else store.pushToast(news, "success");
       }
       break;
     }

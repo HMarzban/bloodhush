@@ -1,0 +1,11 @@
+<!doctype html><meta charset=utf-8><title>Chat probe</title><style>body{font:20px sans-serif;margin:30px}textarea{width:900px;height:200px;font:20px sans-serif}</style>
+<h3>Chat: Enter sends, Shift+Enter is a new line</h3><textarea id=t autofocus></textarea><pre id=o></pre><script>
+const t=document.getElementById('t'),o=document.getElementById('o');const post=m=>{fetch('/log',{method:'POST',body:JSON.stringify({at:Math.round(performance.now()),...m})});};
+const named=k=>k.length>1;
+addEventListener('keydown',e=>{if(!e.isTrusted)return;post({ev:'down',key:e.key,code:e.code,ctrl:e.ctrlKey,rep:e.repeat,value:t.value});
+ if(e.key==='Enter'&&!e.shiftKey&&!e.ctrlKey){e.preventDefault();post({ev:'SEND',value:t.value});o.textContent+=t.value+'\n';t.value='';}},true);
+addEventListener('keyup',e=>post({ev:'up',key:e.key,code:e.code}),true);
+t.addEventListener('input',e=>post({ev:'input',type:e.inputType,value:t.value}));t.addEventListener('copy',()=>post({ev:'copy'}));
+addEventListener('blur',()=>post({ev:'blur'}));addEventListener('focus',()=>post({ev:'focus'}));
+setInterval(async()=>{const r=await(await fetch('/cmd')).text();if(r==='clear'){t.value='';t.focus();post({ev:'cleared'});}else if(r.startsWith('set ')){t.value=r.slice(4);t.focus();t.select();post({ev:'cleared'});}},150);post({ev:'loaded'});
+</script>

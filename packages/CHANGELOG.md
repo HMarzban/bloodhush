@@ -22,7 +22,17 @@
 - `lede_app` has `caps`. Without them a package may use everything.
 - `totalDiskBytes` is the size of the files that are there, not of the packed downloads.
 - `AsrEngine.recording_*` replaces `file_*`, `detect_wav_language` and `transcribe_wav_file`. The command line uses the same `RecordingRun` as the app.
+- `DesktopHost.inject_text` takes `press_return`, `https_download_poll` takes `take`, and `keep_keys` names the keys that are ours while somebody speaks.
 - `AsrEngine.hear_language` replaces `detect_language`, `detect_language_detailed` and `lid_speech_samples`: one pass of the model instead of up to three.
+
+### Fixed
+
+- `lede_core`: `paste_waiting` pastes at most every 500 ms and puts waiting texts for the same app into one paste. Commit & Return no longer adds "\n", it presses Return.
+- `core_shortcuts`: another key ends a hold only within `SHORTCUT_WITHIN_MS` (500 ms). Commit & Return and Cancel are heard with the dictation key held. `keys_to_keep` lists what the host keeps from the app in front.
+- `host_ffi`: our chords are held back on macOS too (`chord_to_hold_back`), and repeats of a held key are ignored.
+- `core_context`: spoken breaks at both ends of a text stay, and no full stop is written after one. A line break alone is no entry of History.
+- `lede_core`: downloads are asked while somebody speaks, and unpacked afterwards. The timer starts when macOS has its answer about the microphone. `shortcut.save` stores `chord` for every action but Dictate. A cancelled download no longer reads its whole file.
+- `lede_app`: `--help` says that `--transcribe` takes more than WAV on macOS.
 
 ## [1.1.1] - 2027-01-02
 

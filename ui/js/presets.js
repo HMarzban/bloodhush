@@ -61,6 +61,10 @@ export function mountHud(container, { isPreview = false } = {}) {
     "caption-bar": [740, 148],
     "studio-dock": [496, 224],
   };
+  /* A window that gets another size shows its old picture at the new place until the page has drawn again: the display jumps
+     for a frame. On the Mac clicks beside the display go through, so there the window has room for the longest text from the
+     beginning. Elsewhere it has to be as small as the display, which takes its whole size with the first words (hud.css). */
+  const MAC_MIN_GEOM = { ...PRESET_MIN_GEOM, "glass-pill": [560, 108], "kinetic-orb": [464, 120], "studio-dock": [496, 256] };
 
   /** Report the HUD's box to the overlay window: at most one measurement per frame, one RPC per real change. */
   function syncGeometry(info) {
@@ -77,7 +81,7 @@ export function mountHud(container, { isPreview = false } = {}) {
       const natW = Math.max(Math.ceil(rect.width), Math.ceil(el.scrollWidth));
       const natH = Math.max(Math.ceil(rect.height), Math.ceil(el.scrollHeight));
       if (!isNotch && (natW < 40 || natH < 20)) return;
-      const [minW, minH] = PRESET_MIN_GEOM[preset] || [368, 64];
+      const [minW, minH] = (store.getState().platform === "macos" ? MAC_MIN_GEOM : PRESET_MIN_GEOM)[preset] || [368, 64];
       let width = isNotch ? 560 : Math.min(1000, Math.max(minW, natW + 24));
       let height = isNotch ? 180 : Math.min(560, Math.max(minH, natH + 24));
       // The window takes every click in its frame. A resting notch is always there, so its window is no larger than its shape
@@ -127,19 +131,26 @@ export function mountHud(container, { isPreview = false } = {}) {
     if (geomInfo?.preset === "notch-island") onWindowResize();
   };
 
-  /** Is the pointer on the notch? The Mac app says it itself (__HUD_POINTER__, -1 when it left), a browser by its events. */
+  /** Is the pointer on the notch? The Mac app says it itself (__HUD_POINTER__, -1 when it left), a browser by its events.
+      The body counts, not the strips beside it that belong to its two ears: nothing is drawn there. */
   let appPointer = false;
   let lastPointer = [-1, -1];
   function pointerAt(x, y) {
     lastPointer = [x, y];
-    const box = container.querySelector(".hud-notch-assembly")?.getBoundingClientRect();
+    const box = container.querySelector(".hud-preset-notch")?.getBoundingClientRect();
     const on = Boolean(box) && x >= box.left && x <= box.right && y >= 0 && y <= box.bottom;
     if (on === notchHover) return;
     notchHover = on;
     document.documentElement.toggleAttribute("data-notch-hover", on);
     if (geomInfo?.resting) syncGeometry();
   }
-  if (!isPreview) window.__HUD_POINTER__ = (x, y) => { appPointer = true; pointerAt(x, y); };
+  /** Answers whether the display is there. Where it is not, the Mac app lets the click through to the app below. An open
+      menu takes the clicks beside it too: they close it. */
+  if (!isPreview) window.__HUD_POINTER__ = (x, y) => {
+    appPointer = true;
+    pointerAt(x, y);
+    return toldMenuOpen || Boolean(document.elementFromPoint(x, y)?.closest(".hud-surface, .hud-preset-notch, .hud-orb-shell button, .hud-notice-banner, .hud-error-banner"));
+  };
   const onNotchPointer = (ev) => { if (!appPointer) pointerAt(ev.type === "pointerleave" ? -1 : ev.clientX, ev.clientY); };
   if (!isPreview) for (const type of ["pointerover", "pointermove", "pointerleave"]) document.documentElement.addEventListener(type, onNotchPointer);
 
@@ -150,7 +161,7 @@ export function mountHud(container, { isPreview = false } = {}) {
     if (!el) return;
     if (!isActiveDictationPhase(phase)) { widest = { sessionId: null, px: 0 }; return; }
     if (widest.sessionId !== sessionId) widest = { sessionId, px: 0 };
-    el.style.minInlineSize = `${widest.px}px`;
+    el.style.setProperty("--hud-kept", `${widest.px}px`);
     widest.px = Math.max(widest.px, el.offsetWidth);
   }
 
@@ -335,6 +346,11 @@ export function mountHud(container, { isPreview = false } = {}) {
     let transcript = hasText
       ? renderTwoPassText(openText, tailText, eouShown)
       : `<span class="hud-placeholder ltr-isolate">${placeholderText(phase, micConnecting)}</span>`;
+    // "New line" said alone: the text is there, but nothing of it can be seen
+    if (live.body && !live.full && !isSample) {
+      transcriptDir = uiDir;
+      transcript = `<span class="hud-placeholder ltr-isolate">${/\n\s*\n/.test(live.body) ? "New paragraph" : "New line"}</span>`;
+    }
     const parts = isSample || !hasText ? [] : liveParts(dictation, (settled, newest) => renderTwoPassText(settled, newest, eouShown));
     if (parts.length && (preset === "caption-bar" || preset === "studio-dock")) {
       transcriptDir = parts[0].rtl ? "rtl" : "ltr";
@@ -467,7 +483,7 @@ export function mountHud(container, { isPreview = false } = {}) {
       spectrum = new SpectrumRenderer(canvas, {
         mode,
         barCount,
-        energyTarget: hudRootEl,
+        energyTargets: hudRootEl.querySelectorAll(".hud-custom-target"),
       });
       spectrum.setReducedMotion(store.isReducedMotion());
       spectrum.restoreLevels(levels);

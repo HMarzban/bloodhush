@@ -348,8 +348,22 @@ await Promise.all([["Dynamic Notch", "notch-island"], ["Floating Pill", "glass-p
   check("notch: after a click it closes when the pointer has left", left === small && (await hud.locator(".hud-preset-notch").evaluate((el) => el.offsetHeight)) < 40, sizes.join(" "));
   await hud.evaluate(() => window.__HUD_SIZED__(560, 180));
   check("notch: made large by the app, it asks for its size again", (await size(400)) === small && sizes.length > 6, sizes.join(" "));
+  // What the app lets through to the app below: everything beside the shape, also while the window is still large
+  const at = (where) => hud.evaluate((where) => {
+    const b = document.querySelector(".hud-preset-notch").getBoundingClientRect();
+    const [x, y] = { on: [b.left + b.width / 2, 15], top: [b.left + b.width / 2, 0], "left strip": [b.left - 8, 25], "right strip": [b.right + 8, 25], below: [b.left + b.width / 2, b.bottom + 30], corner: [4, 170], away: [-1, -1] }[where];
+    return [where, window.__HUD_POINTER__(x, y), document.documentElement.hasAttribute("data-notch-hover")];
+  }, where);
+  const crossed = [await at("on"), await at("below"), await at("left strip"), await at("right strip"), await at("corner"), await at("top"), await at("away")];
+  check("notch: only its shape takes clicks and opens it, not the room around it", JSON.stringify(crossed) === JSON.stringify([["on", true, true], ["below", false, false], ["left strip", false, false], ["right strip", false, false], ["corner", false, false], ["top", true, true], ["away", false, false]]), JSON.stringify(crossed));
+  await at("right strip");
+  check("notch: its window gets small while the pointer rests at its side", (await size(900)) === small, sizes.join(" "));
   await say("n4", null);
   check("notch: a dictation gets the whole room", (await size(100)) === "560x180", sizes.join(" "));
+  await hud.locator('[data-hud-action="toggle-profiles"]').click();
+  check("notch: an open menu takes the clicks beside it, so that they close it", (await at("corner"))[1] === true);
+  await hud.mouse.click(4, 170);
+  check("notch: and then they go through again", (await at("corner"))[1] === false && await hud.locator(".hud-profile-popover").count() === 0);
   await hud.evaluate(() => { const b = document.querySelector(".hud-notch-assembly").getBoundingClientRect(); window.__HUD_POINTER__(b.right - 20, 15); });
   const folded = [await size(1300), await size(400), await size(700)];
   check("notch: it folds and stays closed while the pointer rests beside the small shape", folded[2] === small && !(await hud.evaluate(() => document.documentElement.hasAttribute("data-notch-hover"))), sizes.join(" "));

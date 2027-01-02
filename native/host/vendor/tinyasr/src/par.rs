@@ -26,7 +26,7 @@ pub fn block_rows(rows: usize, max: usize) -> usize {
 
 #[cfg(feature = "std")]
 mod imp {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use std::sync::{Arc, Condvar, Mutex};
 
@@ -146,6 +146,10 @@ mod imp {
     thread_local! {
         /// See [`alone`].
         static ALONE: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
+        /// See [`spread`].
+        static SPREAD: Cell<bool> = const { Cell::new(false) };
+        /// This thread is inside a step that other threads work on too.
+        static IN_STEP: Cell<bool> = const { Cell::new(false) };
     }
 
     /// From now on every pass on this thread runs on it alone, whatever the models allow: for a host that runs several
@@ -155,12 +159,21 @@ mod imp {
         ALONE.with(|a| *a.borrow_mut() = Some(Box::new(between)));
     }
 
-    pub fn is_alone() -> bool {
-        ALONE.with(|a| a.borrow().is_some())
+    /// The next passes of a thread that runs [`alone`] take all threads the models allow (`on`), or go back to one: for
+    /// the last pass of several, when the other threads have nothing left to do. It can still be held.
+    pub fn spread(on: bool) {
+        SPREAD.with(|s| s.set(on));
     }
 
-    /// Where a pass may be held.
+    pub fn is_alone() -> bool {
+        !SPREAD.with(Cell::get) && ALONE.with(|a| a.borrow().is_some())
+    }
+
+    /// Where a pass may be held: not within a step that is shared out, as it would keep the threads from everyone else.
     pub fn between() {
+        if IN_STEP.with(Cell::get) {
+            return;
+        }
         ALONE.with(|a| {
             if let Some(f) = &*a.borrow() {
                 f();
@@ -206,6 +219,13 @@ mod imp {
             return;
         };
         let _r = Restore(swap(None)); // tasks run single-threaded inside
+        struct Step(bool);
+        impl Drop for Step {
+            fn drop(&mut self) {
+                IN_STEP.with(|s| s.set(self.0));
+            }
+        }
+        let _s = Step(IN_STEP.with(|s| s.replace(true)));
         match &*ex {
             Exec::Pool(p) => p.run(n, f),
             Exec::Host(h, _) => h(n, f),

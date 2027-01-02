@@ -7,7 +7,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Chan
 ### Added
 
 - The text follows the language. Go on in another of your languages and the newest words are written again in it; what was written before stays. Before, a dictation kept the language it began with. In our measurement with 40 recordings that change language twice, in five pairs of languages, the word error rate fell from 34.5 to 11.4 %. Recordings in one language came out as before, or better where the first guess had been wrong. The change is heard after about 2 seconds of speech. **Follow Language Changes** in Languages turns it off.
-- **Long recordings are written in parts, several at once.** 22 minutes in two languages took 16.8 s with 1.1.0 and take 2.8 s, 20 minutes of an English audiobook 13.3 s and now 3.3 s (Apple M5 Max with 18 cores, loading the model included). The processor has 13 to 30 % less to do for them, and the audiobook has as many wrong words as before. For those seconds the app needs more memory: 295 MB at the peak instead of 148. A computer with fewer cores gains less: with four parts at once it is 6.8 s and 196 MB.
+- **Long recordings are written in parts, several at once.** 22 minutes in two languages took 16.8 s with 1.1.0 and take 2.8 s, 20 minutes of an English audiobook 13.3 s and now 3.3 s (Apple M5 Max with 18 cores, loading the model included). The processor has 13 to 30 % less to do for them, and the audiobook has as many wrong words as before. For those seconds the app needs more memory: 295 MB at the peak instead of 148. A computer with fewer cores gains less: with four parts at once it is 6.8 s and 196 MB. A recording under a minute or so is a single part, which takes all cores as before.
 - Each part of a recording is written in its own language. In those 22 minutes, half of them English and half Spanish, the word error rate fell from 55.7 to 7.5 %: 1.1.0 kept the language of the first sentence. In short recordings with one sentence in another language it is 9 %.
 - Recordings: the beginning of the text appears as soon as it is written. Every recording can be cancelled. Done, it says how long it is and how long it took. A recording that failed, was cancelled or has words in a language that is not installed can be transcribed again.
 - A dictation stops the work on a recording at once, and it goes on by itself afterwards.
@@ -26,12 +26,31 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Chan
 
 ### Fixed
 
+- macOS: the floating display no longer takes 2 MB more with every dictation. After 60 dictations it holds 34 MB instead of 101 (macOS 27, virtual Mac).
 - A recording in the list no longer loses your selection, the focus and an open menu with every percent.
 - A recording that breaks off keeps the text up to there, and says how far it could be read. When one part of it cannot be transcribed, the rest is written, and the row names the place.
 - A deleted text takes its row in Dictate, Files with it, and Undo brings both back.
 - Keyboard: after Cancel, Transcribe Again or Install the focus stays at that recording. It went to a button of another one.
 - Languages says how much room the files take on the disk. It gave the size of the downloads, which are packed.
 - Captions show the newest two lines while you speak. In a long dictation they kept showing the first two.
+- **Two dictations right after each other both arrive.** The app in front fetches the text from the clipboard a moment after the paste, and could find the second one there for the first. Now the second waits for half a second, and texts that wait for the same app go there together.
+- **Commit & Return presses Return**, after the text has arrived, so a message in a chat is sent. It used to add a new line only. It also works while you still hold the dictation key. On Windows, on Linux with X11, and on a Mac with Accessibility for all apps, the app in front no longer gets the key before the text.
+- Another key no longer throws a recording away. In the first half second it still does, because then it is a shortcut of the app in front, such as Right Ctrl + C.
+- Windows: a shortcut that is held for long works once. Alt+Shift+D switched Hands-Free on and off and lost the text.
+- "New line" said alone, at the beginning or at the end is a line break. It used to write a full stop.
+- macOS: the shortcuts for Switch Profile and Hands-Free no longer write "µ" or "Î" into the text.
+- Auto-Detect says when Language Detection is not installed, and has a button for it. Fetched on the command line, it works without a restart.
+- A language download goes on while you dictate. It stood at "Starting… 0%".
+- The list of languages in the floating display closes when the dictation ends. On Wayland it also closes when the pointer has left the display for 3 seconds.
+- macOS: the first timer no longer counts the time in which macOS asks for the microphone.
+- Shortcuts offers ways of pressing, such as Double-Tap, for Dictate only. For other actions they had no effect.
+- Live text no longer moves the floating display sideways for a moment. On Linux and Windows the display takes its full size with the first words.
+- macOS: clicks beside the floating display reach the app below, also around Dynamic Notch.
+- The message that a language is ready no longer covers the buttons of the guide.
+
+### For developers
+
+- CI answers a push in parallel jobs, and every branch is tested at each push. Thirty dictations and speech on emulated old processors run on `main`, on pull requests and for a release. The speech there is now also read, not only waited for. Rules for tests in `tests/README.md`, drivers for clean guests in `tests/lab/`.
 
 ## [1.1.1] - 2027-01-02
 
