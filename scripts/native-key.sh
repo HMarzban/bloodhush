@@ -6,12 +6,16 @@
 set -euo pipefail
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 
+# GitHub's name for its image stands for Xcode and MSVC
+if [[ -n "${GITHUB_ACTIONS:-}" && -z "${ImageVersion:-}" ]] && ! command -v dpkg-query > /dev/null; then
+  echo "native-key: nobody says which C compiler this is" >&2; exit 1
+fi
 files="$(git ls-files -co --exclude-standard -- native/host packaging/icons scripts/native-key.sh 'scripts/stage-native.*' .cargo 'Cargo.*' 'rust-toolchain*')"
 number="$({
   echo "$files"
   git hash-object --stdin-paths <<< "$files"
   rustc -vV
-  env | grep -E '^(CARGO|RUST|MACOSX_|SDKROOT|DEVELOPER_DIR|CC|CXX|AR|CFLAGS|CPPFLAGS|PKG_CONFIG|ImageOS|ImageVersion)' | sort # GitHub names its image: that is Xcode or MSVC
+  env | grep -E '^(CARGO|RUST|MACOSX_|SDKROOT|DEVELOPER_DIR|PKG_CONFIG|ImageVersion|(CC|CXX|AR|CFLAGS|CPPFLAGS|CL)[_=])' | sort
   if command -v dpkg-query > /dev/null; then dpkg-query -W; fi # the C compiler and the headers of GTK
 } | git hash-object --stdin)"
 key="bloodhush-native-$number"
