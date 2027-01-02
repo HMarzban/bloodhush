@@ -427,6 +427,7 @@
   .hud-preset-pill {
     position: relative;
     inline-size: max-content;
+    min-inline-size: var(--hud-kept, 0px);
     max-inline-size: min(548px, calc(var(--hud-avail) - 24px));
     border-radius: 9999px;
     padding-block: 7px;
@@ -439,7 +440,7 @@
   }
   /* With a transcript the capsule is two rows tall; a fixed corner keeps the text clear of the curve */
   .hud-preset-pill.has-preview {
-    min-inline-size: min(410px, calc(var(--hud-avail) - 24px));
+    min-inline-size: max(min(410px, calc(var(--hud-avail) - 24px)), var(--hud-kept, 0px));
     border-radius: 22px;
     padding-block: 8px 9px;
     padding-inline: 16px 10px;
@@ -951,7 +952,7 @@
     display: flex;
     flex-direction: column;
     gap: 5px;
-    min-inline-size: 0;
+    min-inline-size: var(--hud-kept, 0px);
     max-inline-size: min(350px, calc(var(--hud-avail) - 116px));
     transition: opacity var(--dur-fast) ease, transform var(--dur-morph) var(--ease-out-expo);
   }
@@ -1099,6 +1100,16 @@
   body.hud-window .hud-preset-stealth.stealth-hidden {
     opacity: 0;
     pointer-events: none;
+  }
+
+  /* Linux and Windows: the window is as small as the display, and a window that grows shows the display beside its place for
+     a frame. So with its first words the display takes the size that it can grow to. The Mac: MAC_MIN_GEOM in presets.js. */
+  :is([data-native-platform="linux"], [data-native-platform="windows"]) body.hud-window .hud-preset-pill.has-preview,
+  :is([data-native-platform="linux"], [data-native-platform="windows"]) body.hud-window .hud-orb-drawer.is-open:has(.hud-preview-line) {
+    inline-size: var(--hud-avail); /* up to its max-inline-size */
+  }
+  :is([data-native-platform="linux"], [data-native-platform="windows"]) body.hud-window .hud-dock-transcript:not(:has(.hud-placeholder)) {
+    block-size: 112px;
   }
 
   /* Clipboard-only notice and dictation error banners */

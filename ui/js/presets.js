@@ -61,6 +61,10 @@ export function mountHud(container, { isPreview = false } = {}) {
     "caption-bar": [740, 148],
     "studio-dock": [496, 224],
   };
+  /* A window that gets another size shows its old picture at the new place until the page has drawn again: the display jumps
+     for a frame. On the Mac clicks beside the display go through, so there the window has room for the longest text from the
+     beginning. Elsewhere it has to be as small as the display, which takes its whole size with the first words (hud.css). */
+  const MAC_MIN_GEOM = { ...PRESET_MIN_GEOM, "glass-pill": [560, 108], "kinetic-orb": [464, 120], "studio-dock": [496, 256] };
 
   /** Report the HUD's box to the overlay window: at most one measurement per frame, one RPC per real change. */
   function syncGeometry(info) {
@@ -77,7 +81,7 @@ export function mountHud(container, { isPreview = false } = {}) {
       const natW = Math.max(Math.ceil(rect.width), Math.ceil(el.scrollWidth));
       const natH = Math.max(Math.ceil(rect.height), Math.ceil(el.scrollHeight));
       if (!isNotch && (natW < 40 || natH < 20)) return;
-      const [minW, minH] = PRESET_MIN_GEOM[preset] || [368, 64];
+      const [minW, minH] = (store.getState().platform === "macos" ? MAC_MIN_GEOM : PRESET_MIN_GEOM)[preset] || [368, 64];
       let width = isNotch ? 560 : Math.min(1000, Math.max(minW, natW + 24));
       let height = isNotch ? 180 : Math.min(560, Math.max(minH, natH + 24));
       // The window takes every click in its frame. A resting notch is always there, so its window is no larger than its shape
@@ -157,7 +161,7 @@ export function mountHud(container, { isPreview = false } = {}) {
     if (!el) return;
     if (!isActiveDictationPhase(phase)) { widest = { sessionId: null, px: 0 }; return; }
     if (widest.sessionId !== sessionId) widest = { sessionId, px: 0 };
-    el.style.minInlineSize = `${widest.px}px`;
+    el.style.setProperty("--hud-kept", `${widest.px}px`);
     widest.px = Math.max(widest.px, el.offsetWidth);
   }
 

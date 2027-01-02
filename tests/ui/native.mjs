@@ -1172,7 +1172,51 @@ async function small() {
   await a.kill();
 }
 
+/** What the floating display asks of its window. */
+async function display() {
+  const said = (n) => ({ sessionId: "s1", openText: "harbor ".repeat(n).trim(), tailText: "was", interimText: "", stableText: "", words: [], lang: "en" });
+  const speak = (phase = "listening_speech") => ["dictation.state", { phase, sessionId: "s1", elapsedMs: 900 }];
+  const PRESETS = ["glass-pill", "kinetic-orb", "caption-bar", "studio-dock"];
+  const show = (os, preset, more = {}) => app(`display ${os} ${preset}`, os, { platform: os === "linux" ? "linux_x11" : os, keyMode: "raw", hudVisible: true, ...more, ui: { preset, theme: "dark", uiDirection: "ltr", hudShowLivePreview: true, ...more.ui } });
+
+  /* A window that changes its size while somebody speaks shows the display beside its place for a frame */
+  await Promise.all(["macos", "linux", "windows"].flatMap((os) => PRESETS.map(async (preset) => {
+    const bad = [];
+    const d = await show(os, preset);
+    const hud = await d.open("/hud.html", { width: 560, height: 140 });
+    for (const theme of ["dark", "blood", "cyberpunk"]) {
+      await hud.tell("ui.preferences_changed", { ui: { theme } });
+      const asked = [];
+      const look = async () => {
+        // The display measures itself in the next frame
+        const [w, h] = await hud.evaluate(async () => {
+          for (let i = 0; i < 3; i += 1) await new Promise(requestAnimationFrame);
+          const r = document.querySelector(".hud-root").getBoundingClientRect();
+          return [r.width, r.height];
+        });
+        const last = d.called("ui.setHudGeometry").at(-1).params;
+        asked.push({ size: `${last.width}x${last.height}`, w, h });
+      };
+      await hud.tell(...speak("arming"));
+      await look();
+      for (const n of [1, 5, 8, 10, 14, 30, 90]) { await hud.tell("dictation.partial", said(n)); await look(); }
+      await hud.tell(...speak("processing"));
+      await look();
+      await hud.tell("dictation.state", { phase: "idle", sessionId: null, elapsedMs: 0 });
+      const words = asked.slice(1), [w, h] = words[0].size.split("x").map(Number);
+      const same = new Set((os === "macos" ? asked : words).map((a) => a.size)).size === 1;
+      // Where clicks do not go through, the window is no larger than the display and its shadow
+      const fits = words.every((a) => w >= a.w && h >= a.h && (os === "macos" || preset === "caption-bar" || w - a.w <= 32));
+      if (!same || !fits) bad.push(`${theme}: ${JSON.stringify(asked)}`);
+    }
+    bad.push(...d.problems);
+    await d.kill();
+    check(`${os} ${preset}: the window keeps its size while the text grows`, bad.length === 0, bad.join(" | "));
+  })));
+}
+
 const parts = {
+  display: () => [display()],
   words: () => WHO.map(words),
   rest: () => [rest()],
   person: () => [person()],
