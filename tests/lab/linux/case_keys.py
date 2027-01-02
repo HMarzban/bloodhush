@@ -22,6 +22,10 @@ def got():
     t = sh(f"xdotool getwindowname {W}").split(" — ")[0].split()[1:]
     d = t[len(seen) :]
     seen = t
+    if len(t) > 25:  # Firefox cuts a long title, and the keys are in there
+        key("ctrl+r")
+        time.sleep(1.5)
+        seen = []
     return d
 
 
@@ -80,9 +84,6 @@ if part == "send":
 if part == "early":
     KC["8"] = 9
     for i in range(N):
-        key("ctrl+r")  # Firefox cuts a title that is too long, and the keys are in there
-        time.sleep(1.5)
-        seen = []
         for what, ms, right in (
             [("tap, Escape", ms, []) for ms in (50, 70, 100, 150, 250, 400)]
             + [("held, Enter", ms, ["C-Enter"]) for ms in (60, 150, 300, 420)]
