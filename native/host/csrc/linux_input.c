@@ -173,8 +173,8 @@ typedef struct {
     uint8_t groups;
 } Keymap;
 
-enum { KEY_CTRL = 37, KEY_SHIFT = 50, KEY_V = 55, KEY_INSERT = 118 }; /* where they are on nearly every keyboard */
-enum { SYM_V = 0x76, SYM_INSERT = 0xff63, SYM_CTRL_L = 0xffe3, SYM_SHIFT_L = 0xffe1 };
+enum { KEY_CTRL = 37, KEY_SHIFT = 50, KEY_V = 55, KEY_INSERT = 118, KEY_RETURN = 36 }; /* where they are on nearly every keyboard */
+enum { SYM_V = 0x76, SYM_INSERT = 0xff63, SYM_RETURN = 0xff0d, SYM_CTRL_L = 0xffe3, SYM_SHIFT_L = 0xffe1 };
 
 /* Any request: `major` goes into byte 0, the length is filled in by xcb. */
 static unsigned x_request(XConn *k, uint8_t major, void *req, size_t len, bool has_reply) {
@@ -491,7 +491,7 @@ static void raw_key(Keys *k, unsigned source, unsigned key, bool down) {
  * GNOME takes Super for itself, and hands the key after it to the window in front, past everything that is asked for at the
  * root window. So chords with Super are asked for at that window too. */
 
-enum { MAX_CHORDS = 30, XI_PASSIVE_GRAB = 54, XI_PASSIVE_UNGRAB = 55, ALL_MASTERS = 1, KEYCODE = 1 };
+enum { MAX_CHORDS = 30, MAX_SPOKEN = 8, XI_PASSIVE_GRAB = 54, XI_PASSIVE_UNGRAB = 55, ALL_MASTERS = 1, KEYCODE = 1 };
 
 static struct {
     pthread_mutex_t mu;
@@ -501,6 +501,10 @@ static struct {
     unsigned asked, answered;
     uint32_t taken; /* a bit for each chord that another program has */
     _Atomic uint32_t keys[8]; /* the keys of the chords, for the paste */
+    uint32_t spoken[MAX_SPOKEN]; /* the keys that end a recording, while there is one */
+    int spoken_count;
+    unsigned spoken_asked;
+    _Atomic uint32_t spoken_keys[8]; /* stay after the recording: the key that ended it is still down when the text is pasted */
 } g_keep = {.mu = PTHREAD_MUTEX_INITIALIZER, .finished = PTHREAD_COND_INITIALIZER};
 
 typedef struct {
@@ -508,6 +512,9 @@ typedef struct {
     uint32_t chord[MAX_CHORDS];
     int count;
     unsigned answered;
+    uint32_t spoken[MAX_SPOKEN];
+    int spoken_count;
+    unsigned spoken_answered;
     uint16_t alt, altgr, super, locks[4];
     xcb_atom_t active;
     xcb_window_t front;
@@ -615,6 +622,23 @@ static void keeper_drop(Keeper *k) {
     k->count = 0;
 }
 
+/* Somebody begins or ends to speak. A grab given back while its key is down lasts until that key is let go. */
+static void keeper_speaks(Keeper *k, bool again) {
+    pthread_mutex_lock(&g_keep.mu);
+    bool news = g_keep.spoken_asked != k->spoken_answered;
+    k->spoken_answered = g_keep.spoken_asked;
+    int count = g_keep.spoken_count;
+    uint32_t spoken[MAX_SPOKEN];
+    memcpy(spoken, g_keep.spoken, sizeof spoken);
+    pthread_mutex_unlock(&g_keep.mu);
+    if (!k->x.c || !(news || again)) return;
+    for (int i = 0; i < k->spoken_count; i++) keeper_ungrab(k, k->x.root, k->spoken[i], true);
+    memcpy(k->spoken, spoken, sizeof spoken);
+    k->spoken_count = count;
+    for (int i = 0; i < count; i++) keeper_grab(k, k->x.root, spoken[i], true);
+    x.flush(k->x.c);
+}
+
 static void keeper_follow(Keeper *k, bool again) {
     pthread_mutex_lock(&g_keep.mu);
     bool news = g_keep.asked != k->answered;
@@ -696,6 +720,21 @@ uint32_t lede_linux_keys_hold_back(const uint32_t *chords, size_t n) {
     return taken;
 }
 
+/* See lede_shim_keys_keep. */
+void lede_linux_keys_keep(const uint32_t *chords, size_t n) {
+    pthread_mutex_lock(&g_keys.mu);
+    pthread_mutex_lock(&g_keep.mu);
+    if (n > MAX_SPOKEN) n = MAX_SPOKEN;
+    memset(g_keep.spoken, 0, sizeof g_keep.spoken);
+    if (n) memcpy(g_keep.spoken, chords, n * sizeof *chords);
+    g_keep.spoken_count = (int)n;
+    g_keep.spoken_asked++;
+    for (size_t i = 0; i < n; i++) atomic_fetch_or(&g_keep.spoken_keys[(chords[i] & 0xff) / 32], 1u << (chords[i] & 31));
+    pthread_mutex_unlock(&g_keep.mu);
+    if (g_keys.running) wake_fd(g_keys.fd);
+    pthread_mutex_unlock(&g_keys.mu);
+}
+
 static void *keys_main(void *arg) {
     Keys *k = arg;
     Keeper keeper;
@@ -728,6 +767,7 @@ static void *keys_main(void *arg) {
         }
         keeper_read(&keeper);
         keeper_follow(&keeper, remapped);
+        keeper_speaks(&keeper, remapped);
         /* asleep until the next key; only while one is held, a look now and then whether it still is */
         int n = poll(p, 3, any_down(k) ? 500 : -1);
         if (n == 0) forget_released(k);
@@ -791,6 +831,7 @@ void lede_linux_keys_stop(void) {
 /* ------------------------------------------------------------------------------------------------ clip: the clipboard */
 
 enum { SNAPSHOT_LIMIT = 8 << 20, MAX_ITEMS = 40, CHUNK = 200 << 10 };
+enum { RETURN_MS = 60 }; /* an app that has fetched the text still has to write it */
 enum { SNAPSHOT_MS = 500, MODIFIER_MS = 1500, TAKEN_MS = 700, TRANSFER_MS = 5000 };
 
 #define ATOMS(F) \
@@ -1874,7 +1915,7 @@ typedef struct {
     BusJob job;
     const char *session;
     int32_t key;      /* evdev. 0: press nothing */
-    bool shift, by_sym, ok;
+    bool shift, by_sym, plain, ok; /* plain: without Ctrl */
 } PressJob;
 
 static void remote_press_job(BusJob *j) {
@@ -1884,6 +1925,7 @@ static void remote_press_job(BusJob *j) {
     p->ok = true;
     for (int i = 0; p->key && i < 6; i++) {
         if (!p->shift && (i == 1 || i == 4)) continue;
+        if (p->plain && (i == 0 || i == 5)) continue;
         GVariantBuilder o;
         new_options(&o);
         bool sym = p->by_sym && (i == 2 || i == 3);
@@ -2929,7 +2971,7 @@ static void fake_key(uint8_t key, bool down) {
 /* While the key of a chord of ours is down, all keys go to us, and a Ctrl+V of ours too. */
 static bool held_chord_key(void) {
     uint32_t keys[8], any = 0;
-    for (int i = 0; i < 8; i++) any |= keys[i] = atomic_load(&g_keep.keys[i]);
+    for (int i = 0; i < 8; i++) any |= keys[i] = atomic_load(&g_keep.keys[i]) | atomic_load(&g_keep.spoken_keys[i]);
     xcb_query_keymap_reply_t *r = any ? x.query_keymap_reply(g_clip.x.c, x.query_keymap(g_clip.x.c), NULL) : NULL;
     if (!r) return false;
     uint32_t down[8], both = 0;
@@ -2990,6 +3032,30 @@ static bool press_wayland(const RemoteJob *remote, int how, bool *by_sym) {
     bus_post(&p.job);
     CLIP_WAIT(atomic_load(&p.job.done), 0);
     return p.ok;
+}
+
+/* After the app in front has fetched the text. Not when the person holds a key again: then it is the next text that counts,
+ * and a Return with Ctrl would be another shortcut. */
+static void press_return(bool wayland) {
+    xcb_window_t front = g_clip.active;
+    int group = 0;
+    clip_sleep(RETURN_MS);
+    if (lede_internal_press_waits()) return;
+    if (wayland) {
+        RemoteJob remote = {.job.run = remote_open_job};
+        bus_post(&remote.job);
+        CLIP_WAIT(atomic_load(&remote.job.done), 0);
+        if (!remote.ok) return;
+        PressJob p = {.job.run = remote_press_job, .session = remote.session, .plain = true, .key = KEY_RETURN - 8};
+        bus_post(&p.job);
+        CLIP_WAIT(atomic_load(&p.job.done), 0);
+        return;
+    }
+    if (g_clip.active != front || held_modifiers(&group)) return;
+    uint8_t key = key_for(keymap(), SYM_RETURN, KEY_RETURN);
+    fake_key(key, true);
+    fake_key(key, false);
+    x.flush(g_clip.x.c);
 }
 
 typedef struct {
@@ -3134,6 +3200,10 @@ static void paste_job(Job *job) {
         g_clip.behind = last_char(p->text);
         g_clip.behind_window = g_clip.active;
         g_clip.behind_at = now();
+    }
+    if (p->flags & LEDE_INJECT_FLAG_RETURN) {
+        press_return(wayland);
+        g_clip.behind = 0;
     }
     p->rc = LEDE_OK;
 }

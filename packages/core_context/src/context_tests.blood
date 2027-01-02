@@ -465,3 +465,21 @@ test "A term is spelled as the person typed it, also when the recognizer wrote i
     assert with_term("information technology", "IT", "Give it to us.") == "Give it to us."
     assert with_term("ms teams", "Teams", "Two teams played.") == "Two teams played."
 }
+
+test "New line alone, at the start and at the end is a line break and nothing else" {
+    let prof = for p in default_profiles() { if p.id == "chat" { break Option.Some(p.clone()) } } else { .None }
+    let .Some(p) = prof else { assert false; return }
+    let said = [
+        ("New line.", "\n"),
+        ("New paragraph.", "\n\n"),
+        ("New line. New line.", "\n\n"),
+        ("Hello, new line.", "Hello,\n"),
+        ("New line, the harbor was quiet.", "\nThe harbor was quiet."),
+        ("First item new line second item", "First item\nSecond item"),
+        ("  a plain text \n", "A plain text"),
+    ]
+    for (raw, written) in said {
+        let got = post_process(raw, p, [], [])
+        assert got == written
+    }
+}

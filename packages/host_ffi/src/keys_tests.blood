@@ -124,7 +124,7 @@ priv fn chord_of(action: str, move keys: Vec<str>, enabled: bool) -> core_protoc
     }
 }
 
-test "chords with Ctrl, Alt or Win are held back on Windows and X11, and nothing else" {
+test "chords with Ctrl, Alt or Win are held back where the app hears them, and nothing else" {
     let d = 0x44u32 | ((LEDE_MOD_LALT | LEDE_MOD_LSHIFT) << 16u32)
     let list = [
         chord_of("dictate.primary", ["ControlRight"], true),
@@ -142,9 +142,22 @@ test "chords with Ctrl, Alt or Win are held back on Windows and X11, and nothing
     assert chords_to_hold_back(core_protocol.Platform.Windows, own[..]) == [0x20u32 | ((LEDE_MOD_LCTRL | LEDE_MOD_LMETA) << 16u32)]
     let on_x11 = 40u32 | ((LEDE_MOD_LALT | LEDE_MOD_LSHIFT) << 16u32)
     assert chords_to_hold_back(core_protocol.Platform.LinuxX11, list[..]) == [on_x11]
-    for p in [core_protocol.Platform.Macos, core_protocol.Platform.LinuxWayland] {
-        assert chords_to_hold_back(p, list[..]).len() == 0u64
-    }
+    let on_mac = 2u32 | ((LEDE_MOD_LALT | LEDE_MOD_LSHIFT) << 16u32)
+    assert chords_to_hold_back(core_protocol.Platform.Macos, list[..]) == [on_mac]
+    assert chords_to_hold_back(core_protocol.Platform.LinuxWayland, list[..]).len() == 0u64
+}
+
+test "the keys that end a recording, as the host knows them" {
+    let keys: Vec<Vec<str>> = [["Enter"], ["Enter", "AltRight"], ["Escape"], ["Enter"], ["F8", "F9"], ["AltRight"]]
+    let ralt = LEDE_MOD_RALT << 16u32
+    assert chords_while_speaking(core_protocol.Platform.Macos, keys[..]) == [36u32, 36u32 | ralt, 53u32]
+    assert chords_while_speaking(core_protocol.Platform.Windows, keys[..]) == [0x0Du32, 0x0Du32 | ralt, 0x1Bu32]
+    assert chords_while_speaking(core_protocol.Platform.LinuxX11, keys[..]) == [36u32, 36u32 | ralt, 9u32]
+}
+
+test "a key that goes on repeating is told once" {
+    let held = LedeKeyEventC { kind: LEDE_KEY_DOWN, is_repeat: 1u8, raw_keycode: 100u16 }
+    assert translate_key_event(core_protocol.Platform.Macos, held, 0u32).len() == 0u64
 }
 
 test "a chord that another program has is told by its action" {

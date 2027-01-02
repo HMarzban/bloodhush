@@ -14,6 +14,7 @@ unsafe extern "C" {
     fn lede_linux_keys_start(rust_ctx: *mut c_void) -> i32;
     fn lede_linux_keys_stop();
     fn lede_linux_keys_hold_back(chords: *const u32, n: usize) -> u32;
+    fn lede_linux_keys_keep(chords: *const u32, n: usize);
     fn lede_linux_desktop_keys_start(rust_ctx: *mut c_void) -> i32;
     fn lede_linux_desktop_keys_mute();
     fn lede_linux_desktop_key_mode() -> i32;
@@ -62,6 +63,12 @@ pub fn hotkey_start(handle: &mut PlatformHandle) -> i32 {
 
 pub fn hold_back_chords(chords: &[u32]) -> u32 {
     if is_wayland() { 0 } else { unsafe { lede_linux_keys_hold_back(chords.as_ptr(), chords.len()) } }
+}
+
+pub fn keep_while_speaking(chords: &[u32]) {
+    if !is_wayland() {
+        unsafe { lede_linux_keys_keep(chords.as_ptr(), chords.len()) }
+    }
 }
 
 pub fn hotkey_stop(_handle: &mut PlatformHandle) -> i32 {

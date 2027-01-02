@@ -507,7 +507,44 @@ priv fn apply_spoken_line_commands(text: str) -> str {
     // Arabic (AR) structural commands
     s = replace_phrase(s, "فقرة جديدة", "\n\n", rule)
     s = replace_phrase(s, "سطر جديد", "\n", rule)
-    s
+    if s == text { s } else { without_marks_after_breaks(s) }
+}
+
+/// The recognizer ends "new line." like a sentence. The full stop belongs to the command, not to the line after it.
+priv fn without_marks_after_breaks(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let after_break = false
+    let i: u64 = 0u64
+    while i < text.len() {
+        let next = next_char_start(text, i)
+        let one = text[i..next]
+        let mark = one == "." || one == "," || one == "!" || one == "?" || one == ";" || one == ":" || one == "،" || one == "؛" || one == "؟"
+        if one == "\n" {
+            after_break = true
+        } else if one != " " && !mark {
+            after_break = false
+        }
+        if !(after_break && mark) { out.push_str(one) }
+        i = next
+    }
+    out.to_str() catch { std.Malformed { .. } => text.clone() }
+}
+
+/// The line breaks before and after the words. Only a break that was spoken stands there.
+priv fn breaks_around(text: str) -> (str, str) {
+    let before = ""
+    let after = ""
+    let any = false
+    for i in 0u64..text.len() {
+        let b = text.byte(i)
+        if b == 10u8 {
+            if any { after = "$after\n" } else { before = "$before\n" }
+        } else if b != 32u8 && b != 9u8 && b != 13u8 {
+            any = true
+            after = ""
+        }
+    }
+    (before, after)
 }
 
 /// Spoken punctuation words gated strictly behind `c.spoken_punctuation_enabled` (default false)
@@ -972,11 +1009,13 @@ pub fn post_process(
     }
 
     let s = after_snip
+    let breaks = ("", "")
     if c.self_correction {
         s = apply_self_correction(s)
     }
     if c.spoken_commands {
-        s = apply_spoken_line_commands(s)
+        s = apply_spoken_line_commands(s.trim())
+        breaks = breaks_around(s)
     }
     if c.spoken_punctuation_enabled {
         s = apply_spoken_punctuation(s)
@@ -998,7 +1037,8 @@ pub fn post_process(
     if c.no_trailing_period {
         s = strip_trailing_single_period(s)
     }
-    s
+    // The steps above take white space at both ends away, and here it is what the person said
+    if breaks.0 == "" && breaks.1 == "" { s } else { "${breaks.0}$s${breaks.1}" }
 }
 
 /// Build a capped, deduplicated, profile-scoped list of TinyASR Aho-Corasick context-biasing

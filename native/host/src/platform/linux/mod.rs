@@ -225,7 +225,11 @@ impl PlatformOps for LinuxPlatform {
         input::hotkey_stop(handle)
     }
 
-    fn hold_back_chords(chords: &[u32]) -> u32 {
+    fn keep_while_speaking(_handle: &mut Self::Handle, chords: &[u32]) {
+        input::keep_while_speaking(chords);
+    }
+
+    fn hold_back_chords(_handle: &mut Self::Handle, chords: &[u32]) -> u32 {
         input::hold_back_chords(chords)
     }
 

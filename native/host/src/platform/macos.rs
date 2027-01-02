@@ -47,6 +47,7 @@ unsafe extern "C" {
     fn lede_macos_perm_request(perm_kind: i32) -> i32;
     fn lede_macos_perm_open_settings(perm_kind: i32) -> i32;
     fn lede_macos_clipboard_set(utf8_text: *const c_char) -> i32;
+    fn lede_macos_keep_chords(ptr: *mut c_void, speaking: bool, chords: *const u32, n: usize);
     fn lede_macos_inject_text(utf8_text: *const c_char, restore_delay_ms: u32, flags: u32) -> i32;
     fn lede_macos_active_app_json(out: *mut c_char, out_len: usize) -> i32;
     fn lede_macos_dialog_open_files(
@@ -232,6 +233,15 @@ impl PlatformOps for MacosPlatform {
 
     fn hotkey_stop(handle: &mut Self::Handle) -> i32 {
         unsafe { lede_macos_hotkey_stop(handle.ptr) }
+    }
+
+    fn hold_back_chords(handle: &mut Self::Handle, chords: &[u32]) -> u32 {
+        unsafe { lede_macos_keep_chords(handle.ptr, false, chords.as_ptr(), chords.len()) };
+        0 // who else has them, macOS does not tell
+    }
+
+    fn keep_while_speaking(handle: &mut Self::Handle, chords: &[u32]) {
+        unsafe { lede_macos_keep_chords(handle.ptr, true, chords.as_ptr(), chords.len()) };
     }
 
     fn key_mode(_handle: &mut Self::Handle) -> i32 {

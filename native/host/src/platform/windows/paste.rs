@@ -30,7 +30,7 @@ use crate::paste_policy::lede_internal_needs_space;
 use crate::shim::lede_internal_press_waits;
 use crate::{
     LEDE_ERR_INTERNAL, LEDE_INJECT_CLIPBOARD_ONLY, LEDE_INJECT_COPIED_ELEVATED, LEDE_INJECT_FLAG_KEEP_CLIPBOARD,
-    LEDE_INJECT_FLAG_TERMINAL_SHIFT, LEDE_INJECT_LATER, LEDE_INJECT_OWN_WINDOW, LEDE_OK,
+    LEDE_INJECT_FLAG_RETURN, LEDE_INJECT_FLAG_TERMINAL_SHIFT, LEDE_INJECT_LATER, LEDE_INJECT_OWN_WINDOW, LEDE_OK,
 };
 
 const CF_UNICODETEXT: u32 = 13;
@@ -39,6 +39,10 @@ const KEEP_AT_MOST: usize = 64 * 1024 * 1024;
 const READ_FOR_AT_MOST: Duration = Duration::from_millis(250);
 /// A person who holds a key for longer than this does not notice that it is let go for them.
 const WAIT_FOR_MODIFIERS: Duration = Duration::from_millis(1000);
+/// Nobody tells when the app has taken the text. A Return that comes first would send an empty message.
+const RETURN_AFTER: Duration = Duration::from_millis(150);
+/// A person who holds a key for that long after the text speaks the next one. Then Return comes before that text.
+const RETURN_LOOKS_AGAIN: Duration = Duration::from_millis(20);
 
 type Formats = Vec<(u32, Vec<u8>)>;
 
@@ -248,9 +252,25 @@ fn press_paste(shift: bool) -> bool {
 struct Worker {
     waiting: Option<Waiting>,
     behind: Option<Behind>,
+    /// Return follows at this time, in this window.
+    press_return: Option<(Instant, isize)>,
 }
 
 impl Worker {
+    /// With Ctrl or Alt held it would be another shortcut, so it waits for the keys.
+    fn press_return_now(&mut self) {
+        let Some((_, window)) = self.press_return else { return };
+        if unsafe { GetForegroundWindow() }.0 as isize != window {
+            self.press_return = None;
+        } else if modifiers_down().is_empty() {
+            self.press_return = None;
+            self.behind = None;
+            let _ = keys::send(&[keys::key_input(0x0D, false), keys::key_input(0x0D, true)]);
+        } else {
+            self.press_return = Some((Instant::now() + RETURN_LOOKS_AGAIN, window));
+        }
+    }
+
     fn set_plain(&mut self, text: &str) -> bool {
         self.waiting = None;
         Clipboard::open().is_some_and(|c| c.write(&vec![text_format(text)]))
@@ -273,6 +293,11 @@ impl Worker {
         // Before the clipboard is touched: a paste that is put off leaves nothing behind
         if (own || plan == LEDE_OK) && !wait_for_modifiers() {
             return LEDE_INJECT_LATER;
+        }
+        if let Some((at, _)) = self.press_return {
+            std::thread::sleep(at.saturating_duration_since(Instant::now()));
+            self.press_return_now();
+            std::thread::sleep(RETURN_LOOKS_AGAIN);
         }
         if plan != LEDE_OK {
             if !self.set_plain(text) {
@@ -337,6 +362,9 @@ impl Worker {
             last,
             at_ms: crate::shim::monotonic_elapsed_ms(),
         });
+        if flags & LEDE_INJECT_FLAG_RETURN != 0 {
+            self.press_return = Some((Instant::now() + RETURN_AFTER, front.0 as isize));
+        }
         LEDE_OK
     }
 
@@ -360,8 +388,10 @@ impl Worker {
 
     fn run(&mut self, jobs: mpsc::Receiver<Job>) {
         loop {
-            let next = match &self.waiting {
-                Some(w) => jobs.recv_timeout(w.due.saturating_duration_since(Instant::now())),
+            let return_at = self.press_return.map(|(at, _)| at);
+            let due = self.waiting.as_ref().map(|w| w.due).into_iter().chain(return_at).min();
+            let next = match due {
+                Some(due) => jobs.recv_timeout(due.saturating_duration_since(Instant::now())),
                 None => jobs.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             match next {
@@ -371,7 +401,15 @@ impl Worker {
                 Ok(Job::Set { text, answer }) => {
                     let _ = answer.send(if self.set_plain(&text) { LEDE_OK } else { LEDE_ERR_INTERNAL });
                 }
-                Err(RecvTimeoutError::Timeout) => self.bring_back(),
+                Err(RecvTimeoutError::Timeout) => {
+                    let now = Instant::now();
+                    if return_at.is_some_and(|at| at <= now) {
+                        self.press_return_now();
+                    }
+                    if self.waiting.as_ref().is_some_and(|w| w.due <= now) {
+                        self.bring_back();
+                    }
+                }
                 Ok(Job::Stop(done)) => {
                     self.bring_back();
                     let _ = done.send(());

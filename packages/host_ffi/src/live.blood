@@ -653,6 +653,12 @@ pub layer DesktopHost.Live: lede_core.DesktopHost, LiveShimCtrl needs { HostRaw,
         true
     }
 
+    fn keep_keys(chords: [Vec<str>]) {
+        let .Some(ctx) = state.with_mutex { mut st => st.ctx } else { return }
+        let codes = chords_while_speaking(platform_from_id(HostRaw.shim_platform_id()), chords)
+        let _ = HostRaw.shim_keys_keep(ctx, codes.view_of())
+    }
+
     fn chords_taken() -> Vec<str> {
         state.with_mutex { mut st => st.chords_taken.clone() }
     }
@@ -709,7 +715,7 @@ pub layer DesktopHost.Live: lede_core.DesktopHost, LiveShimCtrl needs { HostRaw,
         with_ctx(state, move false) { ctx => HostRaw.shim_key_setup(ctx) == LEDE_OK }
     }
 
-    fn inject_text(text: str, mode: core_protocol.InjectionMode, restore_delay_ms: u32, keep_on_clipboard: bool) -> lede_core.InjectOutcome {
+    fn inject_text(text: str, mode: core_protocol.InjectionMode, restore_delay_ms: u32, keep_on_clipboard: bool, press_return: bool) -> lede_core.InjectOutcome {
         let .Some(ctx) = state.with_mutex { mut st => st.ctx } else {
             return lede_core.InjectOutcome {
                 injected: false
@@ -737,7 +743,7 @@ pub layer DesktopHost.Live: lede_core.DesktopHost, LiveShimCtrl needs { HostRaw,
             }
             let shift_flag = if mode is core_protocol.InjectionMode.TerminalPaste { LEDE_INJECT_FLAG_TERMINAL_SHIFT } else { 0u32 }
             let keep_flag = if keep_on_clipboard { LEDE_INJECT_FLAG_KEEP_CLIPBOARD } else { 0u32 }
-            let flags = shift_flag | keep_flag
+            let flags = shift_flag | keep_flag | if press_return { LEDE_INJECT_FLAG_RETURN } else { 0u32 }
             let rc = HostRaw.shim_inject_text(ctx, c_text, restore_delay_ms, flags)
             match rc {
                 LEDE_OK => lede_core.InjectOutcome {

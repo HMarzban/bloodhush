@@ -210,7 +210,11 @@ pub struct WaitingPaste {
     pub mode: core_protocol.InjectionMode
     pub app_id: str
     pub record_id: str
+    pub press_return: bool = false
 }
+
+/// Time for the app in front to fetch a text from the clipboard, before the next one takes its place there.
+const PASTE_GAP_MS: u64 = 500u64
 
 /// Language packs that stay in memory, besides the pinned ones. Two, so that going back and forth between two languages
 /// opens nothing.
@@ -563,6 +567,10 @@ pub struct LedeController {
     priv could_hear_since_ms: Option<u64> = .None
     /// Another press came together with this event, and is not handled yet
     priv press_follows: bool = false
+    /// When the next text may take the place of the last one on the clipboard
+    priv next_paste_ms: u64 = 0u64
+    /// The keys that end the recording do not reach the app in front right now
+    priv keys_kept: bool = false
     priv perm_unchanged_polls: u32 = 0u32
     /// A permission came for the key listener while a dictation was running: it is started anew afterwards.
     priv rearm_keys: bool = false
@@ -1990,6 +1998,7 @@ priv struct CommitPayload {
     given_to: Option<str>
     send_return: bool
     focus_drifted: bool
+    only_keys: bool = false
 }
 
 const NO_MICROPHONE: str = "No microphone found. Connect one."
@@ -2042,7 +2051,6 @@ const PASTE_LATER: InjectOutcome = InjectOutcome {
     later: true
 }
 
-/// What could only be copied: all of it together, because the clipboard holds one text.
 /// The text was for the app that was in front when somebody spoke. It goes into no other one.
 priv fn other_app_notice(platform: core_protocol.Platform, on_clipboard: bool) -> str {
     if !on_clipboard { return "Another app came to the front. The text is in History." }
@@ -2050,46 +2058,65 @@ priv fn other_app_notice(platform: core_protocol.Platform, on_clipboard: bool) -
     "Another app came to the front. Copied, press $keys where you want the text"
 }
 
-priv struct OnlyCopied {
-    text: str = ""
+/// What became of the texts that waited.
+priv struct Pasted {
+    /// What could only be copied: all of it together, because the clipboard holds one text.
+    copied: str = ""
     notice: Option<str> = .None
+    /// Of the last one
+    outcome: InjectOutcome = PASTE_LATER
 }
 
-priv fn inject_now(ctrl: LedeController, text: str, mode: core_protocol.InjectionMode) -> InjectOutcome needs { DesktopHost } {
-    DesktopHost.inject_text(text, mode, ctrl.store.settings.ui.clipboard_restore_ms, ctrl.store.settings.ui.keep_on_clipboard)
-}
-
-/// Pastes what had to wait, oldest first, each where the cursor was when it was spoken.
-priv fn paste_waiting(mut ctrl: LedeController) -> OnlyCopied needs { std.sys.Fs, DesktopHost } {
-    let copied = OnlyCopied {}
-    for next in std.mem.replace(mut ctrl.waiting_pastes, []) {
-        if ctrl.waiting_pastes.len() > 0u64 {
-            ctrl.waiting_pastes.push(next.clone())
-            continue
-        }
-        let same_app = DesktopHost.active_app(true).app_id == next.app_id
-        let res = if same_app {
-            inject_now(ctrl, next.text, next.mode)
-        } else {
-            let on_clipboard = DesktopHost.clipboard_set(next.text)
-            InjectOutcome {
+/// Pastes what waits, oldest first, each in the app where it was spoken. Texts for the same app go there together: the app
+/// fetches the text from the clipboard some time after the keys, and would find the second one there for the first. For the
+/// same reason nothing is pasted right after another paste.
+priv fn paste_waiting(mut ctrl: LedeController, front: str, now_ms: u64) -> Pasted needs { std.sys.Fs, DesktopHost } {
+    let done = Pasted {}
+    while ctrl.waiting_pastes.len() > 0u64 && now_ms >= ctrl.next_paste_ms {
+        let waiting = std.mem.replace(mut ctrl.waiting_pastes, [])
+        let first = waiting[0u64].clone()
+        if first.app_id != front {
+            append_text(mut done.copied, first.text)
+            let on_clipboard = DesktopHost.clipboard_set(done.copied)
+            done.notice = .Some(other_app_notice(ctrl.platform, on_clipboard))
+            done.outcome = InjectOutcome {
                 injected: false
                 clipboard_only: on_clipboard
                 kind: core_protocol.InjectionOutcomeKind.ClipboardOnly
-                notice: .Some(other_app_notice(ctrl.platform, on_clipboard))
+                notice: done.notice.clone()
             }
+            for next in waiting[1u64..] { ctrl.waiting_pastes.push(next.clone()) }
+            continue
         }
+        let text = first.text.clone()
+        let press_return = first.press_return
+        let count = 1u64
+        while count < waiting.len() && !press_return && waiting[count].app_id == front && waiting[count].mode == first.mode {
+            append_text(mut text, waiting[count].text)
+            press_return = waiting[count].press_return
+            count += 1u64
+        }
+        let res = DesktopHost.inject_text(text, first.mode, ctrl.store.settings.ui.clipboard_restore_ms, ctrl.store.settings.ui.keep_on_clipboard, press_return)
         if res.later {
-            ctrl.waiting_pastes.push(next.clone())
-        } else if res.injected {
-            ctrl.has_pasted = true
-            mark_injected(mut ctrl, next.record_id)
-        } else {
-            if res.clipboard_only { copied.text = if copied.text == "" { next.text } else { "${copied.text} ${next.text}" } }
-            copied.notice = res.notice
+            ctrl.waiting_pastes = waiting
+            done.outcome = res
+            return done
         }
+        for next in waiting[count..] { ctrl.waiting_pastes.push(next.clone()) }
+        if res.injected {
+            ctrl.next_paste_ms = now_ms + PASTE_GAP_MS
+            ctrl.has_pasted = true
+            for was in waiting[0u64..count] { mark_injected(mut ctrl, was.record_id) }
+        } else {
+            if res.clipboard_only {
+                append_text(mut done.copied, text)
+                if done.copied != text { let _ = DesktopHost.clipboard_set(done.copied) }
+            }
+            done.notice = res.notice.clone()
+        }
+        done.outcome = res
     }
-    copied
+    done
 }
 
 priv fn mark_injected(mut ctrl: LedeController, record_id: str) needs { std.sys.Fs } {
@@ -2106,17 +2133,26 @@ priv fn mark_injected(mut ctrl: LedeController, record_id: str) needs { std.sys.
 }
 
 /// Pastes this text after every text that still waits. When the key is down again, all of them wait.
-priv fn paste_in_order(mut ctrl: LedeController, text: str, mode: core_protocol.InjectionMode) -> InjectOutcome needs { std.sys.Fs, DesktopHost } {
+priv fn paste_in_order(
+    mut ctrl: LedeController,
+    text: str,
+    mode: core_protocol.InjectionMode,
+    press_return: bool,
+    now_ms: u64,
+) -> InjectOutcome needs { std.sys.Fs, DesktopHost } {
     if ctrl.press_follows { return PASTE_LATER }
-    let before = paste_waiting(mut ctrl)
-    if ctrl.waiting_pastes.len() > 0u64 { return PASTE_LATER }
-    let res = inject_now(ctrl, text, mode)
-    if before.notice is .None || res.later { return res }
-    if before.text != "" {
-        // Both did not reach the app, or only the one before: that is what the clipboard has to hold
-        let _ = DesktopHost.clipboard_set(if res.clipboard_only { "${before.text} $text" } else { before.text })
+    // To ask for the app in front costs time, and only matters for a text that was spoken earlier
+    let front = if ctrl.waiting_pastes.len() > 0u64 { DesktopHost.active_app(true).app_id } else { "" }
+    ctrl.waiting_pastes.push(WaitingPaste { text: text.clone(), mode, app_id: front.clone(), record_id: "", press_return })
+    let done = paste_waiting(mut ctrl, front, now_ms)
+    if ctrl.waiting_pastes.len() > 0u64 {
+        ctrl.waiting_pastes.truncate(ctrl.waiting_pastes.len() - 1u64)
+        let later = PASTE_LATER
+        later.notice = done.notice
+        return later
     }
-    res.notice = before.notice
+    let res = done.outcome
+    if done.notice is .Some(_) { res.notice = done.notice }
     res
 }
 
@@ -2125,10 +2161,11 @@ priv fn tick_waiting_pastes(mut ctrl: LedeController, now_ms: u64) needs { std.s
     if ctrl.waiting_pastes.len() == 0u64 || ctrl.pending_rewrite is .Some(_) { return }
     let goes_on_by_itself = ctrl.fsm.session is core_shortcuts.ActiveSessionState.HandsFreeListening && !ctrl.fsm.any_key_held()
     if ctrl.dictating && !goes_on_by_itself { return }
-    let copied = paste_waiting(mut ctrl)
-    if copied.notice is .None { return }
-    if copied.text != "" { let _ = DesktopHost.clipboard_set(copied.text) }
-    ctrl.clipboard_only_notice = copied.notice
+    if now_ms < ctrl.next_paste_ms { return }
+    let front = DesktopHost.active_app(true).app_id
+    let done = paste_waiting(mut ctrl, front, now_ms)
+    if done.notice is .None { return }
+    ctrl.clipboard_only_notice = done.notice
     if ctrl.hud_visible && ctrl.hud_auto_shown && !ctrl.dictating { ctrl.hud_hide_at_ms = now_ms + HUD_NOTICE_HIDE_DELAY_MS }
     emit_notif<DictationStateEvent>("dictation.state", DictationStateEvent {
         phase: ctrl.dictation.phase
@@ -2144,7 +2181,7 @@ priv fn finalize_dictation_commit(
     move payload: CommitPayload,
     now_ms: u64,
 ) -> str needs { std.sys.Fs, std.sys.Clock, DesktopHost } {
-    let to_inject = if payload.send_return && payload.cleaned != "" { "${payload.cleaned}\n" } else { payload.cleaned.clone() }
+    let to_inject = payload.cleaned.clone()
     let silent = payload.raw_text == "" && payload.cleaned == ""
     let inject_res = if ctrl.only_saved != "" {
         // Nothing is pressed or copied
@@ -2159,7 +2196,8 @@ priv fn finalize_dictation_commit(
             injected: false
             clipboard_only: false
             kind: core_protocol.InjectionOutcomeKind.Skipped
-            notice: .Some(if no_sound_came(ctrl, now_ms) { NO_SOUND } else { "No words were heard" })
+            // Nothing said and another key pressed meanwhile: that was a shortcut of the app in front
+            notice: if payload.only_keys { .None } else if no_sound_came(ctrl, now_ms) { .Some(NO_SOUND) } else { .Some("No words were heard") }
         }
     } else if to_inject == "" {
         InjectOutcome { injected: false, clipboard_only: false, kind: core_protocol.InjectionOutcomeKind.Skipped, notice: .None }
@@ -2187,7 +2225,7 @@ priv fn finalize_dictation_commit(
             }
         }
     } else {
-        paste_in_order(mut ctrl, to_inject, payload.prof.injection_mode)
+        paste_in_order(mut ctrl, to_inject, payload.prof.injection_mode, payload.send_return, now_ms)
     }
     let pasted_ns = std.sys.Clock.now()
     if inject_res.later {
@@ -2196,6 +2234,7 @@ priv fn finalize_dictation_commit(
             mode: payload.prof.injection_mode
             app_id: DesktopHost.active_app(false).app_id
             record_id: "tr-${ctrl.next_transcript_seq}"
+            press_return: payload.send_return
         })
     }
 
@@ -2347,7 +2386,9 @@ priv fn stop_dictation_internal(
     ctrl.dictating = false
     ctrl.meeting_mode = false
     ctrl.eou_commit_pending = false
+    let only_keys = ctrl.fsm.other_key
     ctrl.fsm.reset_session()
+    give_keys_back(mut ctrl)
     DesktopHost.audio_stop()
     set_mic_connecting(mut ctrl, false)
 
@@ -2563,6 +2604,7 @@ priv fn stop_dictation_internal(
             given_to: .None
             send_return
             focus_drifted: false
+            only_keys
         },
         now_ms,
     )
@@ -3957,6 +3999,7 @@ pub fn LedeController.tick(
     tick_hud_auto_hide(mut ctrl, now_ms)
     tick_active_app(mut ctrl, now_ms)
     tick_key_events(mut ctrl, now_ms)
+    tick_kept_keys(mut ctrl, now_ms)
     tick_pending_rewrite(mut ctrl, now_ms)
     tick_waiting_pastes(mut ctrl, now_ms)
     tick_audio_and_asr(mut ctrl, now_ms)
@@ -4144,6 +4187,21 @@ priv fn start_by_key(mut ctrl: LedeController, now_ms: u64) needs { std.sys.Fs, 
     DesktopHost.open_studio("/dictate")
 }
 
+/// The key that ends a recording is not for the app in front: its Enter would send the message before the text is there.
+/// While the key of the dictation is held only for a moment, the two may be a shortcut of that app.
+priv fn tick_kept_keys(mut ctrl: LedeController, now_ms: u64) needs { DesktopHost } {
+    if !ctrl.dictating { return give_keys_back(mut ctrl) }
+    if ctrl.keys_kept || !ctrl.fsm.speaks(now_ms) { return }
+    ctrl.keys_kept = true
+    DesktopHost.keep_keys(ctrl.fsm.keys_to_keep())
+}
+
+priv fn give_keys_back(mut ctrl: LedeController) needs { DesktopHost } {
+    if !ctrl.keys_kept { return }
+    ctrl.keys_kept = false
+    DesktopHost.keep_keys([])
+}
+
 priv fn tick_key_events(
     mut ctrl: LedeController,
     now_ms: u64,
@@ -4233,7 +4291,7 @@ priv fn handle_hotkey_action(
             if recent is .Some(last) {
                 if last != "" {
                     let mode = core_protocol.InjectionMode.ClipboardPaste
-                    let pasted = paste_in_order(mut ctrl, last, mode)
+                    let pasted = paste_in_order(mut ctrl, last, mode, false, now_ms)
                     if pasted.later {
                         ctrl.waiting_pastes.push(WaitingPaste { text: last.clone(), mode, app_id: DesktopHost.active_app(false).app_id, record_id: "" })
                     }

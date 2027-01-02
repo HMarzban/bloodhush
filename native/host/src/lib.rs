@@ -42,6 +42,7 @@ pub const LEDE_ERR_NO_SPACE: i32 = -10;
 /* ---- Inject flags ---- */
 pub const LEDE_INJECT_FLAG_TERMINAL_SHIFT: u32 = 1 << 0;
 pub const LEDE_INJECT_FLAG_KEEP_CLIPBOARD: u32 = 1 << 1;
+pub const LEDE_INJECT_FLAG_RETURN: u32 = 1 << 2;
 
 /* ---- Tray commands ---- */
 pub const LEDE_TRAY_CMD_OPEN_STUDIO: u32 = 1;

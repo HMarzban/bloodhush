@@ -6,6 +6,10 @@ pub const DEFAULT_HOLD_THRESHOLD_MS: u32 = 220u32
 pub const DEFAULT_DOUBLE_TAP_WINDOW_MS: u32 = 320u32
 pub const DEFAULT_PTT_DEBOUNCE_MS: u32 = 120u32
 
+/// Another key within this time after the key of the dictation makes a shortcut of an app out of both, such as Right Ctrl and C.
+/// After it somebody speaks, and no other key may throw that away.
+pub const SHORTCUT_WITHIN_MS: u64 = 500u64
+
 /// The one shortcut that the desktop holds for the app. Which keys it has is the desktop's business.
 pub const DESKTOP_KEY: str = "DesktopKey"
 /// A held shortcut may repeat its "down", on every desktop well below a second. After a longer silence "down" is a new press,
@@ -63,6 +67,8 @@ pub struct ShortcutFsm {
     pub capturing: bool = false
     pub session: ActiveSessionState = ActiveSessionState.Idle
     pub active_keys: Vec<str> = []
+    /// Another key went down while the key of the dictation was held: if nothing was said, this was no dictation.
+    pub other_key: bool = false
     priv press_start_ms: u64 = 0u64
     priv active_binding_action: str = ""
     priv dt_phase: DoubleTapPhase = DoubleTapPhase.Idle
@@ -157,13 +163,48 @@ priv fn keys_while_speaking(bindings: [core_protocol.KeyBinding], action_id: str
     [if action_id == "dictate.cancel" { "Escape" } else { "Enter" }]
 }
 
-/// This key going down completes the key of `action_id`, and nothing else is held.
+/// This key going down completes the key of `action_id`, and nothing else is held but perhaps the key of the dictation.
 pub fn ShortcutFsm.pressed(fsm: ShortcutFsm, ev: RawKeyEvent, action_id: str) -> bool {
     if !ev.is_down { return false }
     let held = fsm.active_keys.clone()
     let _ = add_active_key(mut held, ev.key_code)
     let keys = keys_while_speaking(fsm.bindings.view_of(), action_id)
-    keys.len() > 0u64 && keys_exact_match(held.view_of(), keys.view_of())
+    if keys.len() == 0u64 { return false }
+    if keys_exact_match(held.view_of(), keys.view_of()) { return true }
+    if !is_holding(fsm.session) || !fsm.speaks(ev.timestamp_ms) { return false }
+    for k in fsm.keys_of_dictation() {
+        if !keys_contains(keys.view_of(), k) { remove_active_key(mut held, k) }
+    }
+    keys_exact_match(held.view_of(), keys.view_of())
+}
+
+priv fn ShortcutFsm.keys_of_dictation(fsm: ShortcutFsm) -> Vec<str> {
+    if find_primary_binding(fsm.bindings.view_of()) is .Some(b) { b.keys.clone() } else { [] }
+}
+
+/// A recording that is no shortcut of another app any more: it goes on by itself, or its key is held for long enough.
+pub fn ShortcutFsm.speaks(fsm: ShortcutFsm, now_ms: u64) -> bool {
+    match fsm.session {
+        ActiveSessionState.Idle => false
+        ActiveSessionState.HandsFreeListening => true
+        _ => now_ms >= fsm.press_start_ms + SHORTCUT_WITHIN_MS
+    }
+}
+
+/// What the app in front must not get while somebody speaks: the keys that end the recording, each alone and together with
+/// the key of the dictation, which may still be held.
+pub fn ShortcutFsm.keys_to_keep(fsm: ShortcutFsm) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    for action in ["dictate.send", "dictate.cancel"] {
+        let keys = keys_while_speaking(fsm.bindings.view_of(), action)
+        if keys.len() == 0u64 { continue }
+        out.push(keys.clone())
+        for k in fsm.keys_of_dictation() {
+            if !keys_contains(keys.view_of(), k) { keys.push(k.clone()) }
+        }
+        if keys.len() > out[out.len() - 1u64].len() { out.push(move keys) }
+    }
+    out
 }
 
 priv fn find_primary_binding(bindings: [core_protocol.KeyBinding]) -> Option<core_protocol.KeyBinding> {
@@ -177,6 +218,10 @@ priv fn find_primary_binding(bindings: [core_protocol.KeyBinding]) -> Option<cor
 
 priv fn is_recording(s: ActiveSessionState) -> bool {
     !(s is ActiveSessionState.Idle)
+}
+
+priv fn is_holding(s: ActiveSessionState) -> bool {
+    s is ActiveSessionState.HybridHolding || s is ActiveSessionState.PttHolding || s is ActiveSessionState.DoubleTapHolding
 }
 
 /// Feed one physical key transition (`is_down`, `key_code`, `timestamp_ms`) into the FSM.
@@ -205,6 +250,12 @@ pub fn ShortcutFsm.on_key(mut fsm: ShortcutFsm, ev: RawKeyEvent) -> FsmAction {
     // Clear chord latch once any key in the latched chord lifts.
     if !ev.is_down && fsm.chord_latched_action != "" {
         fsm.chord_latched_action = ""
+    }
+
+    if !is_recording(fsm.session) {
+        fsm.other_key = false
+    } else if ev.is_down && is_holding(fsm.session) && !keys_contains(fsm.keys_of_dictation().view_of(), ev.key_code) {
+        fsm.other_key = true
     }
 
     // Two keys only count while somebody speaks: one throws the recording away, one ends it and presses Return.
@@ -349,8 +400,8 @@ priv fn handle_primary(
                     keys_exact_match(fsm.active_keys.view_of(), binding.keys.view_of())
                 }
                 if !matched {
-                    // Intervening key while holding hybrid key before threshold cancels false hybrid arming if single modifier.
-                    if single_key && fsm.session is ActiveSessionState.HybridHolding && !is_target_single {
+                    // Right Ctrl and C is a shortcut of the app in front. Later it is somebody who speaks and touches a key
+                    if single_key && fsm.session is ActiveSessionState.HybridHolding && !is_target_single && !fsm.speaks(ev.timestamp_ms) {
                         fsm.session = ActiveSessionState.Idle
                         return FsmAction.CancelDictation
                     }
@@ -490,6 +541,7 @@ priv fn handle_primary(
                         if fsm.dt_key == target && gap <= dt_win_ms {
                             fsm.dt_phase = DoubleTapPhase.Idle
                             fsm.dt_second_down_ms = ev.timestamp_ms
+                            fsm.press_start_ms = ev.timestamp_ms
                             fsm.session = ActiveSessionState.DoubleTapHolding
                             fsm.active_binding_action = binding.action_id.clone()
                             return FsmAction.StartDictation {

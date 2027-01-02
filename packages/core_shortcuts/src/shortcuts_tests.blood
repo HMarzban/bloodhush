@@ -326,3 +326,42 @@ test "Cancel and Commit & Return take no key that the app in front would write, 
     assert check_binding(p, b.view_of(), "dictate.cancel", ["Escape"]).severity == core_protocol.ConflictSeverity.Clean
     assert check_binding(p, b.view_of(), "dictate.send", ["Enter"]).severity == core_protocol.ConflictSeverity.Clean
 }
+
+test "Another key while the dictation key is held does not throw away what was said" {
+    let fsm = ShortcutFsm.new(default_bindings(core_protocol.Platform.Windows))
+    assert fsm.on_key(ev_of(true, "ControlRight", 1_000u64)) is FsmAction.StartDictation { .. }
+    assert !fsm.speaks(1_499u64) && fsm.speaks(1_500u64)
+    assert fsm.on_key(ev_of(true, "KeyC", 1_600u64)) == FsmAction.None
+    assert fsm.on_key(ev_of(false, "KeyC", 1_650u64)) == FsmAction.None
+    assert fsm.other_key
+    assert fsm.on_key(ev_of(false, "ControlRight", 4_000u64)) == FsmAction.CommitDictation { send_return: false }
+
+    // The next one begins clean
+    assert fsm.on_key(ev_of(true, "ControlRight", 5_000u64)) is FsmAction.StartDictation { .. }
+    assert !fsm.other_key
+    // Right after the press it is a shortcut of the app in front, Ctrl+Enter too
+    assert fsm.on_key(ev_of(true, "Enter", 5_200u64)) == FsmAction.CancelDictation
+}
+
+test "Commit & Return and Cancel work while the dictation key is held, in every way of pressing" {
+    for mode in [core_protocol.TriggerMode.Hybrid, core_protocol.TriggerMode.Hold] {
+        let bindings = default_bindings(core_protocol.Platform.Macos)
+        for i in 0u64..bindings.len() { if bindings[i].action_id == "dictate.primary" { bindings[i].mode = mode } }
+        let fsm = ShortcutFsm.new(move bindings)
+        assert fsm.on_key(ev_of(true, "AltRight", 1_000u64)) is FsmAction.StartDictation { .. }
+        assert fsm.on_key(ev_of(true, "Enter", 3_000u64)) == FsmAction.CommitDictation { send_return: true }
+        // Both keys are let go later, and nothing starts again
+        assert fsm.on_key(ev_of(false, "Enter", 3_050u64)) == FsmAction.None
+        assert fsm.on_key(ev_of(false, "AltRight", 3_100u64)) == FsmAction.None
+        assert fsm.on_key(ev_of(true, "AltRight", 5_000u64)) is FsmAction.StartDictation { .. }
+        assert fsm.on_key(ev_of(true, "Escape", 7_000u64)) == FsmAction.CancelDictation
+        assert fsm.on_key(ev_of(false, "AltRight", 7_100u64)) == FsmAction.None
+    }
+}
+
+test "The keys that end a recording, alone and with the dictation key" {
+    let fsm = ShortcutFsm.new(default_bindings(core_protocol.Platform.Macos))
+    assert fsm.keys_to_keep() == [["Enter"], ["Enter", "AltRight"], ["Escape"], ["Escape", "AltRight"]]
+    fsm.bindings = [core_protocol.KeyBinding { action_id: "dictate.send", mode: core_protocol.TriggerMode.Chord, keys: [], display_label: "", enabled: false }]
+    assert fsm.keys_to_keep() == [["Escape"]]
+}

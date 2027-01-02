@@ -297,6 +297,8 @@ pub service DesktopHost {
     fn play_earcon(kind: i32, volume: f32) -> bool
     fn register_hotkeys(bindings: [core_protocol.KeyBinding]) -> bool
     fn clear_hotkeys()
+    /// These keys reach only this app until the next call, each list pressed together. An empty list gives all of them back.
+    fn keep_keys(chords: [Vec<str>])
     /// The actions whose chord another program had before us (X11): both get it, and its letter may land in a text.
     fn chords_taken() -> Vec<str>
     fn poll_key_events() -> Vec<core_shortcuts.RawKeyEvent>
@@ -305,7 +307,8 @@ pub service DesktopHost {
     fn key_label() -> str
     /// Asks the desktop for a shortcut. It may show a dialog of its own; the answer comes later through `key_mode`.
     fn setup_desktop_key() -> bool
-    fn inject_text(text: str, mode: core_protocol.InjectionMode, restore_delay_ms: u32, keep_on_clipboard: bool) -> InjectOutcome
+    /// With `press_return` the host presses Return after the app in front had time to take the text, and only if it was pasted.
+    fn inject_text(text: str, mode: core_protocol.InjectionMode, restore_delay_ms: u32, keep_on_clipboard: bool, press_return: bool) -> InjectOutcome
     fn clipboard_set(text: str) -> bool
     fn active_app(force_refresh: bool) -> ActiveAppInfo
     fn set_tray_status(status: TrayStatus)
@@ -898,6 +901,8 @@ priv struct FakeHostState {
     registered_hotkeys_count: u64
     hotkey_register_calls: u64
     chords_taken: Vec<str>
+    kept_keys: Vec<Vec<str>>
+    returns_pressed: u64
     key_mode: Option<core_protocol.KeyMode>
     key_label: str
     key_setup_calls: u64
@@ -970,6 +975,8 @@ priv fn default_fake_host_state() -> FakeHostState {
         registered_hotkeys_count: 0u64
         hotkey_register_calls: 0u64
         chords_taken: []
+        kept_keys: []
+        returns_pressed: 0u64
         key_mode: .None
         key_label: ""
         key_setup_calls: 0u64
@@ -1040,6 +1047,8 @@ pub service FakeHostCtrl {
     fn audio_start_calls() -> u64
     fn audio_stop_calls() -> u64
     fn injected_texts() -> Vec<str>
+    fn kept_keys() -> Vec<Vec<str>>
+    fn returns_pressed() -> u64
     fn clipboard_texts() -> Vec<str>
     fn last_restore_delay_ms() -> u32
     fn last_keep_on_clipboard() -> bool
@@ -1159,6 +1168,14 @@ pub layer DesktopHost.Fake: DesktopHost, FakeHostCtrl {
 
     fn audio_stop_calls() -> u64 {
         state.with_mutex { mut st => st.audio_stop_calls }
+    }
+
+    fn kept_keys() -> Vec<Vec<str>> {
+        state.with_mutex { mut st => st.kept_keys.clone() }
+    }
+
+    fn returns_pressed() -> u64 {
+        state.with_mutex { mut st => st.returns_pressed }
     }
 
     fn injected_texts() -> Vec<str> {
@@ -1434,6 +1451,10 @@ pub layer DesktopHost.Fake: DesktopHost, FakeHostCtrl {
         }
     }
 
+    fn keep_keys(chords: [Vec<str>]) {
+        state.with_mutex { mut st => st.kept_keys = chords.to_vec() }
+    }
+
     fn chords_taken() -> Vec<str> {
         state.with_mutex { mut st => st.chords_taken.clone() }
     }
@@ -1466,8 +1487,9 @@ pub layer DesktopHost.Fake: DesktopHost, FakeHostCtrl {
         }
     }
 
-    fn inject_text(text: str, _mode: core_protocol.InjectionMode, restore_delay_ms: u32, keep_on_clipboard: bool) -> InjectOutcome {
+    fn inject_text(text: str, _mode: core_protocol.InjectionMode, restore_delay_ms: u32, keep_on_clipboard: bool, press_return: bool) -> InjectOutcome {
         state.with_mutex { mut st =>
+            if press_return && st.inject_outcome.injected { st.returns_pressed += 1u64 }
             st.last_restore_delay_ms = restore_delay_ms
             st.last_keep_on_clipboard = keep_on_clipboard
             if !st.inject_outcome.later { st.injected_texts.push(text.clone()) }

@@ -57,6 +57,8 @@ static LOCKED: AtomicBool = AtomicBool::new(false);
 static THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 /// The chords that do not reach the app in front: the key in the low 16 bits, the modifiers above.
 static OUR_CHORDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+/// The same for the keys that end a recording, while there is one.
+static WHILE_SPEAKING: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 
 /// The modifier bit (`LEDE_MOD_*`) of a side specific virtual key.
 fn modifier_bit(vk: u16) -> Option<u32> {
@@ -107,11 +109,15 @@ fn physical_vk(vk: u16, scan: u16, extended: bool) -> u16 {
     }
 }
 
-/// Whether the keys make this chord. With both sides of a modifier in `chord` either side will do.
+/// A chord that is ours at any time has Ctrl, Alt or Win.
 fn is_chord(chord: u32, vk: u16, mods: u32) -> bool {
+    (chord >> 16) & !SHIFTS != 0 && is_pressed(chord, vk, mods)
+}
+
+/// Whether the keys make this chord. With both sides of a modifier in `chord` either side will do.
+fn is_pressed(chord: u32, vk: u16, mods: u32) -> bool {
     let want = chord >> 16;
-    want & !SHIFTS != 0
-        && chord & 0xffff == u32::from(vk)
+    chord & 0xffff == u32::from(vk)
         && [0x03, 0x0c, 0x30, 0xc0].iter().all(|pair| {
             let (want, held) = (want & pair, mods & pair);
             held & !want == 0 && (held != 0 || want == 0)
@@ -219,7 +225,7 @@ impl Keyboard {
     }
 
     /// Whether this event stays here. Comes after `event`, which knows the modifiers.
-    fn keep(&mut self, vk: u16, down: bool, chords: &[u32]) -> bool {
+    fn keep(&mut self, vk: u16, down: bool, chords: &[u32], speaking: &[u32]) -> bool {
         let known = self.kept.iter().position(|&k| k == vk);
         match (known, down) {
             (Some(_), true) => true,
@@ -227,7 +233,11 @@ impl Keyboard {
                 self.kept.swap_remove(at);
                 true
             }
-            (None, true) if self.told.iter().all(|&k| k == vk) && chords.iter().any(|&c| is_chord(c, vk, self.mods)) => {
+            // While somebody speaks another key may be down: the one of the dictation
+            (None, true)
+                if speaking.iter().any(|&c| is_pressed(c, vk, self.mods))
+                    || self.told.iter().all(|&k| k == vk) && chords.iter().any(|&c| is_chord(c, vk, self.mods)) =>
+            {
                 self.kept.push(vk);
                 true
             }
@@ -284,7 +294,10 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
                     LAST_TYPED_MS.store(now, Ordering::Relaxed);
                 }
                 let before = kb.kept.len();
-                let keep = OUR_CHORDS.lock().is_ok_and(|chords| kb.keep(vk, down, &chords));
+                let keep = match (OUR_CHORDS.lock(), WHILE_SPEAKING.lock()) {
+                    (Ok(chords), Ok(speaking)) => kb.keep(vk, down, &chords, &speaking),
+                    _ => false,
+                };
                 (events, down && kb.lone_menu_key(), keep, kb.kept.len() > before)
             });
             tell(&events);
@@ -413,6 +426,7 @@ pub fn stop(queues: *mut core::ffi::c_void) -> i32 {
     }
     QUEUES.store(0, Ordering::Release);
     hold_back(&[]);
+    keep_while_speaking(&[]);
     if let Some(handle) = thread.take() {
         post(WM_QUIT);
         let _ = handle.join();
@@ -446,6 +460,13 @@ pub fn set_working(working: bool) {
 pub fn hold_back(chords: &[u32]) {
     if let Ok(mut ours) = OUR_CHORDS.lock() {
         *ours = chords.to_vec();
+    }
+}
+
+/// The keys that end a recording. An empty list gives them back; one that is down now stays ours until it is let go.
+pub fn keep_while_speaking(chords: &[u32]) {
+    if let Ok(mut speaking) = WHILE_SPEAKING.lock() {
+        *speaking = chords.to_vec();
     }
 }
 
@@ -554,21 +575,41 @@ mod tests {
         const D: u16 = 0x44;
         let ours = [(0x13 << 16) | u32::from(D)]; // Left Alt, Shift on either side, D
         let mut kb = Keyboard { mods: 0x12, ..Default::default() };
-        assert!(kb.keep(D, true, &ours) && kb.keep(D, true, &ours), "the press and its repeats");
+        assert!(kb.keep(D, true, &ours, &[]) && kb.keep(D, true, &ours, &[]), "the press and its repeats");
         kb.mods = 0;
-        assert!(kb.keep(D, false, &ours), "the release, also when Alt came up first");
-        assert!(!kb.keep(D, true, &ours) && !kb.keep(D, false, &ours), "a plain d");
+        assert!(kb.keep(D, false, &ours, &[]), "the release, also when Alt came up first");
+        assert!(!kb.keep(D, true, &ours, &[]) && !kb.keep(D, false, &ours, &[]), "a plain d");
         for mods in [0x10, 0x22, 0x16, 0x02] {
             kb.mods = mods;
-            assert!(!kb.keep(D, true, &ours), "{mods:#x} is another chord");
+            assert!(!kb.keep(D, true, &ours, &[]), "{mods:#x} is another chord");
         }
         kb.mods = 0x12;
         kb.told.push(0x41);
-        assert!(!kb.keep(D, true, &ours), "with another key it is no chord for the app either");
+        assert!(!kb.keep(D, true, &ours, &[]), "with another key it is no chord for the app either");
         kb.told.clear();
-        assert!(!kb.keep(D, true, &[]) && !kb.keep(0x45, true, &ours));
+        assert!(!kb.keep(D, true, &[], &[]) && !kb.keep(0x45, true, &ours, &[]));
         kb.mods = 0x01;
-        assert!(!kb.keep(D, true, &[(0x03 << 16) | u32::from(D)]), "a capital letter is never ours");
+        assert!(!kb.keep(D, true, &[(0x03 << 16) | u32::from(D)], &[]), "a capital letter is never ours");
+    }
+
+    #[test]
+    fn the_key_that_ends_a_recording_is_ours_while_somebody_speaks() {
+        const ENTER: u16 = 0x0D;
+        const F8: u16 = 0x77;
+        let speaking = [u32::from(ENTER), u32::from(ENTER) | (0x20 << 16)];
+        let mut kb = Keyboard::default();
+        kb.told.push(F8); // the key of the dictation, still held
+        assert!(kb.keep(ENTER, true, &[], &speaking));
+        assert!(kb.keep(ENTER, true, &[], &[]), "the repeats, when the recording is over");
+        assert!(kb.keep(ENTER, false, &[], &[]), "and the release");
+        assert!(!kb.keep(ENTER, true, &[], &[]), "the next one is for the app");
+        kb.mods = 0x20;
+        assert!(kb.keep(ENTER, true, &[], &speaking), "with Right Alt held");
+        kb.keep(ENTER, false, &[], &speaking);
+        kb.mods = 0x01;
+        assert!(!kb.keep(ENTER, true, &[], &speaking), "Shift+Enter is a new line in a chat");
+        kb.mods = 0;
+        assert!(!kb.keep(0x41, true, &[], &speaking));
     }
 
     #[test]

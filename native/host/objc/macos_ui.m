@@ -605,6 +605,7 @@ void lede_macos_mic_is_on(void) {
 }
 
 /* ---- Global CGEventTap hotkey state (mutex synchronized) ---- */
+#define LEDE_MAX_CHORDS 30
 typedef struct {
     pthread_mutex_t mu;
     int sync_inited;
@@ -619,6 +620,14 @@ typedef struct {
     uint64_t down_keys[2]; /* 128-bit mask of forwarded non-modifier keydowns for paired keyup delivery */
     CFRunLoopRef runloop;
     CFMachPortRef tap;
+    /* Keys that the app in front does not get, see "Keys that are ours alone" */
+    uint32_t chords[LEDE_MAX_CHORDS];   /* under mu: the key in the low 16 bits, LEDE_MOD_* above */
+    uint32_t speaking[LEDE_MAX_CHORDS]; /* under mu: only while somebody speaks */
+    size_t n_chords, n_speaking;
+    CFMachPortRef keeper;      /* of the thread, like the rest */
+    CFRunLoopSourceRef keeper_src;
+    int keeper_on;
+    uint64_t kept[2]; /* keys whose press the app in front did not get */
 } LedeEventTapState;
 
 /* ---- Consolidated macOS runtime state ---- */
@@ -748,6 +757,107 @@ static BOOL lede_is_special_unmodified_key(uint16_t kc) {
     }
 }
 
+/* While CGEventTapCreate runs on one thread, CGPreflightListenEventAccess on another wrongly
+   answers "not granted" (macOS 27.3, every time). Never let the two overlap. */
+static pthread_mutex_t g_listen_access_mu = PTHREAD_MUTEX_INITIALIZER;
+
+/* ---- Keys that are ours alone ----
+   The listener only listens: Option+M also writes its "µ", and the Enter that ends a dictation sends the message before the
+   text is there. A second listener may keep a key from the app in front, and macOS makes every key wait for it. So it is
+   switched on only while somebody speaks, and while exactly the modifiers of one of our chords are held. It needs the
+   permission for every app: without it nothing is kept, and nothing is asked. All of this runs on the thread of the listener. */
+#define LEDE_MODS_SIDES 0xffu
+
+static bool lede_has_key(const uint64_t set[2], uint16_t kc) { return kc < 128 && (set[kc >> 6] >> (kc & 63) & 1); }
+
+static void lede_switch_keeper(LedeEventTapState *tap_st);
+
+static CGEventRef lede_keeper_cb(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *refcon) {
+    (void)proxy;
+    LedeEventTapState *tap_st = (LedeEventTapState *)refcon;
+    if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+        if (tap_st->keeper && tap_st->keeper_on) CGEventTapEnable(tap_st->keeper, true);
+        return event;
+    }
+    uint16_t kc = (uint16_t)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+    if (kc >= 128 || (type != kCGEventKeyDown && type != kCGEventKeyUp)) return event;
+    uint64_t bit = 1ULL << (kc & 63);
+    if (type == kCGEventKeyUp) {
+        bool ours = lede_has_key(tap_st->kept, kc);
+        tap_st->kept[kc >> 6] &= ~bit;
+        if (ours) lede_switch_keeper(tap_st);
+        return ours ? NULL : event;
+    }
+    if (lede_has_key(tap_st->kept, kc)) return NULL; /* its repeats */
+    if (atomic_load_explicit(&g_screen_locked, memory_order_acquire)) return event;
+    uint32_t chord = kc | (lede_cg_flags_to_mods(CGEventGetFlags(event)) & LEDE_MODS_SIDES) << 16;
+    bool ours = false;
+    pthread_mutex_lock(&tap_st->mu);
+    for (size_t i = 0; i < tap_st->n_chords; i++) ours |= tap_st->chords[i] == chord;
+    for (size_t i = 0; i < tap_st->n_speaking; i++) ours |= tap_st->speaking[i] == chord;
+    pthread_mutex_unlock(&tap_st->mu);
+    if (!ours) return event;
+    tap_st->kept[kc >> 6] |= bit;
+    return NULL;
+}
+
+static bool lede_make_keeper(LedeEventTapState *tap_st) {
+    if (lede_macos_paste_permission() != LEDE_PERM_GRANTED) return false; /* macOS would ask for it */
+    /* Behind the listener, or that one would not hear what is kept here */
+    pthread_mutex_lock(&g_listen_access_mu);
+    tap_st->keeper = CGEventTapCreate(kCGSessionEventTap, kCGTailAppendEventTap, kCGEventTapOptionDefault,
+                                      CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp), lede_keeper_cb, tap_st);
+    pthread_mutex_unlock(&g_listen_access_mu);
+    if (!tap_st->keeper) return false;
+    CGEventTapEnable(tap_st->keeper, false);
+    tap_st->keeper_src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap_st->keeper, 0);
+    if (tap_st->keeper_src) CFRunLoopAddSource(CFRunLoopGetCurrent(), tap_st->keeper_src, kCFRunLoopCommonModes);
+    return true;
+}
+
+static void lede_drop_keeper(LedeEventTapState *tap_st) {
+    if (tap_st->keeper_src) {
+        CFRunLoopRemoveSource(CFRunLoopGetCurrent(), tap_st->keeper_src, kCFRunLoopCommonModes);
+        CFRelease(tap_st->keeper_src);
+    }
+    if (tap_st->keeper) {
+        CFMachPortInvalidate(tap_st->keeper);
+        CFRelease(tap_st->keeper);
+    }
+    tap_st->keeper = NULL;
+    tap_st->keeper_src = NULL;
+    tap_st->keeper_on = 0;
+    tap_st->kept[0] = tap_st->kept[1] = 0;
+}
+
+/* After every change of the modifiers, the chords or the recording. */
+static void lede_switch_keeper(LedeEventTapState *tap_st) {
+    uint32_t mods = tap_st->prev_mods & LEDE_MODS_SIDES;
+    pthread_mutex_lock(&tap_st->mu);
+    bool on = tap_st->n_speaking > 0 || (tap_st->kept[0] | tap_st->kept[1]) != 0;
+    for (size_t i = 0; mods && i < tap_st->n_chords; i++) on |= tap_st->chords[i] >> 16 == mods;
+    pthread_mutex_unlock(&tap_st->mu);
+    if (on == (tap_st->keeper_on != 0)) return;
+    if (on && !tap_st->keeper && !lede_make_keeper(tap_st)) return;
+    tap_st->keeper_on = on;
+    CGEventTapEnable(tap_st->keeper, on);
+}
+
+void lede_macos_keep_chords(void *ptr, bool speaking, const uint32_t *chords, size_t n) {
+    LedeMacState *st = (LedeMacState *)ptr;
+    if (!st) return;
+    LedeEventTapState *tap_st = &st->key_tap;
+    if (n > LEDE_MAX_CHORDS) n = LEDE_MAX_CHORDS;
+    pthread_mutex_lock(&tap_st->mu);
+    if (n) memcpy(speaking ? tap_st->speaking : tap_st->chords, chords, n * sizeof *chords);
+    *(speaking ? &tap_st->n_speaking : &tap_st->n_chords) = n;
+    if (tap_st->runloop && !tap_st->stop_requested) {
+        CFRunLoopPerformBlock(tap_st->runloop, kCFRunLoopDefaultMode, ^{ lede_switch_keeper(tap_st); });
+        CFRunLoopWakeUp(tap_st->runloop);
+    }
+    pthread_mutex_unlock(&tap_st->mu);
+}
+
 static CGEventRef lede_event_tap_cb(CGEventTapProxy proxy, CGEventType type,
                                     CGEventRef event, void *refcon) {
     (void)proxy;
@@ -784,6 +894,7 @@ static CGEventRef lede_event_tap_cb(CGEventTapProxy proxy, CGEventType type,
     }
     uint32_t prev_mods = tap_st->prev_mods;
     tap_st->prev_mods = mods;
+    if (mods != prev_mods) lede_switch_keeper(tap_st);
     if (kind == LEDE_KEY_DOWN && atomic_load(&g_hud_typing) && !(mods & ~LEDE_MODS_SHIFT)) return event;
     uint64_t ts = lede_internal_now_ms();
     if (kind == LEDE_KEY_FLAGS) {
@@ -825,10 +936,6 @@ static CGEventRef lede_event_tap_cb(CGEventTapProxy proxy, CGEventType type,
     return event;
 }
 
-/* While CGEventTapCreate runs on one thread, CGPreflightListenEventAccess on another wrongly
-   answers "not granted" (macOS 27.3, every time). Never let the two overlap. */
-static pthread_mutex_t g_listen_access_mu = PTHREAD_MUTEX_INITIALIZER;
-
 static CGEventRef lede_ignore_event(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *refcon) {
     (void)proxy; (void)type; (void)refcon;
     return event;
@@ -860,6 +967,7 @@ static bool lede_may_listen(void) {
 
 static void *lede_event_tap_thread(void *arg) {
     LedeEventTapState *tap_st = (LedeEventTapState *)arg;
+    (void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0); /* keys wait for it while somebody speaks */
     CGEventMask mask = CGEventMaskBit(kCGEventKeyDown)
                      | CGEventMaskBit(kCGEventKeyUp)
                      | CGEventMaskBit(kCGEventFlagsChanged);
@@ -915,6 +1023,7 @@ static void *lede_event_tap_thread(void *arg) {
     tap_st->runloop = NULL;
     pthread_mutex_unlock(&tap_st->mu);
 
+    lede_drop_keeper(tap_st);
     CFRunLoopRemoveSource(rl, src, kCFRunLoopCommonModes);
     CFRelease(src);
     CFRelease(tap);

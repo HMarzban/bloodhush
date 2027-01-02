@@ -582,6 +582,9 @@ test "The commands of the tray, the desktop's shortcut and a second start reach 
         ShimScript.queue(host_ffi.LEDE_TRAY_CMD_DICTATE_DOWN, 5_000u64)
         ShimScript.queue(host_ffi.LEDE_TRAY_CMD_DICTATE_UP, 7_000u64)
         assert serve_events(mut ctrl, 0u32) is .Some(_)
+        // The clock of this test stands still, so the second text comes too soon after the first one and waits its turn
+        assert lede_core.FakeHostCtrl.injected_texts().len() == 1u64
+        ctrl.tick(600u64)
         assert lede_core.FakeHostCtrl.injected_texts().len() == 2u64
 
         // And a tap stays a tap

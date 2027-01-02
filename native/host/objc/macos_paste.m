@@ -276,6 +276,24 @@ static BOOL lede_press_cmd_v(void) {
     return ok;
 }
 
+/* Return for the app that got the text, when it had time to take it: a Return that comes first would send an empty message.
+   Without the modifiers that are held: the person may speak the next text already. */
+#define LEDE_RETURN_AFTER_MS 120
+static void lede_press_return_soon(pid_t pid) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, LEDE_RETURN_AFTER_MS * (int64_t)NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        if ([[NSWorkspace sharedWorkspace] frontmostApplication].processIdentifier != pid || IsSecureEventInputEnabled()) return;
+        CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
+        for (int down = 1; down >= 0; down--) {
+            CGEventRef key = CGEventCreateKeyboardEvent(src, kVK_Return, down);
+            if (!key) break;
+            CGEventSetFlags(key, 0);
+            CGEventPost(kCGAnnotatedSessionEventTap, key);
+            CFRelease(key);
+        }
+        if (src) CFRelease(src);
+    });
+}
+
 int32_t lede_macos_clipboard_set(const char *utf8_text) {
     if (!utf8_text) return LEDE_ERR_INVALID_ARG;
     @autoreleasepool {
@@ -385,6 +403,8 @@ int32_t lede_macos_inject_text(const char *utf8_text, uint32_t restore_delay_ms,
             lede_write_plain_text(pb, text);
             return LEDE_INJECT_CLIPBOARD_ONLY;
         }
+
+        if (flags & LEDE_INJECT_FLAG_RETURN) lede_press_return_soon(frontApp.processIdentifier);
 
         if (keep_clipboard || !g_has_saved_snapshot) {
             return LEDE_OK;

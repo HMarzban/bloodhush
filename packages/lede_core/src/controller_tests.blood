@@ -1162,6 +1162,8 @@ test "Local Rewrite enabled transforms committed cleanedText while preserving ra
         let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"dictation.start\",\"params\":{\"source\":\"mic\"}}")
         let _ = ctrl.handle_rpc_json("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"dictation.stop\",\"params\":{\"commit\":true}}")
         ctrl.tick(200u64)
+        assert FakeHostCtrl.injected_texts().len() == 1u64 // the app in front may still fetch the first text
+        ctrl.tick(600u64)
 
         assert FakeHostCtrl.rewrite_start_calls() == 2u64
         assert FakeHostCtrl.injected_texts() == ["Please send the report tomorrow.", "Ship the release today"]
@@ -2086,7 +2088,7 @@ test "A dictation that could not be saved says so, wherever the text went, and i
         seed_starter_pack()?
         let ctrl = LedeController.init()?
         std.sys.Fs.make_dir_all("/bloodhush-app-data/history.ndjson")?
-        let cases = [(true, false, "may be full.\""), (false, true, "The text is on the clipboard."), (false, false, "Copy the text now.")]
+        let cases = [(false, true, "The text is on the clipboard."), (false, false, "Copy the text now."), (true, false, "may be full.\"")]
         for (injected, clipboard_only, words) in cases {
             FakeHostCtrl.set_inject_outcome(InjectOutcome {
                 injected
@@ -2620,7 +2622,8 @@ test "The key pressed again right after letting go: both texts arrive, in order"
         FakeHostCtrl.push_key_event(primary_key(false, 5_000u64))
         ctrl.tick(5_000u64)
         assert !FakeHostCtrl.audio_running()
-        assert FakeHostCtrl.injected_texts() == ["First text", "Second text"]
+        // In one go: the app fetches the text some time after Ctrl+V, and would find the second one in place of the first
+        assert FakeHostCtrl.injected_texts() == ["First text Second text"]
         assert ctrl.store.history.len() == 2u64 && ctrl.store.history[0u64].injected && ctrl.store.history[1u64].injected
 
         // 2. The press comes while the host is about to paste, and the second one is given up with Escape
@@ -2640,7 +2643,7 @@ test "The key pressed again right after letting go: both texts arrive, in order"
         FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "Escape", timestamp_ms: 12_600u64 })
         ctrl.tick(12_600u64)
         assert !FakeHostCtrl.audio_running()
-        assert FakeHostCtrl.injected_texts() == ["First text", "Second text", "Third text"]
+        assert FakeHostCtrl.injected_texts() == ["First text Second text", "Third text"]
     }
 }
 
@@ -2666,7 +2669,7 @@ test "A text that had to wait goes into no other app, and what was only copied i
         })
         FakeAsrCtrl.set_next_final_text("second text")
         ctrl.desktop_key(false, 5_000u64, 5_000u64)
-        assert FakeHostCtrl.clipboard_texts() == ["First text Second text"]
+        assert FakeHostCtrl.injected_texts() == ["First text Second text"] // in one go, and the host leaves it on the clipboard
         assert ctrl.clipboard_only_notice == .Some("Copied, press Ctrl+V")
 
         // Another app came to the front
@@ -2974,5 +2977,79 @@ test "The page is told whose key another program has, and the news of the key un
         assert ctrl.handle_rpc_json(ask).contains("\"keyNews\":false")
         let next = LedeController.init()?
         assert next.handle_rpc_json(ask).contains("\"keyNews\":false")
+    }
+}
+
+test "Commit & Return presses Return after the text, and the app in front does not get the key" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        FakeHostCtrl.set_active_app(ActiveAppInfo { app_id: "chat", app_name: "Chat" })
+        FakeAsrCtrl.set_next_final_text("see you at eight")
+        FakeHostCtrl.push_key_event(primary_key(true, 1_000u64))
+        ctrl.tick(1_000u64)
+        ctrl.tick(1_400u64)
+        assert FakeHostCtrl.kept_keys().len() == 0u64 // it may still be a shortcut of the app
+        ctrl.tick(1_500u64)
+        assert FakeHostCtrl.kept_keys().contains(["Enter"]) && FakeHostCtrl.kept_keys().len() == 4u64
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "Enter", timestamp_ms: 3_000u64 })
+        ctrl.tick(3_000u64)
+        assert FakeHostCtrl.injected_texts() == ["See you at eight"]
+        assert FakeHostCtrl.returns_pressed() == 1u64
+        assert ctrl.store.history[0u64].cleaned_text == "See you at eight"
+        assert FakeHostCtrl.kept_keys().len() == 0u64
+
+        // What could only be copied presses nothing
+        FakeHostCtrl.set_inject_outcome(InjectOutcome { injected: false, clipboard_only: true, kind: core_protocol.InjectionOutcomeKind.ClipboardOnly })
+        FakeAsrCtrl.set_next_final_text("and bring the keys")
+        ctrl.toggle_dictation(9_000u64)
+        ctrl.tick(9_100u64)
+        assert FakeHostCtrl.kept_keys().len() == 4u64
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "Enter", timestamp_ms: 11_000u64 })
+        ctrl.tick(11_000u64)
+        assert !FakeHostCtrl.audio_running()
+        assert FakeHostCtrl.returns_pressed() == 1u64
+    }
+}
+
+test "A text with Return ends its paste: the next one comes later and alone" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        FakeHostCtrl.set_active_app(ActiveAppInfo { app_id: "chat", app_name: "Chat" })
+        let mode = core_protocol.InjectionMode.ClipboardPaste
+        for (text, press_return) in [("One", false), ("Two", true), ("Three", false)] {
+            ctrl.waiting_pastes.push(WaitingPaste { text: text.clone(), mode, app_id: "chat", record_id: "", press_return })
+        }
+        ctrl.tick(5_000u64)
+        assert FakeHostCtrl.injected_texts() == ["One Two"] && FakeHostCtrl.returns_pressed() == 1u64
+        ctrl.tick(5_400u64)
+        assert FakeHostCtrl.injected_texts().len() == 1u64
+        ctrl.tick(5_500u64)
+        assert FakeHostCtrl.injected_texts() == ["One Two", "Three"]
+    }
+}
+
+test "A key touched while somebody speaks loses nothing, and a shortcut of an app says nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed_starter_pack()?
+        let ctrl = LedeController.init()?
+        FakeAsrCtrl.set_next_final_text("the first half")
+        FakeHostCtrl.push_key_event(primary_key(true, 1_000u64))
+        ctrl.tick(1_000u64)
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "KeyJ", timestamp_ms: 2_500u64 })
+        ctrl.tick(2_500u64)
+        assert FakeHostCtrl.audio_running()
+        FakeHostCtrl.push_key_event(primary_key(false, 4_000u64))
+        ctrl.tick(4_000u64)
+        assert FakeHostCtrl.injected_texts() == ["The first half"]
+
+        FakeAsrCtrl.set_next_final_text("")
+        FakeHostCtrl.push_key_event(primary_key(true, 9_000u64))
+        ctrl.tick(9_000u64)
+        FakeHostCtrl.push_key_event(core_shortcuts.RawKeyEvent { is_down: true, key_code: "KeyC", timestamp_ms: 9_700u64 })
+        FakeHostCtrl.push_key_event(primary_key(false, 9_900u64))
+        ctrl.tick(9_900u64)
+        assert ctrl.clipboard_only_notice is .None
     }
 }
