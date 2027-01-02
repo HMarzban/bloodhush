@@ -1,0 +1,37 @@
+# What has been done so far
+
+For people and AI agents who continue the work. What each version contains is in the [changelog](../CHANGELOG.md). Here is why it became so, and what was tried and given up. Rules and open problems are in [`AGENTS.md`](../AGENTS.md).
+
+## Timeline
+
+| When | What | What it taught |
+| --- | --- | --- |
+| 30 December 2026 | First version, then called Lede: core in Blood, one Rust library for the system and TinyASR, pages in HTML | Two Rust libraries in one program clash, so there is one. Blood polls, the system never calls into it |
+| 31 December 2026 | New name, new website. Public, with 1.0.0 for Mac and Linux | |
+| 1 January 2027 | 1.0.1: about 30 repairs after tests in virtual Macs | Permissions and updates can only be judged on a clean system, not on the computer that built the app |
+| 1 January 2027 | Linux users report that they can do nothing: the app opens in the browser. On processors without AVX2 it ends at once | CI had tested that browser mode and passed. Nobody had looked at a Linux desktop as a person does |
+| 2 January 2027 | 1.1.0: Linux and Windows are apps of their own. The browser mode is gone | See below |
+
+## Decisions that still hold
+
+- **Never a browser.** Without a window the app says why and ends. `--ui-server` is for developers.
+- **Linux runs on X11, also in a Wayland session.** Only there can the floating display be placed, stay on top and leave the keyboard to the app in front. GTK and WebKitGTK are loaded when a window is wanted, so the command line works on a server.
+- **Linux is built on Ubuntu 22.04** for the sake of older systems, and Linux and Windows for processors without AVX2.
+- **What ships is what was tested.** The release takes the very files that passed CI. Every step of a release also runs in the trial, because a step that only a real release runs is untested.
+- **A locked screen ends a dictation** and the key does nothing behind it. A meeting goes on. Up to 1.0.1 the microphone stayed on.
+- **Text that cannot be pasted is not lost.** It is in History or on the clipboard, and the app says so.
+- **At most four threads** by default. More gain nothing and cost processor time.
+
+## Tried and given up
+
+- **`cpal` on the Mac:** it kept the microphone open after a stop.
+- **Link time optimisation in the Rust library:** Apple's linker cannot read the result.
+- **Recording Fn as a shortcut:** macOS hides it from the page, and hearing it there would put everybody's key at risk.
+- **Skipping the engine's last pass** when nobody spoke since the one before: faster, but 10 of 200 texts changed.
+- **One beam instead of four:** 5 to 20 % faster, with more wrong words.
+
+## How it is tested
+
+- **On every change:** tests in Blood and Rust, and the packages are installed, opened and used on Linux and Windows by CI.
+- **Before a release:** people's paths by hand in virtual machines: macOS 15.7 and 27.3, Ubuntu 24.04 with Wayland and X11, Windows 11. KDE Plasma 5.27 and Xfce 4.18 for 1.1.0.
+- **Never yet:** a physical Linux or Windows computer, Windows 10, Plasma 6, several monitors, real or Bluetooth microphones in a planned test. [Reports](https://github.com/HMarzban/bloodhush/issues) help.

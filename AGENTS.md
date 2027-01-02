@@ -4,7 +4,7 @@ Authoritative instructions for AI coding agents working in this repository. Keep
 
 ## 1. Project Overview
 
-**Bloodhush** (`app.bloodhush.desktop`, called Lede until 1.0.0) is a private, 100% on-device cross-platform desktop voice dictation and transcription app (macOS `arm64` verified; Linux and Windows `x86_64` tested by CI and in virtual machines only). Public since 2026-12-31: [repository](https://github.com/HMarzban/bloodhush), [website](https://hmarzban.github.io/bloodhush/), release `v1.0.1` (2027-01-01).
+**Bloodhush** (`app.bloodhush.desktop`, called Lede until 1.0.0) is a private, 100% on-device cross-platform desktop voice dictation and transcription app (macOS `arm64` verified; Linux and Windows `x86_64` tested by CI and in virtual machines only). Public since 2026-12-31: [repository](https://github.com/HMarzban/bloodhush), [website](https://hmarzban.github.io/bloodhush/), release `v1.1.0` (2027-01-02). What was done so far, and why: [`docs/history.md`](docs/history.md).
 
 - **Core:** Written primarily in **Blood `0.0.28`** (`packages/` — 8 packages, zero `std.Unsafe`).
 - **Engine & Native Host:** Single unified Rust 2024 staticlib (`native/host/` -> `liblede_host.a`, `cpal` excluded on macOS) wrapping sparse-vendored `dkaraush/tinyasr@c2e03f26442ab2e4b9e14c3919a85eede2f86d84` (API v10, Apache-2.0): 38 quantized `.tzf.gz` packs (75 languages / 94 script & dialect variants), Silero VAD, TinyLID (78-language spoken LID), TinyPAR automatic paragraphing, macOS `AudioToolbox` `AudioQueueNewInput` zero-leak mic capture + streaming `lede_asr_media_{open,read,close}` non-WAV decode (`MP3`/`M4A`/`FLAC`/`AAC`/`MP4`), and a strictly localhost-fenced OpenAI/Ollama rewrite client.
@@ -43,9 +43,9 @@ make lint         # blood lint (0 findings)
 
 # Tests (run after modifying the corresponding surface)
 make test         # cargo test (native/host + tinyasr release) + blood test + node --check ui/js/*.js
-make test-rust    # host (57/57 on macOS, 86 on Linux) + vendor/tinyasr --release --features c-api --target-dir target (39/39)
-make test-blood   # blood test                           (1.1.0: 157/157)
-make test-asan    # blood test --asan                    (1.1.0: 157/157)
+make test-rust    # host (61 on macOS, 95 on Linux) + vendor/tinyasr --release --features c-api --target-dir target (39/39)
+make test-blood   # blood test                           (1.1.0: 187/187)
+make test-asan    # blood test --asan                    (1.1.0: 187/187)
 make test-ui      # node --check ui/js/*.js              (v1.0.0: 12/12 files)
 PLAYWRIGHT=<path to playwright-core> node tests/ui/check.mjs    # the page: lost app, many tabs, Quit, full disk. Not in CI: playwright-core would be a new dependency
 PLAYWRIGHT=<path to playwright-core> node tests/ui/native.mjs   # every control as on Linux and Windows
@@ -93,7 +93,7 @@ For UI/website edits, always verify balanced CSS braces, LF line endings (no CRL
 | `packages/host_ffi/` | Safe poll-only C99 FFI bindings (`AsrEngine.Live`, `DesktopHost.Live`) + staged `native/` |
 | `packages/lede_app/` | Desktop shell (single-instance `bloodhush.lock`, pages beside the program, never from the working folder), CLI (`--self-test`, `--doctor`, `--download-model`, `--transcribe`, `--ui-server`) |
 | `native/host/` | Unified Rust `staticlib` (`lede_host`), sparse-vendored `vendor/tinyasr/`, `src/{lib,asr,audio,media,download,http_bridge,rewrite,shim}.rs`, `objc/macos_{internal.h,ui.m,audio.m,paste.m}`, `csrc/` (Linux windows, keys, tray in C), `platform/{mod,macos}.rs`, `platform/{linux,windows}/` |
-| `scripts/` | `set-repo.sh` (public address, `--check`), `third-party.py` (licence texts, rerun after a `Cargo.lock` change), `verify-abi.py`, `stage-native.{sh,ps1}`, `package-macos.sh`, `package-linux.sh`, `package-windows.ps1`, `benchmark.sh` |
+| `scripts/` | `set-repo.sh` (public address, `--check`), `third-party.py` (licence texts, rerun after a `Cargo.lock` change), `verify-abi.py`, `stage-native.{sh,ps1}`, `package-macos.sh`, `package-linux.sh`, `package-windows.ps1`, `benchmark.sh`, `install-blood.{sh,ps1}` with `blood.sha256` (the compiler for CI, checked; change all three places for a new Blood) |
 | `ui/` | Zero-build 5-section Studio (`index.html`), 6-preset HUD (`hud.html`), `styles/`, `js/` (`earcons.js`, modular `brand.js`) |
 | `website/` | The deployed site: `index.html` is generated from `design/instruments/landing.{html,js}` by `design/instruments/tools/bundle.py`. Never edit it by hand |
 | `design/instruments/ear/` | TinyASR as WebAssembly for the website (`build.sh`, `fetch.sh`, `check.mjs`, `kit/ear.js`). Its own crate, never part of `native/host` |

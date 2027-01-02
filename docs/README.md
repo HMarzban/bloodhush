@@ -9,6 +9,8 @@ What is current, and what is kept as history. If a paper and the code disagree, 
 | [`../README.md`](../README.md) | What Bloodhush is, its status, its architecture and how to build it |
 | [`install-macos.md`](install-macos.md) | Installing on macOS, permissions, updates, removal and troubleshooting |
 | [`linux.md`](linux.md) | What works on Linux, requirements, installing and removal |
+| [`windows.md`](windows.md) | Installing on Windows, what works, updates and removal |
+| [`history.md`](history.md) | What has been done so far, why, and what was tried and given up |
 | [`command-line.md`](command-line.md) | Every command, option and exit code |
 | [`../AGENTS.md`](../AGENTS.md) | Rules, commands, map of the code, releases and open problems. For people and AI agents who change the code |
 | [`../CHANGELOG.md`](../CHANGELOG.md) | What each version contains |
