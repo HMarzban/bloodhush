@@ -280,3 +280,62 @@ test "no more than two models stay in memory, and the one used longest ago goes 
         assert loaded_ids() == " en-ru-uk el en-es-it-pt"
     }
 }
+
+priv fn unsure(chances: Vec<(str, f32)>) -> core_models.HeardLanguage {
+    let langs: Vec<str> = []
+    let probs: Vec<f32> = []
+    for (l, p) in chances {
+        langs.push(l.clone())
+        probs.push(p)
+    }
+    core_models.HeardLanguage.new(16_000u64, langs, probs.view_of(), 0.0f32, "", 0.0f32)
+}
+
+/// Half a second of speech that sounds like `heard` and reads like `readings`: the language it is written in.
+priv fn short_words(mut ctrl: LedeController, mut now: u64, heard: core_models.HeardLanguage, readings: Vec<core_models.LanguageReading>) -> str needs { std.sys.Fs, std.sys.Clock, DesktopHost, AsrEngine, FakeHostCtrl, FakeAsrCtrl } {
+    FakeAsrCtrl.set_next_heard(.Some(heard.clone()))
+    FakeAsrCtrl.set_readings(readings.clone())
+    let _ = rpc(mut ctrl, "dictation.start", "{\"source\":\"mic\"}")
+    speak(mut ctrl, mut now, 5u64)
+    let _ = rpc(mut ctrl, "dictation.stop", "{\"commit\":true}")
+    let sessions = FakeAsrCtrl.session_history()
+    sessions[sessions.len() - 1u64].lang.clone()
+}
+
+test "a word or two that sound like several languages are written in the one that reads best" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed(["en-ru-uk", "en-es-it-pt"])?
+        let ctrl = LedeController.init()?
+        let now = 0u64
+        let en = core_models.LanguageReading { lang: "en", score: -1.0f32 }
+        let uk = core_models.LanguageReading { lang: "uk", score: -6.0f32 }
+
+        // Nothing was written before the stop, so the sound alone is no reason to wait
+        assert short_words(mut ctrl, mut now, unsure([("en", 0.2f32), ("ru", 0.01f32), ("uk", 0.4f32)]), [en.clone(), uk.clone()]) == "en"
+        assert ctrl.dictation.detected_lang == .Some("en")
+        assert FakeAsrCtrl.languages_read() == ["uk", "en"]
+
+        // Sure of the sound: no time is spent on reading
+        assert short_words(mut ctrl, mut now, unsure([("en", 0.1f32), ("uk", 0.8f32)]), [en.clone(), uk.clone()]) == "uk"
+        assert FakeAsrCtrl.languages_read().len() == 2u64
+
+        // No text in any language: the sound decides
+        assert short_words(mut ctrl, mut now, unsure([("en", 0.2f32), ("uk", 0.4f32)]), []) == "uk"
+    }
+}
+
+test "to find the language, no more models are opened than stay in memory, and only installed ones" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AsrEngine.Fake, DesktopHost.Fake } {
+        seed(["en-ru-uk", "en-es-it-pt", "fr-de"])?
+        let ctrl = LedeController.init()?
+        let now = 0u64
+        let all = unsure([("pl", 0.3f32), ("es", 0.25f32), ("en", 0.2f32), ("de", 0.15f32)])
+        assert short_words(mut ctrl, mut now, all, [core_models.LanguageReading { lang: "de", score: -0.1f32 }, core_models.LanguageReading { lang: "en", score: -1.0f32 }]) == "en"
+        assert FakeAsrCtrl.languages_read() == ["es", "en"]
+        assert FakeAsrCtrl.loaded_packs().len() == 2u64
+
+        // A model that does not open is left out
+        FakeAsrCtrl.set_fail_load(.Some("damaged"))
+        assert short_words(mut ctrl, mut now, unsure([("de", 0.3f32), ("en", 0.2f32)]), []) == "en"
+    }
+}

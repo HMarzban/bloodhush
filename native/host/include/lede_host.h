@@ -254,6 +254,8 @@ uint32_t          lede_asr_chunk_ms(const lede_asr_models *m);
 uint32_t          lede_asr_lang_count(const lede_asr_models *m);
 int32_t           lede_asr_lang(const lede_asr_models *m, uint32_t index,
                                 char *out, size_t out_len);
+/* How well a few seconds of sound read as lang: the log-probability of the likeliest text. -INFINITY without a text */
+float             lede_asr_likelihood(const lede_asr_models *m, const char *lang, const float *pcm, size_t n);
 void              lede_asr_free(lede_asr_models *m);
 
 lede_asr_session *lede_asr_session_new(const lede_asr_models *m, const char *lang,

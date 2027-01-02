@@ -468,6 +468,20 @@ pub unsafe extern "C" fn lede_asr_free(m: *mut LedeAsrModels) {
     }
 }
 
+/// How well a few seconds of sound read as `lang`: the log-probability of the likeliest text, at most 0. Of several languages
+/// the one that is spoken mostly has the highest, also between models. `-INFINITY` when there is no text, or for bad arguments.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lede_asr_likelihood(m: *const LedeAsrModels, lang: *const c_char, pcm: *const f32, n: usize) -> f32 {
+    let (Some(models), Some(lang)) = (m.as_ref(), crate::cstr_to_str(lang)) else { return f32::NEG_INFINITY };
+    if pcm.is_null() {
+        return f32::NEG_INFINITY;
+    }
+    models.hold();
+    let found = models.models().likelihood(std::slice::from_raw_parts(pcm, n), lang);
+    models.release();
+    found.unwrap_or(f32::NEG_INFINITY)
+}
+
 extern "C" fn host_monotonic_clock() -> f64 {
     crate::shim::lede_shim_monotonic_sec()
 }
@@ -1100,6 +1114,26 @@ mod tests {
     fn automatic_threads_are_at_least_one_and_at_most_four() {
         assert!((1..=4).contains(&auto_threads()));
         assert!(auto_threads() <= detect_perf_cores());
+    }
+
+    /// With the real models, like the test below.
+    #[test]
+    fn a_second_of_speech_reads_best_in_its_language() {
+        let (Ok(dir), Ok(clip)) = (std::env::var("TINYASR_TEST_MODELS"), std::env::var("TINYASR_TEST_CLIP")) else { return };
+        let c = |name: &str| std::ffi::CString::new(format!("{dir}/{name}")).unwrap();
+        let wav = std::fs::read(clip).unwrap();
+        let pcm: Vec<f32> = wav[44..44 + 2 * 24_000].chunks_exact(2).map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0).collect();
+        let mut err = [0 as c_char; 256];
+        unsafe {
+            let m = lede_asr_load_file(c("en-ru-uk.tzf").as_ptr(), c("silero_vad.onnx").as_ptr(), err.as_mut_ptr(), 256);
+            let read = |lang: &std::ffi::CStr, n: usize| lede_asr_likelihood(m, lang.as_ptr(), pcm.as_ptr(), n);
+            let en = read(c"en", pcm.len());
+            assert!(en <= 0.0 && en > read(c"ru", pcm.len()) && en > read(c"uk", pcm.len()), "{en}");
+            assert_eq!(read(c"de", pcm.len()), f32::NEG_INFINITY);
+            assert_eq!(read(c"en", 100), f32::NEG_INFINITY);
+            assert_eq!((*m).active.load(Ordering::Acquire), 0);
+            lede_asr_free(m);
+        }
     }
 
     /// With the real models: `TINYASR_TEST_MODELS=<folder> TINYASR_TEST_CLIP=<16 kHz mono 16-bit wav in English>`.

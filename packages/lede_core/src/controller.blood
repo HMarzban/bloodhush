@@ -1461,11 +1461,37 @@ priv fn resolve_lid(mut ctrl: LedeController, force: bool) -> Option<str> needs 
     }
     let conf = heard.prob
     let lang = core_models.canonical_tinyasr_lang(raw_lang)
-    if conf < LID_CONFIDENCE_THRESHOLD && !full && !force { return .None }
+    if conf < LID_CONFIDENCE_THRESHOLD {
+        if !full && !force { return .None }
+        if read_to_decide(mut ctrl, heard) is .Some(c) {
+            conf = c.prob
+            lang = core_models.canonical_tinyasr_lang(c.lang)
+        }
+    }
     ctrl.dictation.detected_lang = .Some(lang.clone())
     ctrl.dictation.detected_lang_rtl = core_models.is_rtl_language(lang)
     tell_heard_language(ctrl, lang, conf, LanguageNews {})
     .Some(lang)
+}
+
+/// The sound does not tell the language: which one gives the likeliest text? Each try takes as long as writing the sound
+/// once. No more models are opened than stay in memory anyway.
+priv fn read_to_decide(mut ctrl: LedeController, heard: core_models.HeardLanguage) -> Option<core_models.LanguageChance> needs { AsrEngine } {
+    let langs = heard.likely()
+    if langs.len() < 2u64 { return .None }
+    let packs: Vec<str> = []
+    let readings: Vec<core_models.LanguageReading> = []
+    for l in langs {
+        let pack = pack_id_for_lang(l)
+        if !packs.contains(pack) {
+            if packs.len() >= PACKS_IN_MEMORY || !is_lang_installed(ctrl, l) { continue }
+            if ensure_pack_loaded(mut ctrl, pack) is .Some(_) { continue }
+            packs.push(pack.clone())
+        }
+        let score = AsrEngine.read_as(pack, core_models.canonical_tinyasr_lang(l), ctrl.lid_buffer.view_of())
+        readings.push(core_models.LanguageReading { lang: l.clone(), score })
+    }
+    heard.decide(readings.view_of())
 }
 
 /// Clear an utterance-scoped profile override (`profileId` passed to `dictation.start` or

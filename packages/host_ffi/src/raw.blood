@@ -207,6 +207,7 @@ pub shareable extern service HostRaw {
     fn asr_chunk_ms(m: AsrModelsHandle) -> u32 = "lede_asr_chunk_ms"
     fn asr_lang_count(m: AsrModelsHandle) -> u32 = "lede_asr_lang_count"
     fn asr_lang(m: AsrModelsHandle, index: u32, mut out: [u8]) -> i32 = "lede_asr_lang"
+    fn asr_likelihood(m: AsrModelsHandle, lang: std.ffi.CStr, pcm: [f32]) -> f32 = "lede_asr_likelihood"
     fn asr_free(m: AsrModelsHandle) = "lede_asr_free"
 
     fn asr_session_new(m: AsrModelsHandle, lang: std.ffi.CStr, beam: u32, low_cpu: i32, mut err: [u8]) -> Option<AsrSessionHandle> = "lede_asr_session_new"

@@ -291,6 +291,9 @@ priv fn apply_asr_threads(h: AsrModelsHandle, threads: u32) needs { HostRaw } {
     }
 }
 
+/// For `read_as`, which has no smaller number
+const NO_TEXT: f32 = -1000.0f32
+
 priv fn apply_lid_threads(h: LidModelHandle, threads: u32) needs { HostRaw } {
     if HostRaw.shim_platform_id() == LEDE_PLATFORM_MACOS {
         let _ = HostRaw.lid_use_gcd_pool(h, threads)
@@ -621,6 +624,14 @@ pub layer AsrEngine.Live: lede_core.AsrEngine needs { HostRaw } {
             let voiced = HostRaw.lid_hear(lid, pcm, min_voiced, c_langs, c_current, mut any_buf, mut probs)
             if voiced < 0i64 { return core_models.HeardLanguage {} }
             core_models.HeardLanguage.new(voiced.to_u64(), langs, probs.view_of()[0u64..n], probs[n], cbuf_to_str(any_buf.view_of(), any_buf.len()), probs[n + 1u64])
+        }
+    }
+
+    fn read_as(pack_id: str, lang: str, pcm: [f32]) -> f32 {
+        let .Some(m) = state.with_mutex { mut st => pick_model(st, pack_id, lang) } else { return NO_TEXT }
+        provide { std.mem.Arena } {
+            let .Some(c_lang) = (try std.ffi.CStr.from_str(lang)).ok() else { return NO_TEXT }
+            std.num.max(HostRaw.asr_likelihood(m, c_lang, pcm), NO_TEXT)
         }
     }
 
