@@ -811,3 +811,91 @@ test "a key for Cancel that would write into somebody's text goes back to Esc, a
     }
     assert !migrate_settings(mut settings, core_protocol.Platform.Macos)
 }
+
+const SECRET: str = "the code of the door is nine four"
+
+/// Four texts that reached the disk. With `full` there is no room for one byte more.
+priv fn four_texts(full: bool) needs { std.sys.Fs, std.sim.Disk } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/data")?
+    let lines = ""
+    for (id, at, text) in [("tr-1", 1u64, "سلام"), ("tr-2", 2u64, SECRET), ("tr-3", 3u64, "{\"id\":\"tr-2\"} is only a text"), ("tr-4", 4u64, "last")] {
+        lines.push(std.json.encode<core_protocol.TranscriptRecord>(sample_rec(id, at, "mic", "en", "chat", text, text, false)))
+        lines.push("\n")
+    }
+    std.sys.Fs.write_durable("/data/${HISTORY_FILENAME}", std.bytes.of_str(lines).view_of(), std.os.SyncMode.Stable)?
+    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0u64, space: if full { lines.len() } else { 0u64 } })
+}
+
+/// Nobody but History has the words, in any file of the folder.
+priv fn is_on_disk(words: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list("/data")? {
+        if std.text.from_utf8_lossy(std.sys.Fs.read("/data/${entry.name}")?.view_of()).contains(words) { return true }
+    }
+    false
+}
+
+test "A text is deleted on a full disk too, and what could not be written leaves nothing behind" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        four_texts(true)?
+        let store = LocalStore.open("/data", core_protocol.Platform.Macos)?
+        assert (try store.toggle_star("tr-1")).is_err()
+        assert !std.sys.Fs.exists("/data/${HISTORY_FILENAME}.tmp")?
+        assert store.delete_transcript("tr-2")?
+        assert !is_on_disk(SECRET)?
+        assert !std.sys.Fs.exists("/data/${HISTORY_FILENAME}.tmp")?
+        assert ids_after_open("/data")? == ["tr-4", "tr-3", "tr-1"]
+        assert LocalStore.open("/data", core_protocol.Platform.Macos)?.corrupt_history_lines == 0u64
+
+        // Undo needs room for this one text, not for all of them
+        let secret = sample_rec("tr-2", 2u64, "mic", "en", "chat", SECRET, SECRET, false)
+        assert (try store.restore_transcript(secret)).is_err()
+        assert store.history.len() == 3u64
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0u64, space: 2_000u64 })
+        store.restore_transcript(secret)?
+        assert ids_after_open("/data")? == ["tr-4", "tr-3", "tr-2", "tr-1"]
+    }
+}
+
+layer DeleteOnFullDisk: std.sim.CutSweepTarget needs { std.sys.Fs, std.sim.Disk } {
+    fn setup() fails { std.sys.IoError } { four_texts(true)? }
+    fn run() fails { std.sys.IoError } { delete_secret()? }
+    fn verify() -> bool fails { std.sys.IoError } { others_are_there()? }
+}
+
+layer DeleteWithRoom: std.sim.CutSweepTarget needs { std.sys.Fs, std.sim.Disk } {
+    fn setup() fails { std.sys.IoError } { four_texts(false)? }
+    fn run() fails { std.sys.IoError } { delete_secret()? }
+    fn verify() -> bool fails { std.sys.IoError } { others_are_there()? }
+}
+
+priv fn delete_secret() needs { std.sys.Fs } fails { std.sys.IoError } {
+    let gone = try {
+        let store = LocalStore.open("/data", core_protocol.Platform.Macos)?
+        store.delete_transcript("tr-2")?
+    } catch { StoreError.Io { .. } | StoreError.CorruptData { .. } | StoreError.NotFound { .. } => false }
+    if !gone { fail std.sys.IoError { kind: std.sys.IoKind.Other { code: std.sim.CUT_ERRNO }, path: "" } }
+}
+
+/// After the next start: the other three, whole, and the deleted one either as it was or nowhere.
+priv fn others_are_there() -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let store = LocalStore.open("/data", core_protocol.Platform.Macos) catch { StoreError.Io { .. } | StoreError.CorruptData { .. } | StoreError.NotFound { .. } => return false }
+    let others: Vec<str> = []
+    let there = false
+    for r in store.history { if r.id == "tr-2" { there = r.cleaned_text == SECRET } else { others.push(r.id.clone()) } }
+    others == ["tr-4", "tr-3", "tr-1"] && store.corrupt_history_lines == 0u64 && (there || !is_on_disk("nine four")?)
+}
+
+test "A power cut in the middle of deleting never costs another text, with and without room on the disk" {
+    provide { std.sim.SimDisk, std.sys.SimFs, DeleteOnFullDisk } {
+        let sweep = std.sim.sim_fs_cut_sweep()?
+        assert sweep.baseline() && sweep.edges() > 2u64
+        assert sweep.first_bad() == (0u64, false)
+        assert sweep.passed()
+    }
+    provide { std.sim.SimDisk, std.sys.SimFs, DeleteWithRoom } {
+        let sweep = std.sim.sim_fs_cut_sweep()?
+        assert sweep.baseline() && sweep.edges() > 2u64
+        assert sweep.first_bad() == (0u64, false)
+        assert sweep.passed()
+    }
+}

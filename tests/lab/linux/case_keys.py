@@ -1,4 +1,5 @@
 # case_keys.py: keys Enter and Escape in another app, before, during and after dictations. The page writes down each key it gets
+# case_keys.py cancel|send|quit|early [N] : early is for X11, the keys of the first half second, while the microphone may still open
 from lib3 import *
 
 kb()
@@ -21,6 +22,10 @@ def got():
     t = sh(f"xdotool getwindowname {W}").split(" — ")[0].split()[1:]
     d = t[len(seen) :]
     seen = t
+    if len(t) > 25:  # Firefox cuts a long title, and the keys are in there
+        key("ctrl+r")
+        time.sleep(1.5)
+        seen = []
     return d
 
 
@@ -76,6 +81,44 @@ if part == "send":
         R.append(ok)
         say("ok " if ok else "BAD", "finished dictation", g)
         R.append(normal("  after it"))
+if part == "early":
+    KC["8"] = 9
+    for i in range(N):
+        for what, ms, right in (
+            [("tap, Escape", ms, []) for ms in (50, 70, 100, 150, 250, 400)]
+            + [("held, Enter", ms, ["C-Enter"]) for ms in (60, 150, 300, 420)]
+            + [("held, Escape", ms, ["C-Escape"]) for ms in (150, 300)]
+            + [("a sign, then Enter", ms, ["C-8", "Enter"]) for ms in (10, 40, 100)]
+        ):
+            h = n()
+            t = down(*KEY)
+            if what == "tap, Escape":
+                time.sleep(0.03)
+                up(*KEY)
+                time.sleep(max(0, t + ms / 1000 - time.time()))
+                key("esc")
+            elif what.startswith("held"):
+                time.sleep(max(0, t + ms / 1000 - time.time()))
+                key("esc" if "Escape" in what else "enter")
+                up(*KEY)
+            else:
+                time.sleep(0.02)
+                key("8")
+                up(*KEY)
+                time.sleep(ms / 1000)
+                key("enter")
+            time.sleep(0.9)
+            a = live()
+            g = got()
+            began = any("live" in l for l in S.since(t))
+            ok = began and g == right and not a and n() == h
+            R.append(ok)
+            say("ok " if ok else "BAD", what, ms, "ms: began", began, "page got", g, "still listening", a, "new texts", n() - h)
+            if a:
+                key("esc")
+                time.sleep(0.5)
+                got()
+    R.append(normal("  after them"))
 if part == "quit":
     for how in ("quit while nobody speaks", "quit during a dictation", "kill during a dictation", "kill during, key held"):
         h = n()

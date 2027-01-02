@@ -623,7 +623,9 @@ static void lede_give_back_option_escape(void *unused);
    Escape cancels the dictation, but the listener below only listens, so the app in front gets Option+Escape as well: "complete
    the word", and TextEdit writes one. A listener that may swallow keys would have every key of the Mac wait for this process.
    So macOS is asked for this one shortcut instead (our listener still hears it), from the moment the microphone goes on with
-   Option down until Option is let go. All other keys, and Option+Escape at any other time, are left alone. */
+   Option down until Option is let go. All other keys, and Option+Escape at any other time, are left alone.
+   Before the microphone is open, and on macOS 15.0 and 15.1, which refuse a shortcut with Option alone, the keeper below takes
+   it, if it has its permission. */
 #define LEDE_MODS_SHIFT ((1u << 0) | (1u << 1))
 #define LEDE_MODS_OPTION ((1u << 4) | (1u << 5))
 static EventHotKeyRef g_option_escape = NULL; /* main thread */
@@ -648,7 +650,7 @@ void lede_macos_mic_is_on(void) {
         g_option_escape = NULL;
     }
     /* Let go in the meantime: the listener may have heard it before it knew */
-    if (!g_option_escape || !lede_option_is_down()) lede_give_back_option_escape(NULL);
+    if (!lede_option_is_down()) lede_give_back_option_escape(NULL);
 }
 
 /* ---- Global CGEventTap hotkey state (mutex synchronized) ---- */
@@ -837,8 +839,8 @@ static CGEventRef lede_keeper_cb(CGEventTapProxy proxy, CGEventType type, CGEven
     }
     if (lede_has_key(tap_st->kept, kc)) return NULL; /* its repeats */
     if (atomic_load_explicit(&g_screen_locked, memory_order_acquire)) return event;
-    uint32_t chord = kc | (lede_cg_flags_to_mods(CGEventGetFlags(event)) & LEDE_MODS_SIDES) << 16;
-    bool ours = false;
+    uint32_t mods = lede_cg_flags_to_mods(CGEventGetFlags(event)) & LEDE_MODS_SIDES, chord = kc | mods << 16;
+    bool ours = kc == kVK_Escape && mods && !(mods & ~LEDE_MODS_OPTION) && atomic_load(&g_option_escape_held);
     pthread_mutex_lock(&tap_st->mu);
     for (size_t i = 0; i < tap_st->n_chords; i++) ours |= tap_st->chords[i] == chord;
     for (size_t i = 0; i < tap_st->n_speaking; i++) ours |= tap_st->speaking[i] == chord;
@@ -882,6 +884,7 @@ static void lede_switch_keeper(LedeEventTapState *tap_st) {
     uint32_t mods = tap_st->prev_mods & LEDE_MODS_SIDES;
     pthread_mutex_lock(&tap_st->mu);
     bool on = tap_st->n_speaking > 0 || (tap_st->kept[0] | tap_st->kept[1]) != 0;
+    on |= (mods & LEDE_MODS_OPTION) && atomic_load(&g_option_escape_held);
     for (size_t i = 0; mods && i < tap_st->n_chords; i++) on |= tap_st->chords[i] >> 16 == mods;
     pthread_mutex_unlock(&tap_st->mu);
     if (on == (tap_st->keeper_on != 0)) return;
@@ -896,6 +899,11 @@ void lede_macos_keep_chords(void *ptr, bool speaking, const uint32_t *chords, si
     LedeEventTapState *tap_st = &st->key_tap;
     if (n > LEDE_MAX_CHORDS) n = LEDE_MAX_CHORDS;
     pthread_mutex_lock(&tap_st->mu);
+    /* A dictation begins. Its microphone can take half a second to open, the first time above all */
+    if (speaking && n && !tap_st->n_speaking && lede_option_is_down()) {
+        atomic_store(&g_option_escape_held, 1);
+        if (!lede_option_is_down()) atomic_store(&g_option_escape_held, 0); /* let go in the meantime, as above */
+    }
     if (n) memcpy(speaking ? tap_st->speaking : tap_st->chords, chords, n * sizeof *chords);
     *(speaking ? &tap_st->n_speaking : &tap_st->n_chords) = n;
     if (tap_st->runloop && !tap_st->stop_requested) {
@@ -903,6 +911,14 @@ void lede_macos_keep_chords(void *ptr, bool speaking, const uint32_t *chords, si
         CFRunLoopWakeUp(tap_st->runloop);
     }
     pthread_mutex_unlock(&tap_st->mu);
+}
+
+/* When the key moved, not when it was heard: switching the keeper on can hold this thread up for 0.2 s on a busy Mac, and a
+   tap would then count as a hold. Events carry nanoseconds of the clock that stands still while the Mac sleeps. */
+static uint64_t lede_event_ms(CGEventRef event) {
+    uint64_t ms = lede_internal_now_ms(), now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), at = CGEventGetTimestamp(event);
+    uint64_t late = at != 0 && at < now ? (now - at) / 1000000 : 0;
+    return late < 5000 && late < ms ? ms - late : ms; /* a program may send any number */
 }
 
 static CGEventRef lede_event_tap_cb(CGEventTapProxy proxy, CGEventType type,
@@ -943,7 +959,7 @@ static CGEventRef lede_event_tap_cb(CGEventTapProxy proxy, CGEventType type,
     tap_st->prev_mods = mods;
     if (mods != prev_mods) lede_switch_keeper(tap_st);
     if (kind == LEDE_KEY_DOWN && atomic_load(&g_hud_typing) && !(mods & ~LEDE_MODS_SHIFT)) return event;
-    uint64_t ts = lede_internal_now_ms();
+    uint64_t ts = lede_event_ms(event);
     if (kind == LEDE_KEY_FLAGS) {
         tap_st->last_flags_ms = ts;
     }
