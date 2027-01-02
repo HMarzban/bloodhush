@@ -12,6 +12,7 @@
 ### Fixed
 
 - One word said alone came back empty. `tests/lost_span.rs` checks it with the real model.
+- The engine writes nothing on a recording with less than 0.2 s of sound above -80 dBFS (`hear::sounds`). On the app's own start sound in digital silence, `82df8aaa` wrote sentences: 86 of 1,200 made-up cases, now none. The shortest word measured has nearly twice as much sound.
 - macOS: the panel of the floating display takes the keyboard while its search is open, and the app in front stays in front.
 - macOS: every page of the window accepts a dropped file.
 - macOS: Option+Escape is reserved while Option is held and the microphone is on. The listener itself still only listens.

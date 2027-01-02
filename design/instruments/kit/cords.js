@@ -177,7 +177,7 @@
     host.innerHTML = `<div class="bar-top"><div class="tabs" aria-label="a function of the app"></div><button class="act cd-act" type="button">try the network</button></div>
 <p class="cap"></p>
 <div class="cd-pic"><svg class="cd-wire" aria-hidden="true"></svg><div class="stack pk">${stack(0)}</div><div class="cd-things">${thing("clock", "clock", ".Clock")}${thing("files", "files", ".Fs")}${thing("net", "network", '.Net<i>, declared by none</i>')}</div><div class="stack fn">${stack(1)}</div><div class="cd-plug" aria-hidden="true"><canvas></canvas></div></div>
-<div class="cd-read"><p class="white" aria-live="polite"></p><p>15,986 lines of Blood. microphone, windows and download are 22,670 more in Rust, C and <span style="white-space:nowrap">Objective-C.</span></p></div>`;
+<div class="cd-read"><p class="white" aria-live="polite"></p><p>15,994 lines of Blood. microphone, windows and download are 22,670 more in Rust, C and <span style="white-space:nowrap">Objective-C.</span></p></div>`;
     const $ = (s) => host.querySelector(s), pic = $(".cd-pic"), svg = $(".cd-wire"), read = $(".cd-read p"), cap = $(".cap"), hold = $(".cd-plug"), act = $(".act"), fig = (w) => $(`[data-what=${w}]`);
     const dot = 1 / clamp(devicePixelRatio || 1, 1, 2);
     let now = PACKS[0], open = 1, want = 1, seen = false, near = false, raf = 0, last = 0, stop = null;

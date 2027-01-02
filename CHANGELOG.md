@@ -25,6 +25,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Chan
 
 - **A word said alone is written.** "Stop" and "save" often gave nothing. Of 45 short English phrases, spoken by three computer voices, 24 came back empty from a file and 9 from a dictation. Now none does.
 - **"Remove fillers" leaves other languages alone.** It took out "um" and "er" everywhere, and they are ordinary words in German, Portuguese, Dutch and other languages. Now it works on English only.
+- No invented sentence after a press with nothing said. When the microphone gave complete silence but still heard the start sound of the app, the new engine could write "What do you want?".
 - Fewer words are lost when a recording begins in the middle of a sentence.
 - **Linux: the floating display no longer stands still.** When the sound server did not answer, it kept the old text until the app was started again. Bloodhush now plays its sounds outside the pages, as on the Mac.
 - Linux: Bloodhush no longer takes more memory with each dictation. After 300 of them its pages hold about 130 MB instead of 240.
@@ -47,11 +48,14 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Chan
 
 ### Known issues
 
-All of them were in 1.1.0 too.
+None of them is new in 1.1.1.
 
 - Two dictations less than a second apart: one of the two texts can be missing in your document. Both are in History. Seen on Windows, in a virtual machine.
-- Commit & Return pressed while you still hold the dictation key loses that recording. Let go first, or start with a tap.
+- Another key pressed while you hold the dictation key throws that recording away, also the key for Commit & Return. Let go first, or start with a tap.
 - "New line" said alone writes a full stop. In the middle of a dictation it starts a new line.
+- Auto-Detect needs Language Detection, a download of 3.7 MiB on the Languages page. Without it, a second language comes out as wrong words, and the app does not say why.
+- macOS: the first shortcuts for Switch Profile and Hands-Free also write "µ" or "Î" into the text. Other keys can be chosen under Shortcuts.
+- macOS: the floating display takes about 2 MB more memory with each dictation. macOS takes it back when memory gets short.
 
 ## [1.1.0] - 2027-01-02
 

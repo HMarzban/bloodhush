@@ -67,7 +67,7 @@ Names belong to their owners. None of them made or checked this page. [Every sou
 
 ### What is written in Blood
 
-15,986 lines of Blood handle the shortcuts, the text cleanup, the storage and the control of the app. The microphone, windows and downloads are 22,670 lines of Rust, C and Objective-C. The interface is HTML and JavaScript. The speech engine is TinyASR.
+15,994 lines of Blood handle the shortcuts, the text cleanup, the storage and the control of the app. The microphone, windows and downloads are 22,670 lines of Rust, C and Objective-C. The interface is HTML and JavaScript. The speech engine is TinyASR.
 
 ## Documentation
 

@@ -142,7 +142,7 @@ For UI/website edits, always verify balanced CSS braces, LF line endings (no CRL
 Builds are signed ad hoc and not notarized. Commit with a GitHub noreply address.
 
 **Open:**
-- First for the next version, all in 1.1.0 too: two dictations 0.3 to 0.8 s apart can lose one text in the document (History has both; about half of the pairs in the Windows guest); Commit & Return while the dictation key is held loses the recording; "new line" said alone writes ".".
+- First for the next version, none new in 1.1.1: two dictations 0.3 to 0.8 s apart can lose one text in the document (History has both; about half of the pairs in the Windows guest); any other key while the dictation key is held (Commit & Return too) discards the recording without a word; "new line" said alone writes "."; Auto-Detect without TinyLID gives gibberish and no hint; on the Mac left Option+M and Option+Shift+D also type "µ" and "Î", and the display's web process grows by 2 MB per dictation until memory is short.
 - One language for each dictation and file, found once at its start. Speech that changes language in the middle comes out wrong.
 - Linux and Windows: never on a physical computer, with a real microphone, graphics card or several monitors. Recordings are WAV only. Windows files are not signed.
 - Linux: after `apt remove` GNOME keeps the key. At 1.25x on Wayland the app is a little soft (XWayland).

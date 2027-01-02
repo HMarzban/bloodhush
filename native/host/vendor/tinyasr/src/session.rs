@@ -416,6 +416,9 @@ impl<'m> Session<'m> {
         }
         let (x, map) = {
             let (fr, v) = self.frames(a, b);
+            if !crate::hear::sounds(fr) {
+                return;
+            }
             compress(fr, v, a)
         };
         self.dec_len = map.len() as i64 * FR;
