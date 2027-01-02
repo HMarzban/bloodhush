@@ -34,7 +34,8 @@ for i in range(n):
             press("ret")
         took = time.time() - t
         time.sleep(0.9)
-        got = [k for e, k in keys_seen() if e == "down" and k != "Control"]
+        # Unidentified: the app's own empty key (0xE8) after one that it kept
+        got = [k for e, k in keys_seen() if e == "down" and k not in ("Control", "Unidentified")]
         new = texts(k0)
         ok = got == right and not new
         good += ok
